@@ -1,0 +1,33 @@
+Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-12.
+Regenerate with ./run.sh --record. One row per case: the lock each tool wrote, or REFUSED.
+
+bin-escape-composer-repo
+  composer  REFUSED
+  ppkg      REFUSED
+dev-root-stability-flag
+  composer  packages[acme/lib@dev-main] dev[] aliases[] flags[acme/lib:20]
+  ppkg      packages[acme/lib@dev-main] dev[] aliases[] flags[acme/lib:20]
+inline-alias-default-branch
+  composer  packages[acme/lib@dev-master] dev[] aliases[acme/lib:9999999-dev=1.0(1.0.0.0)] flags[acme/lib:20]
+  ppkg      packages[acme/lib@dev-master] dev[] aliases[acme/lib:9999999-dev=1.0(1.0.0.0)] flags[acme/lib:20]
+inline-alias-require-dev
+  composer  packages[] dev[acme/lib@dev-main] aliases[acme/lib:dev-main=1.0(1.0.0.0)] flags[acme/lib:20]
+  ppkg      packages[] dev[acme/lib@dev-main] aliases[acme/lib:dev-main=1.0(1.0.0.0)] flags[acme/lib:20]
+inline-alias-root-only
+  composer  packages[acme/lib@dev-main] dev[] aliases[acme/lib:dev-main=1.0(1.0.0.0)] flags[acme/lib:20]
+  ppkg      packages[acme/lib@dev-main] dev[] aliases[acme/lib:dev-main=1.0(1.0.0.0)] flags[acme/lib:20]
+inline-alias-tagged-transitive
+  composer  packages[acme/app@1.0.0,acme/lib@1.0.0] dev[] aliases[acme/lib:1.0.0.0=2.0(2.0.0.0)] flags[]
+  ppkg      packages[acme/app@1.0.0,acme/lib@1.0.0] dev[] aliases[acme/lib:1.0.0.0=2.0(2.0.0.0)] flags[]
+inline-alias-transitive
+  composer  packages[acme/app@1.0.0,acme/lib@dev-main] dev[] aliases[acme/lib:dev-main=1.0(1.0.0.0)] flags[acme/lib:20]
+  ppkg      packages[acme/app@1.0.0,acme/lib@dev-main] dev[] aliases[acme/lib:dev-main=1.0(1.0.0.0)] flags[acme/lib:20]
+inline-alias-two-demands
+  composer  packages[acme/app@1.0.0,acme/lib@dev-main] dev[] aliases[acme/lib:dev-main=1.0(1.0.0.0)] flags[acme/lib:20]
+  ppkg      packages[acme/app@1.0.0,acme/lib@dev-main] dev[] aliases[acme/lib:dev-main=1.0(1.0.0.0)] flags[acme/lib:20]
+malformed-alias-source
+  composer  REFUSED
+  ppkg      REFUSED
+php-http-vendor-package
+  composer  packages[php-http/client-common@2.0.0] dev[] aliases[] flags[]
+  ppkg      packages[php-http/client-common@2.0.0] dev[] aliases[] flags[]

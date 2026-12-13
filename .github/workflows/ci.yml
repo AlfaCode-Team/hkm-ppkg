@@ -16,11 +16,12 @@ permissions:
   contents: read
 
 # ── JOB NAMES ARE LOAD-BEARING ───────────────────────────────────────────────
-# `test (ubuntu-latest)`, `test (macos-latest)` and `cross-compile` are the
-# REQUIRED status checks on `main` (.github/scripts/protect-main.sh), and
-# protection is enforced for admins too. Rename a job and every pull request
-# waits forever for a check nothing reports, with no one able to override it.
-# A rename must update protect-main.sh in the same change, applied after merge.
+# `test (ubuntu-latest)`, `test (macos-latest)`, `cross-compile`,
+# `parity (ubuntu-latest)` and `parity (macos-latest)` are the REQUIRED status
+# checks on `main` (.github/scripts/protect-main.sh), and protection is enforced
+# for admins too. Rename a job and every pull request waits forever for a check
+# nothing reports, with no one able to override it. A rename must update
+# protect-main.sh in the same change, applied after merge.
 
 jobs:
   test:
@@ -48,6 +49,40 @@ jobs:
         with:
           version: ${{ steps.zig.outputs.version }}
 
+      # ── The suite needs PHP, and it is NOT optional ───────────────────────
+      # `plugins.zig` regenerates `shim-manifest.json` from the shim's own
+      # source and `bridge.zig` spawns the real plugin host over the real
+      # bridge protocol. Both FAIL rather than skip when no interpreter is
+      # found, because a silently skipped test is coverage that looks green.
+      # This is PHP the LANGUAGE only — never `composer`, which R7 forbids at
+      # build and at run time.
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: none
+
+      # The tests build their own environment, so a bare `php` on `PATH` is not
+      # resolvable to them and an exported `HKM_PHP` is not readable by them
+      # either (Zig 0.17.1 gives a test no handle on its own process environ
+      # without libc). `findPhp` therefore probes three absolute paths. Assert
+      # the interpreter is at one of them, and put it there if it is not, so a
+      # change to the runner image shows up here rather than as three confusing
+      # test failures.
+      - name: Put PHP where the probe looks
+        shell: bash
+        run: |
+          set -euo pipefail
+          php -v
+          for p in /opt/homebrew/bin/php /usr/local/bin/php /usr/bin/php; do
+            if [ -x "$p" ]; then echo "probe will find $p"; exit 0; fi
+          done
+          found="$(command -v php)"
+          echo "No PHP at a probed path; linking $found into /usr/local/bin" >&2
+          sudo mkdir -p /usr/local/bin
+          sudo ln -sf "$found" /usr/local/bin/php
+          /usr/local/bin/php -v
+
       - name: Check formatting
         run: zig fmt --check build.zig src app
 
@@ -65,7 +100,12 @@ jobs:
           ./zig-out/bin/ppkg --version
           ./zig-out/bin/ppkg about
           dir="$(mktemp -d)"
-          (cd "$dir" && "$GITHUB_WORKSPACE/zig-out/bin/ppkg" init --name acme/ci </dev/null \
+          # `--description` is not decoration: `validate` reports a manifest
+          # with no description as a PUBLISH ERROR and exits 2 — measured, and
+          # `composer init --name x -n` followed by `composer validate` exits 2
+          # the same way. Without it this step asserts a failure.
+          (cd "$dir" && "$GITHUB_WORKSPACE/zig-out/bin/ppkg" init \
+                          --name acme/ci --description "ci smoke" </dev/null \
                      && "$GITHUB_WORKSPACE/zig-out/bin/ppkg" validate)
 
       - name: Lint the release scripts
@@ -74,6 +114,74 @@ jobs:
         # nobody here controls, as `curl | sh`; a quoting bug there is a bug
         # on somebody else's computer.
         run: shellcheck install.sh .github/scripts/*.sh
+
+      - name: The installers and the target list name the same platforms
+        if: runner.os == 'Linux'
+        # A platform `install.sh` will accept but `.github/targets.txt` does not
+        # build is a 404 at the download step for whoever runs `curl | sh` there,
+        # and nothing else in this suite would notice. Checked in both
+        # directions — see the script.
+        run: .github/scripts/check-targets.sh
+
+  # ── The recorded side-by-sides, against the REAL composer ─────────────────
+  #
+  # `zig build test` re-checks the committed CORPORA — recorded from Composer
+  # once and replayed with no PHP present. This job is the other half: the real
+  # `composer` and the real `ppkg` run side by side over a fixture, and a
+  # difference that is not already recorded fails the build. Without it, the
+  # whole of test/parity/ runs only when somebody remembers to run it, and a
+  # regression in, say, plugin execution leaves the unit suite green.
+  #
+  # R7 is intact. "No dependency on `composer` at build or run time" is about
+  # the shipped package: nothing under src/ shells out to it and the binary does
+  # not know it exists. Using it to VERIFY the package is the rule's whole point.
+  #
+  # Composer is PINNED to the version the RECORDED.txt files were recorded
+  # against (.composer-baseline), so a pull request is judged on its own change
+  # and not on a Composer release that landed that morning. Catching THAT is
+  # parity-latest.yml's job, which runs the same script unpinned on a schedule.
+  parity:
+    name: parity (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both. The harnesses are mostly platform-independent, but the last
+        # real defect this caught was one: macOS resolves /var to /private/var,
+        # so every absolute path handed to a plugin had two spellings, and on
+        # Linux — where /tmp is a real directory — the row passes either way.
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the pinned Zig version
+        id: zig
+        run: echo "version=$(cat .zig-version)" >> "$GITHUB_OUTPUT"
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ steps.zig.outputs.version }}
+
+      - name: Read the recorded Composer baseline
+        id: composer
+        run: echo "version=$(cat .composer-baseline)" >> "$GITHUB_OUTPUT"
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer:${{ steps.composer.outputs.version }}
+
+      - name: Build ppkg
+        # ReleaseSafe, as a release ships it: these harnesses compare generated
+        # bytes, and a Debug build is the same bytes more slowly.
+        run: zig build -Doptimize=ReleaseSafe
+
+      - name: Every recorded side-by-side
+        # Two harnesses reach packagist. `plugins/` skips its network group when
+        # it is unreachable; `composer-env/` cannot, and a packagist outage fails
+        # this job — which is a re-run, not a wrong answer.
+        run: .github/scripts/parity.sh
 
   # Every target a release ships, compiled on every pull request — from the
   # SAME list the release packages (.github/targets.txt), so a platform cannot

@@ -153,38 +153,78 @@ pub fn scanSource(
     }
 }
 
+/// The first thing a scan could not read. Composer throws at this point and the
+/// dump exits 1; ppkg records it and keeps walking, so the caller can refuse
+/// with the whole picture instead of the walk ending at the first bad folder.
+pub const Failure = struct {
+    /// The folder or file that could not be read, as the walk named it.
+    path: []const u8,
+    err: anyerror,
+    /// True for a PHP file that could not be read, false for a folder.
+    is_file: bool,
+};
+
 /// Scan every `.php` file under `root`, recursively.
 ///
-/// `exclude` holds ABSOLUTE path prefixes to skip — how
-/// `exclude-from-classmap` is honoured.
+/// `exclude` holds exclusion patterns, matched by `excludedPath`. A folder or
+/// file that cannot be read is NOT skipped: the first such failure is written
+/// to `failure` and the walk continues with the remaining siblings. A caller
+/// that finds `failure` set must refuse; the classes found are not a complete
+/// map.
 pub fn scanTree(
     allocator: std.mem.Allocator,
     io: Io,
     root: []const u8,
     exclude: []const []const u8,
     out: *std.ArrayList(Found),
+    failure: *?Failure,
 ) !void {
     // A file given where a directory was expected is a legal `classmap` entry.
     if (std.mem.endsWith(u8, root, ".php")) {
-        if (excluded(root, exclude)) return;
-        const src = Dir.cwd().readFileAlloc(io, root, allocator, .limited(8 * 1024 * 1024)) catch return;
+        if (excludedPath(root, exclude)) return;
+        const src = Dir.cwd().readFileAlloc(io, root, allocator, .limited(8 * 1024 * 1024)) catch |e| {
+            noteFailure(failure, root, e, true);
+            return;
+        };
         return scanSource(allocator, src, root, out);
     }
 
-    var d = Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return;
+    var d = Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |e| {
+        noteFailure(failure, root, e, false);
+        return;
+    };
     defer d.close(io);
 
     var it = d.iterate();
-    while (try it.next(io)) |entry| {
+    while (true) {
+        const maybe = it.next(io) catch |e| {
+            // The folder was opened, then could not be listed. Its remaining
+            // entries are unknown, so it is a failure, and the walk moves on.
+            noteFailure(failure, root, e, false);
+            break;
+        };
+        const entry = maybe orelse break;
+
         // Skip dot-directories: .git alone can hold more files than the source.
         if (entry.name.len > 0 and entry.name[0] == '.') continue;
 
         const child = try std.fs.path.join(allocator, &.{ root, entry.name });
-        if (excluded(child, exclude)) continue;
+        if (excludedPath(child, exclude)) continue;
 
         switch (entry.kind) {
-            .directory => try scanTree(allocator, io, child, exclude, out),
-            .file, .sym_link => {
+            .directory => try scanTree(allocator, io, child, exclude, out, failure),
+            .file => {
+                if (!std.mem.endsWith(u8, entry.name, ".php")) continue;
+                const src = Dir.cwd().readFileAlloc(io, child, allocator, .limited(8 * 1024 * 1024)) catch |e| {
+                    // Composer: "File at … is not readable" (PhpFileParser), exit 1.
+                    noteFailure(failure, child, e, true);
+                    continue;
+                };
+                try scanSource(allocator, src, child, out);
+            },
+            .sym_link => {
+                // A link is read as a file and a broken one is skipped. Composer's
+                // treatment of links is not verified here; see COMPOSER-PARITY.
                 if (!std.mem.endsWith(u8, entry.name, ".php")) continue;
                 const src = Dir.cwd().readFileAlloc(io, child, allocator, .limited(8 * 1024 * 1024)) catch continue;
                 try scanSource(allocator, src, child, out);
@@ -194,9 +234,55 @@ pub fn scanTree(
     }
 }
 
-fn excluded(path: []const u8, exclude: []const []const u8) bool {
-    for (exclude) |e| if (e.len > 0 and std.mem.startsWith(u8, path, e)) return true;
+fn noteFailure(failure: *?Failure, path: []const u8, err: anyerror, is_file: bool) void {
+    if (failure.* == null) failure.* = .{ .path = path, .err = err, .is_file = is_file };
+}
+
+/// Whether `path` is matched by one of `patterns`, which are the regular
+/// expressions Composer builds for `exclude-from-classmap`
+/// (`AutoloadGenerator::parseAutoloadsType`), not filesystem globs:
+///
+///   * `*`  is `[^/]+?` — one or more characters that are not a separator;
+///   * `**` is `.+?`   — one or more of anything;
+///   * the match ends at the end of the path or at a `/`, so `src/Skip` excludes
+///     `src/Skip` and `src/Skip/A.php`, and does NOT exclude `src/SkipMe/B.php`;
+///   * every other byte is a literal.
+///
+/// Composer's pattern is not anchored at the start, so it is tried at every
+/// offset. The patterns here are absolute, so that is the same answer in
+/// practice, and it is kept for fidelity.
+pub fn excludedPath(path: []const u8, patterns: []const []const u8) bool {
+    for (patterns) |pat| {
+        if (pat.len == 0) continue;
+        var s: usize = 0;
+        while (s <= path.len) : (s += 1) {
+            if (matchHere(pat, 0, path, s)) return true;
+        }
+    }
     return false;
+}
+
+fn matchHere(pat: []const u8, pi: usize, path: []const u8, si: usize) bool {
+    if (pi == pat.len) return si == path.len or path[si] == '/';
+    if (pat.len - pi >= 2 and pat[pi] == '*' and pat[pi + 1] == '*') {
+        // `.+?`: at least one character of anything.
+        var k = si + 1;
+        while (k <= path.len) : (k += 1) {
+            if (matchHere(pat, pi + 2, path, k)) return true;
+        }
+        return false;
+    }
+    if (pat[pi] == '*') {
+        // `[^/]+?`: at least one character, none of them a separator.
+        var k = si + 1;
+        while (k <= path.len) : (k += 1) {
+            if (matchHere(pat, pi + 1, path, k)) return true;
+            if (path[k - 1] == '/') return false;
+        }
+        return false;
+    }
+    if (si >= path.len or path[si] != pat[pi]) return false;
+    return matchHere(pat, pi + 1, path, si + 1);
 }
 
 // ── lexer helpers ─────────────────────────────────────────────────────────────
@@ -429,4 +515,37 @@ test "braced namespace and namespace operator" {
     );
     try testing.expectEqual(@as(usize, 1), f.len);
     try testing.expectEqualStrings("Braced\\Inner", f[0].fqcn);
+}
+
+test "exclusion matches a whole path segment, not a prefix" {
+    const pats = [_][]const u8{"/r/src/Skip"};
+    // Composer: `preg_quote(dir)/src/Skip($|/)`. SkipMe is not Skip.
+    try testing.expect(excludedPath("/r/src/Skip", &pats));
+    try testing.expect(excludedPath("/r/src/Skip/A.php", &pats));
+    try testing.expect(!excludedPath("/r/src/SkipMe/B.php", &pats));
+    try testing.expect(!excludedPath("/r/src/Skipper.php", &pats));
+}
+
+test "exclusion wildcards: * is one segment, ** is any depth" {
+    // `src/*/Skip` — one non-separator segment between src and Skip.
+    const one = [_][]const u8{"/r/src/*/Skip"};
+    try testing.expect(excludedPath("/r/src/a/Skip/X.php", &one));
+    try testing.expect(!excludedPath("/r/src/Skip/Y.php", &one));
+    try testing.expect(!excludedPath("/r/src/a/b/Skip/Z.php", &one));
+
+    // `src/**/Skip` — at least one character of anything before /Skip.
+    const deep = [_][]const u8{"/r/src/**/Skip"};
+    try testing.expect(excludedPath("/r/src/a/b/Skip/Z.php", &deep));
+    try testing.expect(!excludedPath("/r/src/Skip/Z.php", &deep));
+
+    // `src/Sk*` — matches both Skip and SkipMe, and not Other.
+    const sk = [_][]const u8{"/r/src/Sk*"};
+    try testing.expect(excludedPath("/r/src/Skip/A.php", &sk));
+    try testing.expect(excludedPath("/r/src/SkipMe/B.php", &sk));
+    try testing.expect(!excludedPath("/r/src/Other.php", &sk));
+}
+
+test "an empty exclusion pattern excludes nothing here" {
+    const none = [_][]const u8{""};
+    try testing.expect(!excludedPath("/r/src/A.php", &none));
 }

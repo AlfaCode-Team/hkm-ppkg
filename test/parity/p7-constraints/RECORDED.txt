@@ -1,0 +1,45 @@
+LENIENT-SPLIT	""	refused
+LENIENT-SPLIT	" "	refused
+LENIENT-SPLIT	"  "	refused
+LENIENT-FLAG	"  @devRC"	refused
+LENIENT-SPLIT	" *  3||"	refused
+LENIENT-SPLIT	" ,"	refused
+LENIENT-SPLIT	" 0-dev||"	refused
+LENIENT-SPLIT	" 10 as 2beta|"	refused
+LENIENT-FLAG	" 10@dev2"	refused
+LENIENT-FLAG	" 1@dev0"	refused
+LENIENT-SPLIT	" 3. as beta|"	refused
+LENIENT-FLAG	" @devbeta..."	refused
+LENIENT-FLAG	" @devx0"	refused
+LENIENT-FLAG	" @devx@dev-x"	refused
+LENIENT-SPLIT	" |"	refused
+LENIENT-SPLIT	" |10beta.0"	refused
+LENIENT-SPLIT	" ||"	refused
+LENIENT-FLAG	"*  as @dev@dev "	refused
+LENIENT-FLAG	"* as RC as @dev1"	refused
+LENIENT-SPLIT	"*|"	refused
+LENIENT-SPLIT	"*||"	refused
+LENIENT-SPLIT	","	refused
+LENIENT-SPLIT	", "	refused
+LENIENT-WILDCARD	"1.*.3"	refused
+LENIENT-SPLIT	"1.0 , , 2.0"	refused
+LENIENT-SPLIT	"1.0 ||"	refused
+LENIENT-OPERAND	"1.0- 2.0"	refused
+LENIENT-FLAG	"1.0.0@"	refused
+LENIENT-FLAG	"1.0@foo"	refused
+LENIENT-FLAG	"3@dev2"	refused
+LENIENT-SPLIT	"==02|"	refused
+LENIENT-SPLIT	"==10.|"	refused
+LENIENT-SPLIT	">3.|"	refused
+LENIENT-OPERATOR	"^ 1.2"	refused
+LENIENT-WILDCARD	"^1.2.*"	refused
+LENIENT-WILDCARD	"^1.x"	refused
+LENIENT-FLAG	"^10-dev3"	refused
+LENIENT-FLAG	"^3--"	refused
+LENIENT-ANY	"any"	refused
+LENIENT-SPLIT	"|"	refused
+LENIENT-SPLIT	"| 10"	refused
+LENIENT-SPLIT	"|20"	refused
+LENIENT-SPLIT	"||"	refused
+LENIENT-SPLIT	"|| 1.0"	refused
+LENIENT-OPERATOR	"~ 1.2"	refused

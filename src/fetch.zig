@@ -29,6 +29,16 @@ const EnvMap = std.process.Environ.Map;
 
 pub const Error = error{
     DownloadFailed,
+    /// The server answered 404 or 410: this URL is authoritatively not there.
+    ///
+    /// Its own error because the caller's next move depends on it. A metadata
+    /// document that 404s means "this repository has no such package", and the
+    /// search may go on to the next repository. ANY OTHER failure — 500, a
+    /// refused connection, a DNS miss, a timeout — means the repository was
+    /// never successfully asked, and going on would resolve its packages from
+    /// somewhere else. Collapsing the two is how a 5xx from a private
+    /// repository ends up installing a public package of the same name.
+    NotFound,
     ChecksumMismatch,
     NoCacheDir,
     NoChecksum,
@@ -124,9 +134,16 @@ pub fn applySettings(
 
 /// Is this URL allowed by `secure-http`?
 ///
-/// Composer permits plain HTTP to localhost regardless, because a loopback
-/// address cannot be intercepted by a third party on the path — the one case
-/// where the rule protects nothing and blocks a legitimate local mirror.
+/// This is Composer's HTTP-DOWNLOADER rule, and only that one. It permits plain
+/// HTTP to localhost regardless, because a loopback address cannot be
+/// intercepted by a third party on the path — the one case where the rule
+/// protects nothing and blocks a legitimate local mirror.
+///
+/// Composer has a SECOND, stricter rule for the same config key:
+/// `Config::prohibitUrlByConfig`, which gates the vcs drivers and has **no
+/// loopback exemption at all**. `svn.zig`'s `guard` is a port of that one, so
+/// its lack of a localhost branch is deliberate and must not be "fixed" to
+/// match this function.
 pub fn allowedUrl(url: []const u8) bool {
     if (!std.mem.startsWith(u8, url, "http://")) return true;
     if (!secure_http) return true;
@@ -249,10 +266,10 @@ pub fn download(allocator: std.mem.Allocator, io: Io, url: []const u8) ![]u8 {
     // bundle it loads itself, with no hook for either. Confined to exactly the
     // hosts and settings that need it; everything else takes the ordinary path.
     if (credentials.clientCertificate(url)) |cert| {
-        return curlFetch(allocator, io, url, cert);
+        return curlFetch(allocator, io, url, cert, null);
     }
     if (ca_file != null or ca_path != null or disable_tls) {
-        return curlFetch(allocator, io, url, null);
+        return curlFetch(allocator, io, url, null, null);
     }
 
     var client: std.http.Client = .{ .allocator = allocator, .io = io };
@@ -291,10 +308,102 @@ pub fn download(allocator: std.mem.Allocator, io: Io, url: []const u8) ![]u8 {
             continue;
         }
 
+        // 404/410 is a fact about the URL; everything else is a fact about the
+        // request. See `Error.NotFound`.
+        if (result.status == .not_found or result.status == .gone) return Error.NotFound;
         if (result.status != .ok) return Error.DownloadFailed;
         return allocator.dupe(u8, body.written());
     }
     return Error.DownloadFailed;
+}
+
+/// POST `body` to `url`, returning the response body.
+///
+/// Its own function rather than a flag on `download`, because the two differ in
+/// more than the verb: this one is never cached, never retried, and does not
+/// follow a redirect (`curlFetch` says why). `secure-http`, the credential
+/// lookup, the client certificate, the CA settings and `process-timeout` all
+/// apply exactly as they do to a GET — a POST is not a side door past them.
+///
+/// Used by the security-advisory API, which is asked for a list of package
+/// NAMES too long to put in a URL. See `policy.advisoryApiBody`.
+pub fn post(
+    allocator: std.mem.Allocator,
+    io: Io,
+    url: []const u8,
+    content_type: []const u8,
+    body: []const u8,
+) ![]u8 {
+    // Refused before a socket is opened, as on the GET path: a POST body is the
+    // project's dependency list, which is not something to put on the wire in
+    // plaintext because a repository asked for it.
+    if (!allowedUrl(url)) return Error.InsecureUrl;
+
+    const payload: Body = .{ .content_type = content_type, .bytes = body };
+    if (credentials.clientCertificate(url)) |cert| {
+        return curlFetch(allocator, io, url, cert, payload);
+    }
+    if (ca_file != null or ca_path != null or disable_tls) {
+        return curlFetch(allocator, io, url, null, payload);
+    }
+
+    var client: std.http.Client = .{ .allocator = allocator, .io = io };
+    defer client.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+
+    var headers: std.ArrayList(std.http.Header) = .empty;
+    try headers.append(allocator, .{ .name = "user-agent", .value = "hkm-pkg" });
+    try headers.append(allocator, .{ .name = "accept", .value = "*/*" });
+    // In `extra_headers`, where they are actually sent — `privileged_headers`
+    // is dropped on the wire in this version of std. `download` has the long
+    // version of that story.
+    for (credentials.headersFor(allocator, url)) |h| {
+        try headers.append(allocator, .{ .name = h.name, .value = h.value });
+    }
+
+    const result = client.fetch(.{
+        .location = .{ .url = url },
+        .method = .POST,
+        .payload = body,
+        .headers = .{ .content_type = .{ .override = content_type } },
+        .response_writer = &out.writer,
+        // A 3xx is reported, not followed. See `curlFetch`.
+        .redirect_behavior = .unhandled,
+        .extra_headers = headers.items,
+    }) catch return Error.DownloadFailed;
+
+    if (result.status != .ok) return Error.DownloadFailed;
+    return allocator.dupe(u8, out.written());
+}
+
+/// A request body, for the POST path.
+const Body = struct {
+    content_type: []const u8,
+    bytes: []const u8,
+};
+
+/// Append `value` as the inside of a curl config file's double-quoted string.
+///
+/// curl's config parser reads `\\`, `\"`, `\n`, `\r` and `\t` inside quotes and
+/// takes everything else literally, so those five are the whole job. It matters
+/// for the passphrase, which may contain anything; a form body of
+/// percent-encoded package names contains none of them, and is escaped through
+/// the same path rather than being trusted to stay that way.
+fn appendCurlQuoted(
+    allocator: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    value: []const u8,
+) !void {
+    for (value) |c| switch (c) {
+        '\\' => try out.appendSlice(allocator, "\\\\"),
+        '"' => try out.appendSlice(allocator, "\\\""),
+        '\n' => try out.appendSlice(allocator, "\\n"),
+        '\r' => try out.appendSlice(allocator, "\\r"),
+        '\t' => try out.appendSlice(allocator, "\\t"),
+        else => try out.append(allocator, c),
+    };
 }
 
 /// The absolute URL a redirect points at.
@@ -333,26 +442,51 @@ fn redirectTarget(
     return try std.fmt.allocPrint(allocator, "{s}://{s}/{s}", .{ scheme, host, location });
 }
 
-/// GET through `curl`, for a host that requires a client certificate.
+/// One `curl` request, for a host `std.http.Client` cannot talk to.
 ///
 /// The one request path that is not `std.http.Client`. It exists because Zig's
 /// TLS client cannot present a certificate, and the alternative to shelling out
 /// is telling an operator with a perfectly ordinary mTLS repository that their
 /// setup is unsupported.
 ///
-/// `--fail-with-body` rather than `--fail`: an HTTP error still exits non-zero,
-/// so the caller sees a failure, but the body comes back too, which is where a
-/// server puts the reason it refused.
+/// `body` makes it a POST; `null` is the GET that every other caller wants.
+///
+/// ## The GET path does not see the status code, and the POST path does
+///
+/// `--fail-with-body` is passed for a POST only. curl reports an HTTP error as
+/// one exit code (22) whatever the status was, and the GET path needs the
+/// difference: `Error.NotFound` means "this repository has no such package, ask
+/// the next one" and every other failure means "this repository was never
+/// successfully asked". Collapsing them is how a 5xx ends up resolving a
+/// private package from somewhere public, so the GET path keeps today's
+/// behaviour — it returns whatever body arrived, and a metadata document that
+/// is really an error page fails to parse. That is a gap, stated here rather
+/// than papered over: distinguishing the two needs the status out of
+/// `--write-out`, which needs the body somewhere other than stdout.
+///
+/// A POST has no such ambiguity. Its one caller is the advisory API, where
+/// there is no "not found" to tell apart from a refusal: either the list
+/// arrived or it did not, and `ignore-unreachable` decides what that means.
 fn curlFetch(
     allocator: std.mem.Allocator,
     io: Io,
     url: []const u8,
     cert: ?auth.Credential,
+    body: ?Body,
 ) ![]u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(allocator, &.{
-        "curl", "--silent", "--show-error", "--location", "--user-agent", "hkm-pkg",
+        "curl", "--silent", "--show-error", "--user-agent", "hkm-pkg",
     });
+    // `--location` is for the GET path only. curl follows a 301, 302 or 303 by
+    // reissuing the request as a bodyless GET, so a redirected POST would ask a
+    // question nobody asked and the answer would be about no packages at all.
+    // The std client's POST path does not follow a redirect either, for the
+    // same reason; both report the 3xx as a failed fetch.
+    if (body == null) try argv.append(allocator, "--location");
+    // See above: an HTTP error is a failure here, and the body still comes back
+    // because that is where a server puts the reason it refused.
+    if (body != null) try argv.append(allocator, "--fail-with-body");
     if (cert) |c| {
         try argv.appendSlice(allocator, &.{ "--cert", c.cert });
         if (c.key.len > 0) try argv.appendSlice(allocator, &.{ "--key", c.key });
@@ -379,22 +513,44 @@ fn curlFetch(
         });
     }
     // Via stdin, not argv: an argument is visible in `ps` to every user on the
-    // machine, and a key passphrase is exactly the thing that must not be.
+    // machine. A key passphrase is exactly the thing that must not be there,
+    // and a POST body is this project's dependency list, which is nobody else's
+    // business either. Both ride ONE stdin as a curl config file, because there
+    // is only one stdin and a request can need both.
     const passphrase: []const u8 = if (cert) |c| c.passphrase else "";
-    if (passphrase.len > 0) try argv.appendSlice(allocator, &.{ "--pass", "-" });
+    var config: std.ArrayList(u8) = .empty;
+    if (passphrase.len > 0) {
+        try config.appendSlice(allocator, "pass = \"");
+        try appendCurlQuoted(allocator, &config, passphrase);
+        try config.appendSlice(allocator, "\"\n");
+    }
+    if (body) |b| {
+        try argv.appendSlice(allocator, &.{
+            "--header",
+            try std.fmt.allocPrint(allocator, "Content-Type: {s}", .{b.content_type}),
+        });
+        try config.appendSlice(allocator, "data-binary = \"");
+        try appendCurlQuoted(allocator, &config, b.bytes);
+        try config.appendSlice(allocator, "\"\n");
+    }
+    if (config.items.len > 0) try argv.appendSlice(allocator, &.{ "--config", "-" });
     try argv.append(allocator, url);
 
     var child = std.process.spawn(io, .{
         .argv = argv.items,
-        .stdin = if (passphrase.len > 0) .pipe else .ignore,
+        .stdin = if (config.items.len > 0) .pipe else .ignore,
         .stdout = .pipe,
         .stderr = .ignore,
     }) catch return Error.DownloadFailed;
 
+    // Written before a byte of stdout is read, which is safe because curl parses
+    // its config before it opens a connection: it cannot be answering while this
+    // is still writing. The body is bounded by the caller's batch size anyway —
+    // `policy.advisory_batch_size` names at a time, some tens of KB.
     if (child.stdin) |f| {
-        var buf: [256]u8 = undefined;
+        var buf: [4096]u8 = undefined;
         var writer = f.writer(io, &buf);
-        writer.interface.writeAll(passphrase) catch {};
+        writer.interface.writeAll(config.items) catch {};
         writer.interface.flush() catch {};
         f.close(io);
         child.stdin = null;

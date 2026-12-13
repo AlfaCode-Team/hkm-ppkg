@@ -62,6 +62,18 @@ jobs:
         run: echo "version=$(cat .zig-version)" >> "$GITHUB_OUTPUT"
       - uses: mlugg/setup-zig@v2
         with: { version: "${{ steps.zig.outputs.version }}" }
+      # The suite spawns a real PHP for the plugin host and the shim manifest,
+      # and fails rather than skips without one. See the note in ci.yml.
+      - uses: shivammathur/setup-php@v2
+        with: { php-version: '8.3', coverage: none, tools: none }
+      # `findPhp` probes absolute paths; see the longer note in ci.yml.
+      - shell: bash
+        run: |
+          set -euo pipefail
+          for p in /opt/homebrew/bin/php /usr/local/bin/php /usr/bin/php; do
+            if [ -x "$p" ]; then echo "probe will find $p"; exit 0; fi
+          done
+          sudo mkdir -p /usr/local/bin && sudo ln -sf "$(command -v php)" /usr/local/bin/php
       - run: zig build test --summary all
 
   # ── Build: every target, cross-compiled from one Linux runner ─────────────
@@ -76,8 +88,93 @@ jobs:
         run: echo "version=$(cat .zig-version)" >> "$GITHUB_OUTPUT"
       - uses: mlugg/setup-zig@v2
         with: { version: "${{ steps.zig.outputs.version }}" }
+      # Before anything is built: a release whose installers ask for an asset
+      # the target list does not build ships a platform nobody can install, and
+      # the smoke job below only exercises the four targets a runner can execute.
+      - name: The installers and the target list name the same platforms
+        run: .github/scripts/check-targets.sh
+
+      # dpkg-deb for the .deb, rpm for the .rpm, msitools for the .msi and nsis
+      # for the .exe — all of which CROSS-build, so one Linux runner produces
+      # every package except the macOS .pkg. `pkgbuild` has no equivalent off
+      # macOS, which is why there is a second build job below.
+      - name: Install the packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dpkg-dev rpm msitools nsis
+
       - name: Package
         run: bash .github/scripts/package.sh "${{ needs.verify.outputs.version }}" dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-main
+          path: dist/
+          if-no-files-found: error
+
+  # ── Build: the macOS .pkg, which only macOS can make ──────────────────────
+  #
+  # Built from the archives the job above published, not from a second compile,
+  # so the binary in the .pkg is the one in the tarball. Unsigned and
+  # unnotarised — see the header of package-native.sh.
+  build-pkg:
+    name: Build macOS .pkg
+    needs: [verify, build]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ env.RELEASE_REF }}" }
+      - uses: actions/download-artifact@v8
+        with: { name: dist-main, path: dist }
+      - name: Package
+        run: bash .github/scripts/package-native.sh "${{ needs.verify.outputs.version }}" dist pkg
+      - name: Assert what the .pkg contains
+        # Only the .pkg, named explicitly: this job was never asked to build a
+        # .deb, so a missing one here is not a defect and must not read as one.
+        # The other formats are asserted in `assemble`, where they exist.
+        run: .github/scripts/inspect-packages.sh "${{ needs.verify.outputs.version }}" dist pkg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-pkg
+          # Only the new files. The archives came from the other job and must
+          # not be uploaded twice under a second name.
+          path: dist/*.pkg
+          if-no-files-found: error
+
+  # ── Assemble: one directory, one checksum file ────────────────────────────
+  #
+  # SHA256SUMS is written HERE and nowhere else in the release, because it has to
+  # cover both builds. Written earlier it would omit the .pkg, and both install
+  # scripts refuse an archive with no line in it.
+  assemble:
+    name: Assemble dist
+    needs: [verify, build, build-pkg]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ env.RELEASE_REF }}" }
+      - uses: actions/download-artifact@v8
+        with: { name: dist-main, path: dist }
+      - uses: actions/download-artifact@v8
+        with: { name: dist-pkg, path: dist }
+      - name: Install the tools the packages are queried with
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dpkg-dev rpm msitools
+      - name: Assert what every package contains
+        # Building a package and reading its metadata are different claims, and
+        # every packaging defect so far was found by the second — see the
+        # script's header. Runs BEFORE the checksums, so a release that would
+        # have shipped a wrong package never gets a checksum file at all.
+        #
+        # Every format, the .pkg included: `pkgutil` is not on a Linux runner,
+        # so the .pkg's CONTENTS are reported as skipped here — but its presence
+        # is still asserted, and this is the only job that sees the whole set.
+        run: .github/scripts/inspect-packages.sh "${{ needs.verify.outputs.version }}" dist deb rpm msi exe pkg
+      - name: Checksums over every asset
+        run: .github/scripts/checksums.sh dist
+      - name: What this release contains
+        run: ls -l dist
       - uses: actions/upload-artifact@v7
         with:
           name: dist
@@ -92,7 +189,7 @@ jobs:
   # Windows on ARM, Intel macOS) are compiled and packaged but not executed.
   smoke:
     name: smoke (${{ matrix.asset }})
-    needs: [verify, build]
+    needs: [verify, assemble]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -118,7 +215,10 @@ jobs:
           got="$("$PPKG_INSTALL_DIR/ppkg" --version)"
           [ "$got" = "ppkg $VERSION" ] || { echo "::error::the binary reports '$got', expected 'ppkg $VERSION'"; exit 1; }
           mkdir "$RUNNER_TEMP/project" && cd "$RUNNER_TEMP/project"
-          "$PPKG_INSTALL_DIR/ppkg" init --name acme/smoke </dev/null
+          # `--description` or `validate` exits 2 on a publish error, which
+          # under `set -e` fails the smoke job on every release. Composer's own
+          # `init --name x -n` + `validate` exits 2 identically.
+          "$PPKG_INSTALL_DIR/ppkg" init --name acme/smoke --description "release smoke" </dev/null
           "$PPKG_INSTALL_DIR/ppkg" validate
 
       - name: Install with install.ps1, then run
@@ -132,7 +232,7 @@ jobs:
           $project = Join-Path $env:RUNNER_TEMP 'project'
           New-Item -ItemType Directory -Path $project | Out-Null
           Set-Location $project
-          & (Join-Path $dir 'ppkg.exe') init --name acme/smoke
+          & (Join-Path $dir 'ppkg.exe') init --name acme/smoke --description "release smoke"
           if ($LASTEXITCODE -ne 0) { throw "init exited $LASTEXITCODE" }
           & (Join-Path $dir 'ppkg.exe') validate
           if ($LASTEXITCODE -ne 0) { throw "validate exited $LASTEXITCODE" }
@@ -152,31 +252,14 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { name: dist, path: dist }
 
-      - name: Extract this version's CHANGELOG section
-        id: notes
-        run: |
-          # The block between "## [VERSION]" and the next "## [" heading.
-          awk -v v="$VERSION" '
-            index($0, "## [" v "]") == 1 { grab = 1; next }
-            grab && /^## \[/ { exit }
-            grab { print }
-          ' CHANGELOG.md > release-body.md
-          {
-            echo
-            echo "### Install"
-            echo
-            echo '```sh'
-            echo "# Linux, macOS, FreeBSD"
-            echo "curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/v$VERSION/install.sh | sh -s -- --version v$VERSION"
-            echo '```'
-            echo
-            echo '```powershell'
-            echo "# Windows"
-            echo "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/$GITHUB_REPOSITORY/v$VERSION/install.ps1))) -Version v$VERSION"
-            echo '```'
-            echo
-            echo 'Every archive is listed in `SHA256SUMS`; both installers verify against it.'
-          } >> release-body.md
+      - name: Build the release notes
+        # Its own script so it can be read before a release rather than after:
+        # `.github/scripts/release-notes.sh 0.2.0` prints exactly what will be
+        # published. It is not a `run:` block because the body is markdown full
+        # of backticks and fenced blocks, and both YAML block scalars and
+        # double-quoted bash mangle those in ways that are silent until a
+        # release is already out.
+        run: .github/scripts/release-notes.sh "$VERSION" "$GITHUB_REPOSITORY" > release-body.md
 
       - uses: softprops/action-gh-release@v3
         with:

@@ -1,0 +1,5 @@
+{
+  "name": "acme/shtool",
+  "version": "1.0.0",
+  "bin": ["bin/shtool.sh"]
+}

@@ -50,6 +50,16 @@ const EnvMap = std.process.Environ.Map;
 pub const Error = error{
     GitFailed,
     NoMirror,
+    /// The clone asked for a credential and nothing was configured for the
+    /// host. NOT the same claim as `CredentialRejected`, and not the same claim
+    /// as `GitFailed` — see `failureFor`.
+    NoCredentialForHost,
+    /// A credential WAS configured for the host and the host refused it.
+    CredentialRejected,
+    /// The host said the repository does not exist, and nothing was configured
+    /// for that host — so "private" and "does not exist" are the same answer.
+    /// GitHub deliberately replies this way; see `failureFor`.
+    NotFoundUnauthenticated,
 };
 
 /// How long a mirror is trusted before it is re-fetched, in seconds.
@@ -198,11 +208,151 @@ pub fn mirror(
     if (util.parentOf(path)) |parent| Dir.cwd().createDirPath(io, parent) catch {};
     Dir.cwd().deleteTree(io, path) catch {};
 
-    _ = run(allocator, io, env, &.{ "git", "clone", "--mirror", "--quiet", remote, path }) catch
-        return Error.GitFailed;
+    // The one invocation whose stderr is read rather than discarded: it is the
+    // only place that can tell "this host wanted a credential" from "this
+    // clone failed", and those two send a reader to different places. The text
+    // is CLASSIFIED and then dropped — never printed, never returned. It can
+    // contain the remote URL, and `remote` carries the credential in its
+    // userinfo, so relaying it would put a token in the output.
+    const cloned = execStderr(allocator, io, env, &.{
+        "git", "clone", "--mirror", "--quiet", remote, path,
+    }) catch return Error.GitFailed;
+    if (!cloned.ok) return failureFor(url, cloned.stderr);
 
     if (!util.fileExists(io, head)) return Error.NoMirror;
     return path;
+}
+
+/// Why a clone failed, as far as git's own words allow.
+///
+/// R6: "no credential was configured for this host", "the credential was
+/// rejected" and "the clone failed" are three claims, and a package manager
+/// that prints the last one for all three has moved an hour of debugging onto
+/// its user. R10 is the reason the distinction has to exist at all — a repository
+/// that needs a credential and has none must FAIL, and be seen to fail, rather
+/// than quietly leave a package to be found somewhere public.
+///
+/// Only https remotes are classified. An `ssh://` failure
+/// (`Permission denied (publickey)`) is about the machine's own ssh key, which
+/// no `auth.json` entry can supply, so it stays `GitFailed`.
+fn failureFor(url: []const u8, stderr: []const u8) Error {
+    if (!std.mem.startsWith(u8, url, "https://") and !std.mem.startsWith(u8, url, "http://")) {
+        return Error.GitFailed;
+    }
+    const host = auth.hostOf(url) orelse return Error.GitFailed;
+    const configured = credentials.hasHost(host);
+
+    if (wantedCredential(stderr)) {
+        return if (configured) Error.CredentialRejected else Error.NoCredentialForHost;
+    }
+
+    // Recorded against github.com on 2026-12-11, unauthenticated, prompts
+    // disabled: `remote: Repository not found.` / `fatal: repository '…' not
+    // found`. GitHub answers a PRIVATE repository exactly as it answers one
+    // that does not exist, so that an outsider cannot enumerate private names
+    // — which means a missing credential never reaches the username prompt
+    // above. A 401-answering host (GitLab, Forgejo, Gitea, and a GitHub
+    // Enterprise instance behind SSO) does reach it.
+    //
+    // With nothing configured for the host, the two possibilities cannot be
+    // separated here, and both are worth saying. With a credential configured,
+    // "not found" means not found.
+    if (notFound(stderr) and !configured) return Error.NotFoundUnauthenticated;
+
+    return Error.GitFailed;
+}
+
+/// Did the host say the repository is not there?
+fn notFound(stderr: []const u8) bool {
+    const markers = [_][]const u8{
+        "Repository not found",
+        "not found",
+        "The project you were looking for could not be found",
+        "does not appear to be a git repository",
+    };
+    for (markers) |m| {
+        if (std.mem.indexOf(u8, stderr, m) != null) return true;
+    }
+    return false;
+}
+
+/// Did git fail because of authentication?
+///
+/// These are git's own strings, and they are what is left to go on: the
+/// prompt-free environment in `runTool` means git cannot ask, so a private
+/// repository reports that it could not read a username rather than reporting a
+/// 401. A host that hides a private repository behind a 404 — GitHub does —
+/// still goes through the username path, because git asks before it is told.
+fn wantedCredential(stderr: []const u8) bool {
+    const markers = [_][]const u8{
+        // Prompts are disabled, so this is git saying it needed to ask.
+        "could not read Username",
+        "could not read Password",
+        "terminal prompts disabled",
+        // A credential was sent and refused.
+        "Authentication failed",
+        "Invalid username or password",
+        "invalid credentials",
+        "HTTP Basic: Access denied",
+    };
+    for (markers) |m| {
+        if (std.mem.indexOf(u8, stderr, m) != null) return true;
+    }
+    return false;
+}
+
+const Captured = struct {
+    ok: bool,
+    /// Borrowed from the caller's allocator. Classify it; do not print it.
+    stderr: []const u8,
+};
+
+/// Run a git command for its EXIT STATUS and its stderr.
+///
+/// stdout is discarded rather than piped, and that is deliberate: draining one
+/// pipe while a child fills the other is how a worker thread deadlocks, and
+/// every caller of this wants the diagnosis, not the output.
+fn execStderr(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    argv: []const []const u8,
+) !Captured {
+    var quiet: EnvMap = .init(allocator);
+    var it = env.iterator();
+    while (it.next()) |e| quiet.put(e.key_ptr.*, e.value_ptr.*) catch {};
+    // The same four as `runTool`, for the same reason: a prompt inside a worker
+    // thread is indistinguishable from a hang.
+    quiet.put("GIT_TERMINAL_PROMPT", "0") catch {};
+    quiet.put("GIT_ASKPASS", "echo") catch {};
+    quiet.put("SSH_ASKPASS", "echo") catch {};
+    quiet.put("GCM_INTERACTIVE", "never") catch {};
+
+    var child = std.process.spawn(io, .{
+        .argv = argv,
+        .environ_map = &quiet,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .pipe,
+    }) catch return Error.GitFailed;
+
+    var out: std.ArrayList(u8) = .empty;
+    if (child.stderr) |f| {
+        var buf: [8192]u8 = undefined;
+        var reader = f.reader(io, &buf);
+        while (true) {
+            const chunk = reader.interface.peekGreedy(1) catch break;
+            out.appendSlice(allocator, chunk) catch break;
+            reader.interface.toss(chunk.len);
+        }
+    }
+
+    const term = child.wait(io) catch return Error.GitFailed;
+    const ok = switch (term) {
+        .exited => |c| c == 0,
+        else => false,
+    };
+    return .{ .ok = ok, .stderr = out.toOwnedSlice(allocator) catch "" };
 }
 
 /// One file's contents at one commit, read out of a mirror.
@@ -334,6 +484,61 @@ pub fn touch(io: Io, path: []const u8) void {
 // ── tests ─────────────────────────────────────────────────────────────────────
 
 const testing = std.testing;
+
+test "a clone that wanted a credential is not reported as a clone that broke" {
+    const saved = credentials;
+    defer credentials = saved;
+
+    // What git actually prints when prompts are disabled and the remote wants a
+    // password. Nothing was configured for the host, so this is the R10 case:
+    // the repository is unreadable and must say so, because the alternative is
+    // a package quietly found somewhere public instead.
+    const wanted = "fatal: could not read Username for 'https://ghe.acme.example': terminal prompts disabled\n";
+    credentials = .{};
+    try testing.expectEqual(Error.NoCredentialForHost, failureFor("https://ghe.acme.example/o/r.git", wanted));
+
+    // The same stderr with a credential configured for the host is the OTHER
+    // claim: it was sent and refused. Sending the reader to add a token they
+    // already added is the failure this distinction prevents.
+    var creds = [_]auth.Credential{.{
+        .host = "ghe.acme.example",
+        .scheme = .github_token,
+        .username = "ghp_x",
+        .implies = .github,
+    }};
+    credentials = .{ .credentials = &creds };
+    try testing.expectEqual(Error.CredentialRejected, failureFor("https://ghe.acme.example/o/r.git", wanted));
+
+    // "Not found" is the answer GitHub gives for a private repository as well
+    // as for one that does not exist (recorded — see `failureFor`), so with
+    // nothing configured for the host BOTH possibilities have to be named. It
+    // is a third claim, not a synonym for either of the two above.
+    credentials = .{};
+    const not_found = "remote: Repository not found.\nfatal: repository 'https://github.com/o/r.git/' not found\n";
+    try testing.expectEqual(
+        Error.NotFoundUnauthenticated,
+        failureFor("https://github.com/o/r.git", not_found),
+    );
+
+    // With a credential configured for the host, "not found" means not found,
+    // and saying anything about credentials would send the reader to re-check a
+    // token that worked.
+    credentials = .{ .credentials = &creds };
+    try testing.expectEqual(
+        Error.GitFailed,
+        failureFor("https://ghe.acme.example/o/r.git", not_found),
+    );
+
+    // Anything that is neither reading is still just a failure.
+    credentials = .{};
+    const other = "fatal: unable to access 'https://ghe.acme.example/o/r.git/': SSL certificate problem\n";
+    try testing.expectEqual(Error.GitFailed, failureFor("https://ghe.acme.example/o/r.git", other));
+
+    // And an ssh remote is the machine's own key, which no auth.json entry can
+    // supply.
+    const ssh = "git@ghe.acme.example: Permission denied (publickey).\n";
+    try testing.expectEqual(Error.GitFailed, failureFor("ssh://git@ghe.acme.example/o/r.git", ssh));
+}
 
 test "a mirror is named by the hash of its url, not by a path shape" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

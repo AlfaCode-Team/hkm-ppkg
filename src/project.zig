@@ -33,6 +33,7 @@
 //! installs it, and stops there.
 
 const std = @import("std");
+const rootfile = @import("rootfile.zig");
 const manifest = @import("manifest.zig");
 const packagist = @import("packagist.zig");
 const constraint = @import("constraint.zig");
@@ -129,6 +130,10 @@ pub fn createProject(
     // The package's own lock is a decision its author made about which versions
     // this application was tested against. Deleting it and re-resolving would
     // hand the user a different tree than the one the README describes.
+    //
+    // `composer.lock` literally, not the `$COMPOSER`-derived name: this is the
+    // lock the PACKAGE shipped, named by its author, and Composer hardcodes it
+    // here too (`is_file('composer.lock')` in `CreateProjectCommand`).
     const lock_path = try std.fs.path.join(allocator, &.{ target, "composer.lock" });
     const has_lock = util.fileExists(io, lock_path);
     if (has_lock and !opts.prefer_lock) Dir.cwd().deleteFile(io, lock_path) catch {};
@@ -140,11 +145,33 @@ pub fn createProject(
 
     const absolute = try util.absPath(allocator, env, target);
 
+    // `$COMPOSER` stops applying here, and Composer is explicit about it:
+    // `CreateProjectCommand` calls `Platform::clearEnv('COMPOSER')` once the
+    // new directory has a `composer.json` of its own. The variable named the
+    // manifest of the project that RAN `create-project`; the project just
+    // created has whatever manifest its author shipped. Carrying the variable
+    // forward would make every step below — resolve, install, the
+    // post-create-project hook — look for a file the new project does not
+    // have, and report it as a project with no manifest.
+    //
+    // A clone rather than a mutation of `env`: this is a library, the map
+    // belongs to the host that passed it in, and `orderedRemove` frees the
+    // value that `rootfile.manifestName` hands out as a borrowed slice.
+    var created_env = env;
+    var without_composer: EnvMap = undefined;
+    if (env.get("COMPOSER") != null and
+        util.fileExists(io, try std.fs.path.join(allocator, &.{ absolute, "composer.json" })))
+    {
+        without_composer = try env.clone(allocator);
+        _ = without_composer.orderedRemove("COMPOSER");
+        created_env = &without_composer;
+    }
+
     // With the author's lock, install from it and resolve nothing. Without one,
     // resolve first — and stop if that fails, rather than installing a tree
     // from a lock that was never written.
     if (!(has_lock and opts.prefer_lock)) {
-        const resolved = try resolve_mod.command(allocator, io, env, absolute, .{
+        const resolved = try resolve_mod.command(allocator, io, created_env, absolute, .{
             .dev = opts.dev,
             .write = true,
             .scripts = opts.scripts,
@@ -152,15 +179,15 @@ pub fn createProject(
         if (resolved != 0) return resolved;
     }
 
-    const code = try installFrom(allocator, io, env, absolute, opts);
+    const code = try installFrom(allocator, io, created_env, absolute, opts);
     if (code != 0) return code;
 
     // LAST, and only now: the hook exists to generate a key or seed an `.env`,
     // and both need the dependencies it is being run beside.
     if (!opts.scripts.disabled) {
         const declared = (try manifest.read(allocator, io, absolute)) orelse manifest.Manifest{};
-        const lay = try layout.resolve(allocator, env, absolute, declared);
-        _ = try scripts_mod.run(allocator, io, env, lay, .post_create_project_cmd, opts.scripts);
+        const lay = try layout.resolve(allocator, created_env, absolute, declared);
+        _ = try scripts_mod.run(allocator, io, created_env, lay, .post_create_project_cmd, opts.scripts);
     }
 
     prompt.outro(try std.fmt.allocPrint(allocator, "created {s}", .{target}));
@@ -253,10 +280,15 @@ pub fn globalDir(allocator: std.mem.Allocator, io: Io, env: *EnvMap) ?[]const u8
     const home = auth.composerHome(allocator, env) orelse return null;
     Dir.cwd().createDirPath(io, home) catch return null;
 
-    // Composer creates a minimal manifest there on first use; without one every
-    // command in that directory reports "no composer.json here", which is true
-    // and unhelpful.
-    const path = std.fs.path.join(allocator, &.{ home, "composer.json" }) catch return home;
+    // Composer creates no manifest there; this does, because without one every
+    // command in that directory reports "no manifest here", which is true and
+    // unhelpful. Named by `$COMPOSER` when it is set, so `ppkg global` keeps
+    // working whatever that variable says — seeding `composer.json` while every
+    // command below it looked for `composer-ci.json` would make `global` fail
+    // only for a project that had nothing to do with it. Note that this is NOT
+    // the file Composer loads global PLUGINS from: `Factory::createGlobalComposer`
+    // reads `$home/composer.json` and ignores the variable.
+    const path = rootfile.manifestPath(allocator, env, home) catch return home;
     if (!util.fileExists(io, path)) {
         util.writeFileAtomic(io, path, "{\n}\n") catch {};
     }

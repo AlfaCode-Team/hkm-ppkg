@@ -16,11 +16,13 @@
 //! has no reason to suspect the manifest was touched at all.
 
 const std = @import("std");
+const rootfile = @import("rootfile.zig");
 const manifest = @import("manifest.zig");
 const jsonedit = @import("jsonedit.zig");
 const packagist = @import("packagist.zig");
 const constraint = @import("constraint.zig");
 const resolve = @import("resolve.zig");
+const policy_mod = @import("policy.zig");
 const install = @import("install.zig");
 const fetch = @import("fetch.zig");
 const platform = @import("platform.zig");
@@ -68,6 +70,8 @@ pub const Options = struct {
     no_update: bool = false,
     /// Resolve and lock, but do not place anything in the vendor tree.
     no_install: bool = false,
+    /// `--no-plugins`, passed on to the install that follows.
+    no_plugins: bool = false,
     /// Say what would happen and touch nothing, manifest included.
     dry_run: bool = false,
     /// `config.sort-packages`, or an explicit override.
@@ -96,6 +100,10 @@ pub const Options = struct {
     /// The ROOT package's `scripts`, passed to the update and install this
     /// command runs on the user's behalf.
     scripts: scripts_mod.Options = .{},
+    /// The `config.policy` flag family, passed straight to the resolver.
+    /// Left at its default the gate is ON with Composer's defaults, which is
+    /// the direction a security gate has to fail in.
+    policy: policy_mod.Flags = .{},
 };
 
 /// `hkm ppkg require <spec>…`
@@ -112,14 +120,15 @@ pub fn require(
         return 2;
     }
 
-    const path = try std.fs.path.join(allocator, &.{ root_dir, "composer.json" });
+    const mname = rootfile.manifestName(env);
+    const path = try rootfile.manifestPath(allocator, env, root_dir);
     const before = Dir.cwd().readFileAlloc(io, path, allocator, .limited(8 * 1024 * 1024)) catch {
-        prompt.err("No composer.json here.");
+        prompt.err(try std.fmt.allocPrint(allocator, "No {s} here.", .{mname}));
         return 1;
     };
 
     const root = manifest.parse(allocator, before) catch {
-        prompt.err("composer.json is not valid JSON; refusing to edit it.");
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} is not valid JSON; refusing to edit it.", .{mname}));
         return 1;
     };
 
@@ -127,7 +136,7 @@ pub fn require(
     const sort = opts.sort orelse sortPackages(before);
 
     var doc = jsonedit.Document.init(allocator, before) catch {
-        prompt.err("composer.json is not a JSON object.");
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} is not a JSON object.", .{mname}));
         return 1;
     };
 
@@ -163,7 +172,7 @@ pub fn require(
 
     const after = try doc.output();
     if (opts.dry_run) {
-        prompt.note("--dry-run: composer.json not written.");
+        prompt.note(try std.fmt.allocPrint(allocator, "--dry-run: {s} not written.", .{mname}));
         return 0;
     }
 
@@ -187,14 +196,15 @@ pub fn remove(
         return 2;
     }
 
-    const path = try std.fs.path.join(allocator, &.{ root_dir, "composer.json" });
+    const mname = rootfile.manifestName(env);
+    const path = try rootfile.manifestPath(allocator, env, root_dir);
     const before = Dir.cwd().readFileAlloc(io, path, allocator, .limited(8 * 1024 * 1024)) catch {
-        prompt.err("No composer.json here.");
+        prompt.err(try std.fmt.allocPrint(allocator, "No {s} here.", .{mname}));
         return 1;
     };
 
     var doc = jsonedit.Document.init(allocator, before) catch {
-        prompt.err("composer.json is not a JSON object.");
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} is not a JSON object.", .{mname}));
         return 1;
     };
 
@@ -236,7 +246,7 @@ pub fn remove(
 
     const after = try doc.output();
     if (opts.dry_run) {
-        prompt.note("--dry-run: composer.json not written.");
+        prompt.note(try std.fmt.allocPrint(allocator, "--dry-run: {s} not written.", .{mname}));
         return 0;
     }
 
@@ -261,7 +271,11 @@ fn settle(
     opts: Options,
 ) !u8 {
     if (opts.no_update) {
-        prompt.note("--no-update: composer.json written; composer.lock is now stale.");
+        prompt.note(try std.fmt.allocPrint(
+            allocator,
+            "--no-update: {s} written; {s} is now stale.",
+            .{ rootfile.manifestName(env), try rootfile.lockName(allocator, env) },
+        ));
         return 0;
     }
 
@@ -277,13 +291,23 @@ fn settle(
         .prefer_lowest = opts.prefer_lowest,
         .prefer_stable = opts.prefer_stable,
         .ignore_platform = opts.ignore_platform,
+        .policy = opts.policy,
+        // `require` and `remove` are updates in Composer too, so the pair that
+        // fires is pre/post-update-cmd — and `post-update-cmd` fires at the end
+        // of the install that follows, not here. With `--no-install` there is
+        // no install to defer it to.
+        .post_update_script = opts.no_install,
     }) catch |e| {
         try revert(io, path, before);
         return err(allocator, "resolution failed", e);
     };
     if (code != 0) {
         try revert(io, path, before);
-        prompt.err("Resolution failed; composer.json has been restored.");
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "Resolution failed; {s} has been restored.",
+            .{rootfile.manifestName(env)},
+        ));
         return code;
     }
 
@@ -295,6 +319,10 @@ fn settle(
         .scripts = opts.scripts,
         .dev = !opts.update_no_dev,
         .ignore_platform = opts.ignore_platform,
+        // Composer's RequireCommand and RemoveCommand both drive `Installer`
+        // with `update(true)`, so the script pair is the update one.
+        .update = true,
+        .no_plugins = opts.no_plugins,
     }) catch |e| {
         // The lock is already written and correct at this point, so the
         // manifest is NOT reverted: reverting it would put the two out of
@@ -404,8 +432,12 @@ pub fn bestConstraint(
     if ((manifest.Dep{ .name = name, .constraint = "" }).isPlatform()) return "*";
 
     const floor = constraint.stabilityFromName(root.minimum_stability);
-    const candidates = try packagist.versionsOf(allocator, io, cache_dir, name, .{
-        .dev = @intFromEnum(floor) < @intFromEnum(constraint.Stability.stable),
+    // Every repository the project declares, not just packagist — otherwise
+    // `require` on a package served by a private repository writes a constraint
+    // derived from whatever PUBLIC package shares its name. See
+    // `resolve.declaredVersionsOf`.
+    const candidates = try resolve.declaredVersionsOf(allocator, io, root, cache_dir, name, .{
+        .dev = @backingInt(floor) < @backingInt(constraint.Stability.stable),
     });
 
     var best: ?constraint.Version = null;
@@ -415,7 +447,7 @@ pub fn bestConstraint(
         // A branch cannot be loosened into a caret range, and recommending
         // `dev-main` to someone who typed a package name is not what they meant.
         if (v.isBranch()) continue;
-        if (@intFromEnum(v.stability) < @intFromEnum(floor)) continue;
+        if (@backingInt(v.stability) < @backingInt(floor)) continue;
         if (best == null or v.order(best.?) == .gt) {
             best = v;
             best_pretty = c.version;

@@ -292,8 +292,8 @@ test "the sink covers every field report defines" {
     // A field left at its no-op default here is output the standalone binary
     // silently drops — `-q` doing nothing, or warnings never appearing.
     const s = sink();
-    inline for (@typeInfo(ppkg.report.Sink).@"struct".fields) |f| {
+    inline for (@typeInfo(ppkg.report.Sink).@"struct".field_names) |name| {
         const default = (ppkg.report.Sink{});
-        try testing.expect(@field(s, f.name) != @field(default, f.name));
+        try testing.expect(@field(s, name) != @field(default, name));
     }
 }

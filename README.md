@@ -4,7 +4,7 @@ A Composer-compatible package manager, written in Zig.
 
 [![CI](https://github.com/AlfaCode-Team/hkm-ppkg/actions/workflows/ci.yml/badge.svg)](https://github.com/AlfaCode-Team/hkm-ppkg/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Zig](https://img.shields.io/badge/zig-0.16-orange.svg)](https://ziglang.org)
+[![Zig](https://img.shields.io/badge/zig-0.17-orange.svg)](https://ziglang.org)
 
 A drop-in replacement for the Composer commands a project actually uses:
 `install`, `update`, `require`, `remove`, `init`, `config`, `audit`,
@@ -37,7 +37,10 @@ and one that does not.
 Prebuilt binaries are attached to every
 [release](https://github.com/AlfaCode-Team/hkm-ppkg/releases): Linux (x86_64,
 aarch64, armv7, riscv64 — static, so one binary runs on any distribution),
-macOS (Apple Silicon and Intel), Windows (x64 and ARM64) and FreeBSD.
+macOS (Apple Silicon and Intel), Windows (x64 and ARM64) and FreeBSD (x86_64
+and aarch64) — ten in all, cross-compiled from one runner and listed once in
+`.github/targets.txt`, which `.github/scripts/check-targets.sh` holds the two
+installers and the native packages' architecture maps to, in both directions.
 
 ```sh
 # Linux, macOS, FreeBSD — installs ~/.local/bin/ppkg, no root
@@ -49,14 +52,63 @@ curl -fsSL https://raw.githubusercontent.com/AlfaCode-Team/hkm-ppkg/main/install
 irm https://raw.githubusercontent.com/AlfaCode-Team/hkm-ppkg/main/install.ps1 | iex
 ```
 
+> **Installing a project on Windows is refused — for want of evidence, not of
+> code.** The install path is implemented: `.bat` launchers beside
+> `vendor/bin/*`, `config.bin-compat` honoured for all four values, `scripts`
+> through `cmd.exe`, `;` in `PATH`, and the project root resolved through
+> ntdll. The launcher bodies are checked against Composer's own
+> `BinaryInstaller` output in a committed corpus, and the identical
+> `bin-compat: full` branch is diffed byte for byte against Composer on Unix.
+> But not one line of it has ever been EXECUTED on Windows, and cross-compiling
+> for two Windows targets is not a run — so `install` and `update` are blocked
+> there, and the byte-identical-tree claim below is a claim about Linux, macOS
+> and FreeBSD. The read-only commands work. Use Composer on Windows until
+> somebody runs this on a real machine and downgrades the block.
+
 Both installers check the download against the release's `SHA256SUMS` and
 install nothing on a mismatch. Pin a release with `--version v0.2.0`
 (`-Version v0.2.0` in PowerShell) and choose the directory with
 `PPKG_INSTALL_DIR`. Re-running either one upgrades in place, which is also what
 `ppkg self-update` tells you to do.
 
-Or build it: `zig build -Doptimize=ReleaseSafe` puts the binary in
-`zig-out/bin/ppkg`.
+### Or an OS-native package
+
+Every release also carries installers for the systems that have one, built from
+the very archives above — the binary inside a package is byte-identical to the
+one in its tarball, which `.github/scripts/inspect-packages.sh` asserts before a
+release gets so much as a checksum file.
+
+| System | Asset | Installs | Command |
+|---|---|---|---|
+| Debian, Ubuntu | `ppkg_<version>_<amd64\|arm64\|armhf\|riscv64>.deb` | `/usr/bin/ppkg` | `sudo dpkg -i ppkg_*.deb` |
+| Fedora, RHEL, openSUSE | `ppkg-<version>-1.<x86_64\|aarch64\|armv7hl\|riscv64>.rpm` | `/usr/bin/ppkg` | `sudo rpm -i ppkg-*.rpm` |
+| macOS | `ppkg-macos-<x86_64\|aarch64>.pkg` | `/usr/local/bin/ppkg` | double-click, or `sudo installer -pkg ppkg-*.pkg -target /` |
+| Windows (per-user) | `ppkg-windows-<x86_64\|aarch64>-setup.exe` | `%LOCALAPPDATA%\Programs\ppkg`, and adds it to your `Path` | double-click |
+| Windows (per-machine) | `ppkg-windows-x86_64.msi` | `C:\Program Files\ppkg`, and adds it to the system `Path` | `msiexec /i ppkg-windows-x86_64.msi` |
+
+Three things to know before you reach for one:
+
+- **Nothing is signed.** No Authenticode certificate, no Apple Developer ID, no
+  GPG key on the `.deb` or `.rpm`. So Windows SmartScreen will warn, and macOS
+  Gatekeeper will refuse a downloaded `.pkg` until you clear the quarantine flag
+  (`xattr -d com.apple.quarantine ppkg-macos-aarch64.pkg`) or right-click → Open.
+  The checksums in `SHA256SUMS` are what you can verify today; code signing is
+  not a thing this project has yet.
+- **There is no apt or dnf repository.** These are files to download, not a
+  source to add, so `apt upgrade` will never move ppkg. Upgrading means
+  installing the next release's package, or using the shell installer, which
+  does upgrade in place.
+- **No ARM64 `.msi`.** The MSI is built with `wixl`, whose only targets are x86
+  and x64. On Windows-on-ARM use the `-setup.exe`, which NSIS builds for both.
+
+A pre-release sorts below its release in both package managers, so the version
+in a `.deb` or `.rpm` name is spelled with `~`: `0.2.0-rc.1` is published as
+`ppkg_0.2.0~rc.1_amd64.deb`. SemVer and dpkg disagree about what follows a
+hyphen, and `~` is the spelling both agree sorts first.
+
+### Or build it
+
+`zig build -Doptimize=ReleaseSafe` puts the binary in `zig-out/bin/ppkg`.
 
 ## Verified against Composer, not against its documentation
 
@@ -70,12 +122,24 @@ property a package manager can be shipped with:
   classmap reversed with the root first), its `sortPackages` weighting, and
   `strnatcasecmp` ordering — none of which are documented, and each of which
   produces a file that looks fine and loads a different class.
-- **The constraint algebra is checked differentially.** 5881 recorded
+- **The constraint algebra is checked differentially.** **18,716** recorded
   `(version, constraint, answer)` rows, evaluated by `Composer\Semver\Semver`
-  itself, live in `src/testdata/semver_corpus.json` and run as a unit test. It
+  itself, across `src/testdata/semver_corpus.json` (6,046) and
+  `src/testdata/version_parse.json` (12,670 — the two overlap on 9 pairs), run
+  as unit tests that report their own tally and fail on any disagreement a
+  divergence has not been declared for. It
   found four bugs that reviewing the code did not: `~1.2`'s upper bound,
   branch-alias padding, `X.Y.x-dev` being an exact match rather than a range,
   and a bare `1.0` being an exact pin rather than a series.
+- **The interval algebra is checked the same way.** 37,533 rows of
+  `Composer\Semver\Intervals` — `get`, `compact`, `isSubsetOf`,
+  `haveIntersections` — plus `Semver::matches` and the `Bound` sentinels, in
+  `test/parity/intervals/intervals_corpus.json`. It found a fifth bug the first
+  corpus could not: `^` and `~` on a branch-alias operand (`^1.x-dev`) computed
+  the wrong upper bound, 121 rows wrong, now 0. It also settled that
+  `Semver::satisfies` and `Intervals::haveIntersections` are different questions
+  — they disagree on 292 of 11,307 pairs — so swapping one for the other is
+  wrong in both directions.
 - **`content-hash` is checked the same way.** 201 real composer.json files
   paired with the answer from `Locker::getContentHash`. That field is an md5
   over PHP's `json_encode($data, 0)`, so a defensible encoder is still a wrong
@@ -90,9 +154,10 @@ property a package manager can be shipped with:
   without reporting it out of date. Getting there meant matching things no
   documentation mentions: `ArrayDumper`'s key order, `source`/`dist` field
   order, `notification-url` coming from the REPOSITORY rather than the package,
-  `published-time` being dropped because `ArrayLoader` has no property for it,
-  and `homepage: ""` vanishing because that loader guards it with PHP's
-  `empty()`.
+  and `homepage: ""` vanishing because `ArrayLoader` guards it with PHP's
+  `empty()`. One of those facts has already gone stale once: `published-time`
+  used to be dropped, Composer 2.11 gave the loader a property for it, and
+  nothing but re-running the comparison would have said so.
 - **`composer.json` edits are byte-identical.** 1920 operations that
   `Composer\Json\JsonManipulator` itself applied to 109 real manifests, stored
   as the minimal splice between input and output, live in
@@ -108,8 +173,12 @@ property a package manager can be shipped with:
   does.** Checked operation by operation against `composer require`,
   `composer remove`, `composer bump` and `composer init -n` on the same inputs,
   manifest and lock both.
-- **`audit` finds the same advisories.** Same 9 CVEs, same severities, same
-  order as `composer audit --locked` on a deliberately vulnerable tree.
+- **`audit` finds the same advisories, and the same malware.** Same 9 CVEs, same
+  severities, same order as `composer audit --locked` on a deliberately
+  vulnerable tree, and a package on Packagist's malware list now exits 1 as
+  Composer does. Note the default source: like Composer, `audit` reads the
+  INSTALLED set (`vendor/composer/installed.json`) and reads the lock only with
+  `--locked`.
 - **A non-GitHub `vcs` repository produces the same lock AND the same tree.**
   Checked against a self-hosted git remote: `composer.lock` byte-identical
   (including the commit `time`, which is the author timestamp in UTC), and
@@ -194,8 +263,10 @@ would have done.
 Yes, in both directions, and it is checked rather than asserted:
 
 - `vendor/` built by this package is **file-for-file identical** to
-  `composer install`'s. That includes every generated autoload file, the
-  `vendor/bin` launchers, `installed.json` and `installed.php`.
+  `composer install`'s, on Linux, macOS and FreeBSD. That includes every
+  generated autoload file, the `vendor/bin` launchers, `installed.json` and
+  `installed.php`. It is not a claim about Windows, where the install path is
+  implemented but has never been run — see the note under [Install](#install).
 - `composer install` on a tree this built reports **"Nothing to install, update
   or remove"** and rewrites none of it.
 - The kernel's own 389-test suite passes through a `vendor/` this produced, as
@@ -207,28 +278,123 @@ Yes, in both directions, and it is checked rather than asserted:
 Stated plainly, because a package manager that overstates its coverage is worse
 than one that does less:
 
+- **`--strict-psr` without `-o` is accepted here and REFUSED by Composer.**
+  `composer dump-autoload --strict-psr` exits 1 with "--strict-psr mode only
+  works with optimized autoloader" unless `--optimize`, `--classmap-authoritative`,
+  `config.optimize-autoloader` or `config.classmap-authoritative` is in play.
+  ppkg's scan does not need the optimized pass, so it runs and answers. It warns
+  when it does, because the same CI step passes here and fails under Composer.
+- **`ppkg status` exits 1 in a project with no lock; `composer status` exits 0.**
+  Composer's `status` reads the installed set rather than the lock, so matching
+  it is not the one-line change it looks like, and guessing which source to read
+  is how you get a confidently wrong answer. Measured and declared, not yet fixed.
+- **Three options are refused rather than silently ignored.**
+  `run-script --timeout` (Composer accepts it; nothing here stops a script that
+  overruns), `clear-cache --gc` (Composer expires three cache directories by
+  their own TTLs; this keeps those roles in one cache root, with the install
+  record in it), and a `config.policy` custom filter list carrying `sources`.
+  Each exits non-zero with its reason, which is the honest answer when the
+  capability is missing; accepting the flag and doing nothing is not.
+- **`audit` takes a positional path and Composer refuses one.** `composer audit`
+  accepts no arguments; here a directory argument audits that directory.
+- **Repository order is honoured WITHIN a kind, not across kinds.** A project's
+  `composer` repositories are searched in the order it declares them, with
+  packagist last, and `only` / `exclude` / `canonical` are applied. But the
+  pool is still assembled kind by kind — path, then `package`/`artifact`, then
+  `vcs`, then `composer` — whereas Composer uses one global declaration order.
+  So a project that declares a `composer` entry BEFORE a `vcs` entry, and whose
+  two entries both publish a package of the same name, gets this tool's answer
+  rather than Composer's. Declaring the same name twice across two kinds is the
+  only way to notice.
+- **A Composer 1 repository is REFUSED rather than read.** A `composer` entry
+  serving the old `providers` / `providers-url` layout — Satis 1, an unmigrated
+  private mirror — is read by Composer and refused here, because reading it as
+  empty would send every one of its packages to packagist instead and produce a
+  lock that looks ordinary and points somewhere else. The refusal happens at
+  `resolve`, and `compat` does NOT predict it: the layout is only visible in the
+  served `packages.json`, and `compat` answers from the manifest without
+  touching the network. So a project with a v1 repository passes `compat` and is
+  then refused.
 - **The solver is not Composer's.** Composer runs a CDCL SAT solver. This is a
   backtracking search with a most-constrained-first heuristic and a step budget,
   and it reports `exhausted` as an outcome *distinct* from `unsatisfiable` —
   because it can give up on a problem that does have a solution, and answering
   "impossible" when the honest answer is "I stopped looking" is the one failure
   mode a resolver must not have.
-- **Composer PLUGINS are not loaded**, and this is the only gap left that is not
-  going to close by adding code. A plugin is a PHP class handed Composer's own
-  object graph — `Composer\Composer`, `InstallationManager`,
-  `RepositoryManager`, `IOInterface` and the package model under all of them —
-  and it may call anything on it. Running one means either depending on
-  `composer/composer` (which makes a Composer replacement require Composer) or
-  shipping a shim of that graph, which works until a plugin reaches a method the
-  shim lacks and then fails PART WAY THROUGH, having already written some of its
-  output. Measured on three real plugins, the surface a shim would need includes
-  `Composer\Semver\Intervals` and the whole constraint object model.
+- **Composer PLUGINS run, through a shim, and refuse rather than half-run.** A
+  plugin is a PHP class handed Composer's own object graph — `Composer\Composer`,
+  `InstallationManager`, `RepositoryManager`, `IOInterface` and the package model
+  under all of them — and it may call anything on it. Running one means either
+  depending on `composer/composer` (which makes a Composer replacement require
+  Composer) or shipping a shim of that graph, which works until a plugin reaches
+  a method the shim lacks and then fails PART WAY THROUGH, having already written
+  some of its output.
 
-  So plugins do not run, and `compat` says so **by name**: which plugins are
-  installed, which the project allowed, and what each specific one would have
-  done — `phpstan/extension-installer` generates a `GeneratedConfig.php`,
+  The second route is now built, and it is built to fail CLOSED. A PHP host
+  (`src/res/plugin/host.php`) loads a shim of the object graph, and every
+  question only ppkg can answer — a config value, an install path, the whole of
+  `Composer\Semver\Intervals` and the constraint object model — goes back to the
+  Zig side over a line-delimited JSON bridge rather than being answered by PHP.
+  Any member the shim does not implement throws `Ppkg\UnsupportedApi` **naming
+  itself**, which stops the run before the plugin can write anything, and a
+  preflight pass tokenises each installed plugin and refuses it up front with the
+  list of classes and methods it would have needed. The shim's surface is
+  generated from its own source and a test fails the suite when the generated
+  table goes stale: 42 classes, 403 methods, 71 constants, 37 members refused by
+  name. `phpstan/extension-installer` and
+  `dealerdirect/phpcodesniffer-composer-installer` come out runnable;
+  `cweagans/composer-patches`, `php-http/discovery` and `composer/installers`
+  come out refused, each with the missing members named.
+
+  `ppkg install` and `ppkg update` run it. The install builds a state document,
+  starts the host, and the host spans the autoload dump: it pauses after the
+  `pre-autoload-dump` listeners, asks ppkg to dump, and carries on — so
+  `pre-autoload-dump` really does fire before the autoloader is written and
+  `post-autoload-dump` after it, with the SAME plugin objects on both sides. One
+  process, because two would call `activate()` twice and throw away whatever the
+  plugin put in `$this`. A plugin's `setAutoload`, `setDevAutoload` and
+  `setExtra` are read back off the bridge and applied to the root package before
+  the dump, so a rule a plugin adds reaches the generated files.
+
+  `test/parity/plugins/` is the evidence, and it is the real `composer` beside
+  the real `ppkg`: a fixture plugin's added `psr-4` rule reaching
+  `autoload_psr4.php` and a class loading through it, every generated file,
+  `diff -r` over both vendor trees, the exact event order under `install` and
+  under `update`, all five states of `config.allow-plugins`, `--no-plugins`, and
+  `phpstan/extension-installer` off packagist producing a byte-identical
+  `GeneratedConfig.php`. 53 rows, no difference.
+
+  A plugin the shim cannot serve is still REFUSED before the install starts, and
+  `compat` still names it: which plugins are installed, which the project
+  allowed, and what each specific one would have done —
   `cweagans/composer-patches` leaves packages unpatched — rather than a generic
-  "plugins are not loaded" that no reader can act on.
+  "plugins are not loaded" that no reader can act on. `--ignore-unsupported`
+  installs anyway, saying what the tree will be missing.
+
+  Five divergences in the shim are deliberate and will not change
+  ([R14](docs/COMPOSER-PARITY.md#r14--divergence-is-declared-in-the-readme-before-it-is-discovered)):
+  `IOInterface` does **not** extend `Psr\Log\LoggerInterface`, because shipping a
+  copy of PSR-3 would put a second definition of those interfaces in a tree that
+  very likely already has one; `VersionParser::parseConstraints` returns a
+  `PpkgParsedConstraint` — a handle, not a `MultiConstraint` — so every
+  `ConstraintInterface` method behaves the same while `instanceof MultiConstraint`
+  and `getConstraints()` do not; and a plugin that writes to `STDOUT`
+  directly corrupts the bridge, because the host's own replies travel on that
+  stream. `echo` and `print` are safe — each plugin call runs inside an output
+  buffer and whatever it printed is forwarded as an `io.write` — but a direct
+  stream write bypasses the buffer and is **not prevented**, because replacing
+  the process's stdout would leave a PHP fatal nowhere to go. It is DETECTED
+  instead: the Zig side stops the run on the first line that is not a bridge
+  request, quoting that line and saying what causes it, rather than guessing
+  where the next request begins.
+
+  The last two are about WHEN plugins run and what they can reach. ppkg runs
+  them after the tree is placed, so a plugin cannot move or re-download a
+  package the way Composer's `PackageEvents` let one do — the dump is the first
+  thing a plugin can still change, and that is the point the host is built
+  around. And `ProcessExecutor::execute` has **no timeout**, where Composer's
+  defaults to `config.process-timeout` (300s): a plugin that shells out to
+  something that hangs hangs the install, rather than being cut off.
 
   The one exception is `composer/installers`, because a wrong LOCATION is a
   broken tree rather than a tree with something missing. Its root-package
@@ -265,14 +431,31 @@ than one that does less:
   `archive-dir`, `cache-dir`, `secure-http`, `disable-tls`, `cafile` and
   `capath`.
 
-  Two are honoured only in part, and `compat` says so rather than leaving it to
-  be discovered. **`process-timeout`** bounds the network fetch and nothing
-  else: a script or a `git clone` that overruns it is not killed. **`policy`**
-  is written and read back but never ENFORCED — no policy document is fetched
-  and no package is refused on account of one.
+  `strict-psr-autoloader` is honoured too, in the one place Composer applies it:
+  `install`, `update` and `dump-autoload` take it as `--strict-psr` does, and a
+  PSR violation makes the exit code 1 from `dump-autoload` and 6 from `install`
+  or `update`. `require` and `remove` leave it alone, as Composer does.
+
+  One is honoured only in part, and `compat` says so rather than leaving it to
+  be discovered: **`process-timeout`** bounds the network fetch and nothing
+  else, so a script or a `git clone` that overruns it is not killed.
+  **`policy`** used to be in that list — written, read back, and enforced by
+  nobody. It is enforced now, on `install` and `update` and in `audit`, and a
+  `config.policy` that cannot be parsed is refused rather than treated as no
+  policy at all.
 
   `cafile`, `capath`, `disable-tls` and a client certificate all route the
   request through `curl`, because Zig's TLS client accepts none of them.
+- **`$COMPOSER` renames the root manifest, and the lock follows from it.**
+  `COMPOSER=composer-ci.json` is read, written and reported throughout — the
+  lock becomes `composer-ci.lock` by Composer's own derivation (a `.json`
+  extension is replaced, anything else is appended to), the static autoloader's
+  class-name suffix comes from THAT lock's `content-hash`, and every message
+  names the file the project actually has rather than `composer.json`. A
+  dependency's manifest is `composer.json` whatever the variable says, because
+  that is the name its author wrote. The variable naming a directory is refused,
+  as Composer refuses it. Recorded side by side with `composer` in
+  `test/parity/composer-env/`.
 - `lib-*` requirements ARE determined now — `src/probe.php` is a port of
   Composer's whole `PlatformRepository` library switch, kept as PHP so that
   `php -l` checks it and its output can be diffed against
@@ -336,10 +519,12 @@ install take `--ignore-platform-reqs` (and its `=name` and
 
 Three commands do less than Composer's of the same name, deliberately:
 
-- **`policy`** records a source in `config.policy`, byte-identically, and
-  enforces nothing: no policy document is fetched and no package is refused on
-  account of one. The command says so every time it runs, rather than leaving a
-  project to believe a policy is in force.
+- **`policy`** only records a source in `config.policy`, byte-identically — its
+  one action is `add-source`. That is a narrower command than Composer's, but it
+  is no longer a narrower CAPABILITY: since 2026-12-12 the recorded policy is
+  enforced where it matters, by the gate on `install` and `update` and by
+  `audit`'s malware evaluation. Writing the key and acting on it are simply two
+  different commands here.
 - **`archive`** archives the project, not a named dependency. Archiving a
   dependency means resolving and downloading it, which is a different command
   wearing the same name; it is refused rather than quietly archiving the wrong
@@ -387,7 +572,11 @@ Three commands do less than Composer's of the same name, deliberately:
 | `repo.zig` | `package` and `artifact` repositories — the two that need no server |
 | `auth.zig` | `auth.json`, `COMPOSER_AUTH`, and the config credential blocks |
 | `installers.zig` | `extra.installer-paths` — placing a package outside `vendor/` |
-| `plugins.zig` | composer plugins: what is installed, and what does not run |
+| `plugins.zig` | composer plugins: what is installed, and whether the shim can serve it |
+| `preflight.php` | a tokenizer-only scan of a plugin's source — every class and member it would reach |
+| `pluginrun.zig` | permission, preflight and the state document — what the host is told before it starts |
+| `bridge.zig` | the line-delimited JSON protocol the shim's questions come back on |
+| `pluginfs.zig` | the host, the shim and its manifest, embedded in the binary and extracted on demand |
 | `pack.zig` | `archive` — writing a package out as a tar or a zip |
 | `diagnose.zig` | `diagnose` — can this machine and this project do the work |
 | `project.zig` | `create-project`, `global`, `browse`, `self-update` |
@@ -502,13 +691,39 @@ zig build                  # the binary → zig-out/bin/ppkg
 zig build run -- about     # build and run it
 zig build test             # every test, including the differential corpora
 zig build check            # compile library and binary for -Dtarget=… without running
+
+test/parity/*/run.sh       # the recorded side-by-sides against the real composer
 ```
+
+`zig build test` needs Zig **and a PHP interpreter** — that second requirement is
+new, and it is the language only, never `composer`. Three tests spawn the real
+plugin host over the real bridge protocol, and one regenerates the plugin shim's
+surface manifest from the shim's own source and fails on any difference. They
+**fail** rather than skip when no interpreter is found, because a green suite
+that quietly skipped its only end-to-end coverage is worse than a red one. The
+probe looks at `/opt/homebrew/bin/php`, `/usr/local/bin/php` and `/usr/bin/php`;
+`HKM_PHP` overrides it with an absolute path.
+
+The side-by-sides under `test/parity/` are still separate, because they drive the
+real `composer` as well, and one of them reaches packagist; each prints a table
+and exits non-zero on any difference it was not told to expect. Run them after
+changing anything that writes a file Composer also writes.
 
 ## Contributing
 
 [CONTRIBUTING.md](CONTRIBUTING.md) — the short version is that a claim about
-Composer's behaviour must be checked against Composer, and the corpus exists so
-that it can be. Security reports go through [SECURITY.md](SECURITY.md), never a
+Composer's behaviour must be checked against Composer, and the corpora in
+`src/testdata/` and the side-by-sides in `test/parity/` exist so that it can be.
+A recorded fact is pinned to a Composer version and goes stale silently: 2.11
+started writing a lock field this tool had a test asserting was never written.
+
+[docs/COMPOSER-PARITY.md](docs/COMPOSER-PARITY.md) is the map: every command,
+flag, `composer.json` key, `config` key, repository type, event and `COMPOSER_*`
+variable Composer 2.11 has, each with a status, enumerated from Composer's own
+schema and `composer list --format=json` rather than from its documentation. It
+carries the rules a change has to satisfy, the order the remaining gaps get
+closed in, and the commands that regenerate its own counts — read it before
+adding a feature, and regenerate it after a Composer release. Security reports go through [SECURITY.md](SECURITY.md), never a
 public issue.
 
 ## Where it is used

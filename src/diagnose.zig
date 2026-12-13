@@ -26,6 +26,7 @@
 //! the project wants 8.2 or later" would be turned off within a week.
 
 const std = @import("std");
+const rootfile = @import("rootfile.zig");
 const manifest = @import("manifest.zig");
 const lockfile = @import("lock.zig");
 const contenthash = @import("contenthash.zig");
@@ -68,8 +69,8 @@ pub fn run(
     try checks.append(allocator, gitCheck(allocator, io, env));
     try checks.append(allocator, phpCheck(allocator, io, env));
 
-    const declared = try manifest.read(allocator, io, root_dir);
-    try checks.append(allocator, manifestCheck(allocator, declared));
+    const declared = try manifest.readRoot(allocator, io, env, root_dir);
+    try checks.append(allocator, manifestCheck(allocator, env, declared));
 
     // Only when the project actually declares one. Reporting a missing `hg` to
     // a project that has never mentioned Mercurial is noise, and noise is what
@@ -99,7 +100,7 @@ pub fn run(
     try checks.append(allocator, cacheCheck(allocator, io, cache_dir));
 
     if (declared) |root| {
-        try checks.append(allocator, try lockCheck(allocator, io, root_dir));
+        try checks.append(allocator, try lockCheck(allocator, io, env, root_dir));
         try checks.append(allocator, try vendorCheck(allocator, io, env, root_dir, root));
         try checks.append(allocator, platformCheck(allocator, io, env, root));
         try checks.append(allocator, credentialCheck(allocator, io, env, root_dir, root));
@@ -217,21 +218,26 @@ fn firstLine(text: []const u8) []const u8 {
     return text[0..nl];
 }
 
-fn manifestCheck(allocator: std.mem.Allocator, declared: ?manifest.Manifest) Check {
+fn manifestCheck(allocator: std.mem.Allocator, env: ?*EnvMap, declared: ?manifest.Manifest) Check {
+    // Named after the file actually looked for. A diagnostic that says
+    // "composer.json: missing" to a project whose manifest is `composer-ci.json`
+    // and present is the diagnostic sending the reader to look at the wrong
+    // thing, which is worse than saying nothing.
+    const name = rootfile.manifestName(env);
     const root = declared orelse return .{
-        .name = "composer.json",
+        .name = name,
         .level = .fail,
         .detail = "missing or unparseable in this directory.",
     };
     if (root.name.len == 0) {
         return .{
-            .name = "composer.json",
+            .name = name,
             .level = .warn,
             .detail = "has no \"name\". It installs, but it cannot be required by anything.",
         };
     }
     return .{
-        .name = "composer.json",
+        .name = name,
         .level = .ok,
         .detail = allocator.dupe(u8, root.name) catch root.name,
     };
@@ -270,38 +276,56 @@ fn cacheCheck(allocator: std.mem.Allocator, io: Io, cache_dir: []const u8) Check
     return .{ .name = "cache", .level = .ok, .detail = cache_dir };
 }
 
-fn lockCheck(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) !Check {
-    const lock_path = try std.fs.path.join(allocator, &.{ root_dir, "composer.lock" });
+fn lockCheck(allocator: std.mem.Allocator, io: Io, env: *EnvMap, root_dir: []const u8) !Check {
+    const mname = rootfile.manifestName(env);
+    const lname = try rootfile.lockName(allocator, env);
+    const lock_path = try rootfile.lockPath(allocator, env, root_dir);
     if (!util.fileExists(io, lock_path)) {
         return .{
-            .name = "composer.lock",
+            .name = lname,
             .level = .warn,
             .detail = "absent. `install` has nothing to build from; run `update` first.",
         };
     }
 
-    const lock = try lockfile.read(allocator, io, root_dir);
-    const json_path = try std.fs.path.join(allocator, &.{ root_dir, "composer.json" });
+    const lock = try lockfile.read(allocator, io, env, root_dir);
+    const json_path = try rootfile.manifestPath(allocator, env, root_dir);
     const source = Dir.cwd().readFileAlloc(io, json_path, allocator, .limited(8 * 1024 * 1024)) catch
-        return .{ .name = "composer.lock", .level = .warn, .detail = "composer.json could not be re-read to compare." };
+        return .{
+            .name = lname,
+            .level = .warn,
+            .detail = try std.fmt.allocPrint(allocator, "{s} could not be re-read to compare.", .{mname}),
+        };
 
     const want = contenthash.of(allocator, source) catch
-        return .{ .name = "composer.lock", .level = .warn, .detail = "composer.json could not be hashed to compare." };
+        return .{
+            .name = lname,
+            .level = .warn,
+            .detail = try std.fmt.allocPrint(allocator, "{s} could not be hashed to compare.", .{mname}),
+        };
 
     if (lock.content_hash.len > 0 and !std.mem.eql(u8, lock.content_hash, want)) {
         return .{
-            .name = "composer.lock",
+            .name = lname,
             .level = .warn,
             // Not a failure: an out-of-date lock still installs, and telling CI
             // to go red for it is a policy decision the project makes, not this
             // command.
-            .detail = "is out of date with composer.json. `install` will build the OLD requirements; run `update`.",
+            .detail = try std.fmt.allocPrint(
+                allocator,
+                "is out of date with {s}. `install` will build the OLD requirements; run `update`.",
+                .{mname},
+            ),
         };
     }
     return .{
-        .name = "composer.lock",
+        .name = lname,
         .level = .ok,
-        .detail = try std.fmt.allocPrint(allocator, "{d} packages, current with composer.json", .{lock.packages.len}),
+        .detail = try std.fmt.allocPrint(
+            allocator,
+            "{d} packages, current with {s}",
+            .{ lock.packages.len, mname },
+        ),
     };
 }
 
@@ -446,9 +470,24 @@ test "a missing manifest fails; a nameless one only warns" {
     defer arena.deinit();
     const a = arena.allocator();
 
-    try testing.expectEqual(Level.fail, manifestCheck(a, null).level);
-    try testing.expectEqual(Level.warn, manifestCheck(a, .{}).level);
-    try testing.expectEqual(Level.ok, manifestCheck(a, .{ .name = "acme/thing" }).level);
+    try testing.expectEqual(Level.fail, manifestCheck(a, null, null).level);
+    try testing.expectEqual(Level.warn, manifestCheck(a, null, .{}).level);
+    try testing.expectEqual(Level.ok, manifestCheck(a, null, .{ .name = "acme/thing" }).level);
+}
+
+test "the manifest check is named after the file $COMPOSER actually points at" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var env: EnvMap = .init(a);
+    try testing.expectEqualStrings("composer.json", manifestCheck(a, &env, null).name);
+
+    // Without this, `diagnose` on a project driven by `COMPOSER` reports
+    // "composer.json: missing" — true, irrelevant, and it sends the reader to
+    // look for a file the project never had.
+    try env.put("COMPOSER", "composer-ci.json");
+    try testing.expectEqualStrings("composer-ci.json", manifestCheck(a, &env, null).name);
 }
 
 test "a cache directory that cannot be written is a warning, not a failure" {

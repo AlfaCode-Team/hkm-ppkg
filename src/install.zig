@@ -13,6 +13,7 @@
 //! one.
 
 const std = @import("std");
+const rootfile = @import("rootfile.zig");
 const lockfile = @import("lock.zig");
 const manifest = @import("manifest.zig");
 const autoload = @import("autoload.zig");
@@ -34,8 +35,14 @@ const autoload_mod = @import("autoload.zig");
 const phpjson = @import("phpjson.zig");
 const binaries = @import("bin.zig");
 const installers = @import("installers.zig");
+const pack = @import("pack.zig");
+const auth = @import("auth.zig");
 const prompt = @import("report.zig");
 const util = @import("util.zig");
+const policy = @import("policy.zig");
+const bridge = @import("bridge.zig");
+const pluginrun = @import("pluginrun.zig");
+const constraint = @import("constraint.zig");
 
 const Io = std.Io;
 const Dir = std.Io.Dir;
@@ -60,6 +67,11 @@ pub const Options = struct {
     prefer: ?settings.Preference = null,
     /// `--no-autoloader` — place packages, generate nothing.
     skip_autoloader: bool = false,
+    /// This run is `install` or `update`, which are the two commands Composer
+    /// enforces `config.strict-psr-autoloader` in. `require` and `remove` leave
+    /// it false: Composer's RequireCommand and RemoveCommand never call
+    /// `setStrictPsrAutoloader`, so the key has no effect on them.
+    enforce_strict_psr: bool = false,
     /// `--download-only` — fill the cache and stop. For a build stage that
     /// warms a layer it will not run from.
     download_only: bool = false,
@@ -73,9 +85,43 @@ pub const Options = struct {
     ignore_platform: platform.Ignore = .{},
     /// Proceed despite a blocking compatibility finding.
     ignore_unsupported: bool = false,
+    /// This install is the second half of an UPDATE (or of `require`/`remove`,
+    /// which Composer also runs as an update).
+    ///
+    /// Composer's `Installer::run` picks its script events off exactly this
+    /// flag: `pre-update-cmd`/`post-update-cmd` when updating and
+    /// `pre-install-cmd`/`post-install-cmd` when not — never both pairs. ppkg
+    /// used to fire all four on an update, because `resolve` dispatched the
+    /// update pair and then handed over to an install that dispatched the
+    /// install pair. A project whose `post-install-cmd` clears a cache and
+    /// whose `post-update-cmd` rebuilds one therefore ran both, in the wrong
+    /// order, on every `ppkg update`.
+    update: bool = false,
+    /// `--no-plugins` — do not run composer plugins.
+    ///
+    /// This flag was accepted and INERT for as long as nothing here could load
+    /// a plugin. It now does what it says, which also means it is now the way
+    /// past a plugin this build refuses: `--no-plugins` skips every one of
+    /// them, where `--ignore-unsupported` skips only the ones that were
+    /// refused.
+    no_plugins: bool = false,
+    /// `-v` — name each plugin as it activates, and pass the flag to the host
+    /// so a plugin's own `IOInterface::isVerbose()` agrees with ppkg's.
+    verbose: bool = false,
+    /// `-vvv` — trace every bridge request and the reason the loop ended.
+    ///
+    /// `bridge.zig` has documented this as what `ppkg -vvv` turns on since the
+    /// trace was written, and nothing set it: the flag was documented and
+    /// unreachable. A bridge deadlock is invisible from either side alone, so
+    /// this is the only way to see one.
+    trace: bool = false,
     /// How to handle the ROOT package's `scripts` — see `scripts.zig`.
     /// Composer runs them; `--no-scripts` sets `disabled`.
     scripts: scripts_mod.Options = .{},
+    /// The `config.policy` flags for this run. `COMPOSER_NO_BLOCKING` and
+    /// `COMPOSER_NO_SECURITY_BLOCKING` are read from the environment by
+    /// `Flags.apply` whatever is set here.
+    policy: policy.Flags = .{},
 
     /// `config.preferred-install`, resolved for this project.
     ///
@@ -138,33 +184,73 @@ pub fn run(
     opts.config_preference = cfg;
     cfg.applyTransport();
 
-    const declared = (try manifest.read(allocator, io, root_dir)) orelse manifest.Manifest{};
+    const declared = (try manifest.readRoot(allocator, io, env, root_dir)) orelse manifest.Manifest{};
     // Where this project actually keeps its tree. `config.vendor-dir` and
     // `config.bin-dir` move it, and the environment moves it again.
     const lay = try layout.resolve(allocator, env, root_dir, declared);
     const vendor_dir = lay.vendor;
 
+    // Composer refuses install and update outright when the strict check is on
+    // and no optimized autoloader is asked for (InstallCommand.php:125 and
+    // UpdateCommand.php:268), before it places anything. Refused here for the
+    // same reason: a tree written and only then judged is a half-installed one.
+    if (opts.enforce_strict_psr and strictPsrNeedsOptimize(cfg, opts.optimize, opts.classmap_authoritative)) {
+        prompt.err("--strict-psr-autoloader mode only works with optimized autoloader, use --optimize-autoloader or --classmap-authoritative if you want a strict return value.");
+        return Summary{ .refused = true, .exit_code = 1 };
+    }
+
     // A private dist needs its credential too, not only the resolve that
     // chose it.
     resolve_mod.useCredentials(allocator, io, env, root_dir);
 
-    const lock = try lockfile.read(allocator, io, root_dir);
+    const lock = try lockfile.read(allocator, io, env, root_dir);
     // The same audit `resolve` runs. An install from an existing lock cannot
     // pick the wrong package — the lock already chose — but it still will not
     // run a script.
-    if (try resolve_mod.reportCompat(allocator, declared, opts.ignore_unsupported)) |code| {
+    if (try resolve_mod.reportCompat(allocator, io, env, root_dir, declared, opts.ignore_unsupported)) |code| {
         return Summary{ .refused = true, .exit_code = code };
     }
 
     const packages = try lock.selected(allocator, opts.dev);
 
+    // `ValidatingArrayLoader::validatePackage`, run by Composer's Transaction on
+    // every package it is about to install — the lock's packages included. A
+    // `..` path segment in a bin is refused for the whole transaction, before
+    // any file is written; `src/bin.zig` skipping the file is only the second line.
+    for (packages) |pkg| {
+        if (try manifest.binRefusal(allocator, pkg.name, pkg.raw)) |msg| {
+            prompt.blank();
+            prompt.err(msg);
+            return Summary{ .refused = true, .exit_code = 1 };
+        }
+    }
+
     // `extra.installer-paths` moves individual packages out of `vendor/`. Read
     // once, before anything is placed: the same answer has to be used for the
     // directory, the `install-path` in installed.json and the bin launcher, or
     // the tree disagrees with its own metadata.
-    const rules = try installerRules(allocator, io, root_dir);
+    const rules = try installerRules(allocator, io, env, root_dir);
 
     const cache_dir = try fetch.cacheRoot(allocator, env, root_dir);
+
+    // `config.policy` in the install scope. Before anything is written: the
+    // htaccess files, the pre-install hook and every package. A refusal leaves
+    // the tree as it was, which is what Composer's filter pool does too.
+    try enforcePolicy(allocator, io, env, cache_dir, declared, cfg, packages, opts);
+
+    // `config.htaccess-protect`, which Composer applies in `Factory` — before
+    // the command it was given runs, and to ITS own directories rather than to
+    // `vendor/`. Done here because this is where both paths are already known;
+    // see the report note for `cli.zig`, which is where it belongs so that
+    // every command does it, as Composer's does.
+    if (!opts.dry_run) {
+        const home = auth.composerHome(allocator, env);
+        cfg.writeHtaccessProtection(io, &.{
+            home orelse "",
+            cache_dir,
+            if (home) |h| cfg.dataDir(h) else "",
+        });
+    }
 
     var summary: Summary = .{
         .vendor_label = lay.label(allocator, lay.vendor),
@@ -174,7 +260,10 @@ pub fn run(
     // `pre-install-cmd` runs BEFORE anything is placed, which is the only thing
     // that makes it useful: a project uses it to check a precondition, and a
     // hook that fires after the work is a hook that cannot stop it.
-    if (!opts.dry_run) {
+    //
+    // Not on an update: `resolve` has already dispatched `pre-update-cmd`, and
+    // Composer fires one pair or the other, never both.
+    if (!opts.dry_run and !opts.update) {
         const code = try scripts_mod.run(allocator, io, env, lay, .pre_install_cmd, opts.scripts);
         if (code != 0) {
             summary.exit_code = code;
@@ -183,6 +272,11 @@ pub fn run(
         }
     }
     var placed: std.ArrayList(lockfile.Package) = .empty;
+    // The packages this run actually PUT somewhere, which is a different list
+    // from `placed`: a package already at the locked reference is reused, and
+    // `InstallationManager::markForNotification` is only reached from an
+    // install or an update operation, never from a package left alone.
+    var notifiable: std.ArrayList(lockfile.Package) = .empty;
 
     // What the previous install left in each directory. Read from the cache,
     // not from the vendor tree — see stamps.zig for why nothing is written
@@ -211,8 +305,14 @@ pub fn run(
         }
 
         switch (place(allocator, io, env, root_dir, vendor_dir, cache_dir, pkg, dest, opts, table, &summary)) {
-            .installed => summary.installed += 1,
-            .linked => summary.linked += 1,
+            .installed => {
+                summary.installed += 1;
+                try notifiable.append(allocator, pkg);
+            },
+            .linked => {
+                summary.linked += 1;
+                try notifiable.append(allocator, pkg);
+            },
             .reused => summary.reused += 1,
             .failed => {
                 summary.failed += 1;
@@ -234,13 +334,26 @@ pub fn run(
     for (placed.items) |pkg| {
         for (pkg.bin) |rel| {
             const package_dir = try destinationOf(allocator, lay, rules, pkg);
-            binaries.install(allocator, io, lay, package_dir, rel) catch {
-                prompt.warn(std.fmt.allocPrint(
-                    allocator,
-                    "{s}: could not create {s}/{s}",
-                    .{ pkg.name, summary.bin_label, std.fs.path.basename(rel) },
-                ) catch pkg.name);
-                continue;
+            binaries.installWith(allocator, io, lay, package_dir, rel, .{
+                .compat = cfg.binCompat(),
+            }) catch |e| switch (e) {
+                // These five are Composer's own skip paths, and `bin.zig` has
+                // already named the bin and given Composer's reason for each.
+                // A second, vaguer line here reads as a different failure.
+                error.UnsafeBinPath,
+                error.UnrepresentableInBatchProxy,
+                error.BinNotFound,
+                error.BinIsDirectory,
+                error.BinOutsidePackage,
+                => continue,
+                else => {
+                    prompt.warn(std.fmt.allocPrint(
+                        allocator,
+                        "{s}: could not create {s}/{s}",
+                        .{ pkg.name, summary.bin_label, std.fs.path.basename(rel) },
+                    ) catch pkg.name);
+                    continue;
+                },
             };
             summary.binaries += 1;
         }
@@ -258,7 +371,24 @@ pub fn run(
         stamps.write(allocator, io, cache_dir, vendor_dir, recorded.items);
     }
 
-    try writeInstalled(allocator, io, lay, rules, placed.items, opts.dev, opts);
+    try writeInstalled(allocator, io, env, lay, rules, placed.items, opts.dev, opts);
+
+    // `config.notify-on-install` — default TRUE. The repository that served a
+    // package asked, in its own `packages.json`, to be told when one of its
+    // packages is installed; that request rode into the lock as
+    // `notification-url`, and until now it was recorded and never honoured.
+    //
+    // Before the autoloader, because `--no-autoloader` must not suppress it:
+    // Composer notifies from `Installer::run`, after the install operations
+    // and regardless of what the dump did.
+    //
+    // `flag()` rather than Composer's `(bool)` coercion is safe for this one
+    // key: `Config::get` has no case for it and there is no
+    // `COMPOSER_NOTIFY_ON_INSTALL`, so the value can only arrive as the JSON
+    // boolean the schema requires.
+    if (cfg.flag("notify-on-install", true)) {
+        notifyInstalls(allocator, io, notifiable.items);
+    }
 
     // `--ignore-platform-reqs` suppresses the GENERATED check as well as the
     // one this command runs. Composer does the same, and the reason is that
@@ -274,50 +404,532 @@ pub fn run(
         Dir.cwd().deleteFile(io, stale) catch {};
     }
 
+    // Read once and used twice: the plugin host is handed the package set, and
+    // the autoload planner is built from it. `target-dir` is reconciled by the
+    // planner, not here — the installed.json this run just wrote carries the
+    // key, and `autoload.plan` strips it once.
+    const installed = manifest.readInstalled(allocator, io, vendor_dir) catch &.{};
+
+    // The dump, as a value rather than as straight-line code.
+    //
+    // A plugin may rewrite the root package's `autoload` from `activate()` or
+    // from a `pre-autoload-dump` handler, and the host must still see
+    // `post-autoload-dump` afterwards with the same plugin objects. That needs
+    // the dump to happen INSIDE the host's lifetime, so it is packaged here and
+    // triggered by the host through the bridge. With no plugins to run, the
+    // caller performs it directly a few lines down; either way it happens once.
+    var dumper: Dumper = .{
+        .allocator = allocator,
+        .io = io,
+        .env = env,
+        .lay = lay,
+        .cfg = cfg,
+        .opts = opts,
+        .declared = declared,
+        .installed = installed,
+        .vendor_dir = vendor_dir,
+        .root_dir = root_dir,
+        .content_hash = lock.content_hash,
+        .check_platform = check_platform,
+        .skip = opts.skip_autoloader,
+    };
+
+    // Composer plugins. After the tree is placed and installed.json is written,
+    // because a plugin is loaded out of the tree; before the autoloader, because
+    // what a plugin changes has to be what gets dumped.
+    if (!opts.dry_run and !opts.no_plugins) {
+        const verdict = try runPlugins(allocator, io, env, cache_dir, lay, cfg, declared, installed, root_dir, opts, &dumper);
+        if (verdict != 0) {
+            summary.exit_code = verdict;
+            summary.refused = !dumper.done;
+            return summary;
+        }
+    }
+
     // `--no-autoloader`: the tree is placed and recorded, and nothing is
     // generated. A caller that dumps for itself afterwards asks for this.
+    // Checked AFTER the plugins, because composer runs them either way.
     if (opts.skip_autoloader) return summary;
 
-    // The autoloader is regenerated from what was actually placed, using the
-    // installed.json this run just wrote — the same path `hkm ppkg autoload`
-    // takes, so an install and a later dump produce identical output.
-    const installed = try manifest.readInstalled(allocator, io, vendor_dir);
-    const plan = try autoload.plan(allocator, io, lay, declared, installed, .{
-        .dev = opts.dev,
-        .optimize = opts.optimize or cfg.optimizeAutoloader(),
-        .suffix = cfg.autoloaderSuffix(),
-    });
-    _ = try scripts_mod.run(allocator, io, env, lay, .pre_autoload_dump, opts.scripts);
-    try autoload.write(allocator, io, vendor_dir, plan);
-
-    // The loader is written LAST, because only now is it known which
-    // conditional blocks it needs: whether this project has `autoload.files`,
-    // whether a platform check was written, whether any package declared an
-    // include path. Copying a donor's loader and editing it afterwards is what
-    // this replaces — see runtime.zig.
-    summary.runtime = runtime.generate(allocator, io, vendor_dir, .{
-        .suffix = plan.hash,
-        .check_platform = check_platform,
-        .has_files = plan.files.len > 0,
-        .has_include_paths = plan.include_paths.len > 0,
-        .classmap_authoritative = opts.classmap_authoritative or cfg.classmapAuthoritative(),
-        .apcu_prefix = apcuPrefixOf(allocator, opts, cfg, lock.content_hash, root_dir),
-        .use_include_path = cfg.useIncludePath(),
-        .prepend = cfg.prependAutoloader(),
-    });
+    if (!dumper.done) try dumper.dump(null);
+    if (dumper.refusal) |msg| {
+        prompt.blank();
+        prompt.err(msg);
+        return Summary{ .refused = true, .exit_code = 1 };
+    }
+    summary.runtime = dumper.runtime;
     if (summary.runtime == .failed) runtime.reportFailure();
 
-    // Both fire after the tree is complete. A non-zero exit is reported through
-    // the summary rather than thrown away: a failed `post-install-cmd` means
-    // the project is not ready, even though every package is in place.
-    const dumped = try scripts_mod.run(allocator, io, env, lay, .post_autoload_dump, opts.scripts);
-    const post = try scripts_mod.run(allocator, io, env, lay, .post_install_cmd, opts.scripts);
-    if (summary.exit_code == 0) summary.exit_code = if (dumped != 0) dumped else post;
+    // Composer returns ERROR_PSR_AUTOLOAD_VIOLATION straight after the dump
+    // (Installer.php:402), so post-autoload-dump has already run and
+    // post-install-cmd, which fires later in Installer::run, does not.
+    if (opts.enforce_strict_psr and cfg.strictPsrAutoloader()) {
+        const verdict = try strictPsrVerdict(allocator, io, lay, dumper.plan.?, vendor_dir);
+        if (verdict != 0) {
+            summary.exit_code = verdict;
+            return summary;
+        }
+    }
+    // A non-zero exit is reported through the summary rather than thrown away:
+    // a failed hook means the project is not ready, even though every package
+    // is in place.
+    //
+    // `post-update-cmd` on an update and `post-install-cmd` otherwise, and
+    // HERE rather than in `resolve` — Composer dispatches it at the very end of
+    // `Installer::run`, after the autoloader is written, so a hook that reads
+    // the generated autoloader finds one.
+    const post = try scripts_mod.run(
+        allocator,
+        io,
+        env,
+        lay,
+        if (opts.update) .post_update_cmd else .post_install_cmd,
+        opts.scripts,
+    );
+    if (summary.exit_code == 0) summary.exit_code = if (dumper.script_exit != 0) dumper.script_exit else post;
 
     return summary;
 }
 
+// ── the autoloader dump, as a step the plugin host can trigger ───────────────
+
+/// Everything `autoload.plan`, `autoload.write` and `runtime.generate` need,
+/// plus the two results the caller reads back.
+///
+/// This is a struct and not a closure because Zig has none, and because the
+/// dump has to be callable from two places: from `install.run` directly when
+/// there are no plugins, and from inside `bridge.dispatch` when a plugin host
+/// asks for it. The second is why `declared` is a FIELD — a plugin's
+/// `setAutoload` lands on it before the plan is built.
+const Dumper = struct {
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    lay: layout.Layout,
+    cfg: settings.Settings,
+    opts: Options,
+    /// The ROOT manifest, which a plugin may change.
+    declared: manifest.Manifest,
+    installed: []const manifest.Manifest,
+    vendor_dir: []const u8,
+    root_dir: []const u8,
+    content_hash: []const u8,
+    check_platform: bool,
+    /// `--no-autoloader`: answer the host and write nothing.
+    skip: bool,
+
+    done: bool = false,
+    /// A shape Composer refuses. The caller turns this into exit 1.
+    refusal: ?[]const u8 = null,
+    runtime: runtime.Status = .generated,
+    /// Kept so `--strict-psr-autoloader` can be judged against the plan that
+    /// was actually written.
+    plan: ?autoload.Plan = null,
+    /// The exit status of `post-autoload-dump`.
+    script_exit: u8 = 0,
+
+    /// Dump the autoloader. Idempotent through `done`.
+    ///
+    /// `ctx` is the live bridge context when a plugin host asked for this, and
+    /// null when `install.run` is doing it itself. The root package's autoload
+    /// and extra are taken off it — recording them and dumping the old values
+    /// is precisely the "parsed and not honoured" failure this project ranks
+    /// worst, and it is the reason the dump happens here rather than earlier.
+    fn dump(self: *Dumper, ctx: ?*bridge.Context) !void {
+        if (self.done) return;
+        self.done = true;
+        if (self.skip) return;
+
+        if (ctx) |c| try self.applyRootChanges(c);
+
+        if (try autoload.psrRefusal(self.allocator, self.installed)) |msg| {
+            self.refusal = msg;
+            return;
+        }
+        const plan = try autoload.plan(self.allocator, self.io, self.lay, self.declared, self.installed, .{
+            .dev = self.opts.dev,
+            .optimize = self.opts.optimize or self.cfg.optimizeAutoloader(),
+            .suffix = self.cfg.autoloaderSuffix(),
+            .lock_name = try rootfile.lockName(self.allocator, self.env),
+        });
+        // The planner refuses a shape Composer refuses — a psr-4 root on a
+        // target-dir package, a classmap entry naming a directory that is not
+        // there. Refusing BEFORE `pre-autoload-dump` runs is the point:
+        // Composer fails `dump-autoload` outright, so a hook must not see a
+        // half-state.
+        if (plan.refusal) |msg| {
+            self.refusal = msg;
+            return;
+        }
+        self.plan = plan;
+
+        _ = try scripts_mod.run(self.allocator, self.io, self.env, self.lay, .pre_autoload_dump, self.opts.scripts);
+        try autoload.write(self.allocator, self.io, self.vendor_dir, plan);
+
+        // The loader is written LAST, because only now is it known which
+        // conditional blocks it needs: whether this project has
+        // `autoload.files`, whether a platform check was written, whether any
+        // package declared an include path. Copying a donor's loader and
+        // editing it afterwards is what this replaces — see runtime.zig.
+        self.runtime = runtime.generate(self.allocator, self.io, self.vendor_dir, .{
+            .suffix = plan.hash,
+            .check_platform = self.check_platform,
+            .has_files = plan.files.len > 0,
+            .has_include_paths = plan.include_paths.len > 0,
+            .classmap_authoritative = self.opts.classmap_authoritative or self.cfg.classmapAuthoritative(),
+            .apcu_prefix = apcuPrefixOf(self.allocator, self.opts, self.cfg, self.content_hash, self.root_dir),
+            .use_include_path = self.cfg.useIncludePath(),
+            .prepend = self.cfg.prependAutoloader(),
+            .target_loader = plan.root_target,
+        });
+
+        self.script_exit = try scripts_mod.run(self.allocator, self.io, self.env, self.lay, .post_autoload_dump, self.opts.scripts);
+    }
+
+    /// `setAutoload`, `setDevAutoload` and `setExtra`, applied to the in-memory
+    /// root before the plan is built.
+    ///
+    /// `extra` is applied and its LIMIT stated: `extra.installer-paths` decides
+    /// where packages are placed, and by the time a plugin runs here they are
+    /// already placed. So a plugin setting it changes what later readers of the
+    /// root see and moves nothing. Composer does not have that limit, because
+    /// it activates plugins in an earlier transaction; it is a declared
+    /// divergence, not an oversight.
+    fn applyRootChanges(self: *Dumper, ctx: *bridge.Context) !void {
+        if (ctx.root_autoload) |v| {
+            self.declared.autoload = manifest.autoloadOf(self.allocator, v) catch self.declared.autoload;
+        }
+        if (ctx.root_dev_autoload) |v| {
+            self.declared.autoload_dev = manifest.autoloadOf(self.allocator, v) catch self.declared.autoload_dev;
+        }
+        if (ctx.root_extra) |v| {
+            if (v == .object) self.declared.plugin_class = switch (v.object.get("class") orelse std.json.Value{ .null = {} }) {
+                .string => |one| one,
+                else => self.declared.plugin_class,
+            };
+        }
+    }
+
+    /// The bridge's erased entry point.
+    fn fromBridge(state: *anyopaque, ctx: *bridge.Context) anyerror!void {
+        const self: *Dumper = @ptrCast(@alignCast(state));
+        self.dump(ctx) catch |e| {
+            ctx.dump_refusal = try std.fmt.allocPrint(
+                self.allocator,
+                "ppkg could not dump the autoloader: {s}",
+                .{@errorName(e)},
+            );
+            return e;
+        };
+        if (self.refusal) |msg| ctx.dump_refusal = msg;
+    }
+
+    fn asDump(self: *Dumper) bridge.Dump {
+        return .{ .state = self, .call = &fromBridge };
+    }
+};
+
+// ── composer plugins ─────────────────────────────────────────────────────────
+
+/// Run every plugin this project allows. Returns the exit status: 0 to carry on.
+///
+/// The refusals are LOUD and they stop the run. A plugin that composer would
+/// have run and this cannot is a tree missing whatever the plugin writes —
+/// patched files, a generated config, a registered coding standard — and the
+/// tree gives no sign of it. `--ignore-unsupported` is the way past, and it
+/// says what is being accepted.
+fn runPlugins(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    cache_dir: []const u8,
+    lay: layout.Layout,
+    cfg: settings.Settings,
+    declared: manifest.Manifest,
+    installed: []const manifest.Manifest,
+    root_dir: []const u8,
+    opts: Options,
+    dumper: *Dumper,
+) !u8 {
+    if (installed.len == 0) return 0;
+
+    // Cheap pre-check: no `composer-plugin` in the tree means no interpreter is
+    // started and no preflight runs. Most projects take this branch.
+    var any = false;
+    for (installed) |pkg| {
+        if (std.mem.eql(u8, pkg.kind, "composer-plugin")) any = true;
+    }
+    if (!any) return 0;
+
+    const root_json = rootJsonOf(allocator, io, env, root_dir) orelse std.json.Value{ .null = {} };
+    const php = pluginrun.phpBinary(env);
+
+    const decision = pluginrun.decide(allocator, io, env, php, lay, root_json, installed) catch |e| switch (e) {
+        pluginrun.Error.NoInterpreter => {
+            prompt.blank();
+            prompt.err("This project has composer plugins to run and no PHP interpreter could be started. Set $HKM_PHP to one, or install php.");
+            return 1;
+        },
+        else => return e,
+    };
+
+    if (decision.refusals.len > 0) {
+        prompt.blank();
+        for (decision.refusals) |r| {
+            prompt.err(try std.fmt.allocPrint(allocator, "{s} — {s}", .{ r.name, r.detail }));
+        }
+        if (!opts.ignore_unsupported) {
+            prompt.note("Pass --ignore-unsupported to install anyway, knowing the tree will be missing what these plugins would have written.");
+            return 1;
+        }
+        prompt.warn("--ignore-unsupported: continuing with the plugins above NOT run.");
+    }
+
+    if (decision.approved.len == 0) return 0;
+
+    // Where every package ended up, which only this run knows. Composer answers
+    // `getInstallPath` from its installation manager; a plugin that computes
+    // `vendor/<name>` itself is wrong for anything `extra.installer-paths`
+    // moved, so the map is the answer and there is no fallback.
+    var paths: std.StringHashMap([]const u8) = .init(allocator);
+    for (installed) |pkg| {
+        if (pkg.install_path.len == 0) continue;
+        try paths.put(pkg.name, try layout.shortestPath(
+            allocator,
+            lay.root,
+            try std.fs.path.resolve(allocator, &.{ lay.vendor, "composer", pkg.install_path }),
+            true,
+        ));
+    }
+
+    var handles: constraint.Handles = .init(allocator);
+    defer handles.deinit();
+
+    const events = pluginrun.eventsFor(opts.update);
+    const result = pluginrun.runHost(allocator, io, env, cache_dir, lay, cfg, &paths, &handles, .{
+        .dev = opts.dev,
+        .verbose = opts.verbose,
+        .debug = opts.trace,
+        .root_json = root_json,
+        .installed_json = manifest.readInstalledJson(allocator, io, lay.vendor) catch std.json.Value{ .null = {} },
+        .approved = decision.approved,
+        .events = events,
+        // With `--no-autoloader` the host still runs, and `host.dump` is
+        // answered by a `Dumper` whose `skip` is set: the event sequence is the
+        // same, and nothing is written.
+        .dump_after = "pre-autoload-dump",
+    }, dumper.asDump()) catch |e| switch (e) {
+        pluginrun.Error.NoInterpreter => {
+            prompt.blank();
+            prompt.err("The composer plugin host could not be started. Set $HKM_PHP to a php interpreter.");
+            return 1;
+        },
+        else => return e,
+    };
+
+    if (result.outcome.failure) |f| {
+        prompt.blank();
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "{s} failed at {s}: {s}",
+            .{ f.plugin orelse "a composer plugin", f.stage, f.message },
+        ));
+        prompt.note("The tree is placed but plugin-incomplete: whatever this plugin writes is missing.");
+        return 1;
+    }
+
+    for (result.outcome.activated) |p| {
+        prompt.item(p.name, p.class);
+    }
+    if (result.outcome.unraised.len > 0) {
+        // Not swallowed: a handler registered for an event nothing raises is a
+        // plugin that loads cleanly and does nothing, which looks like success.
+        prompt.warn(try std.fmt.allocPrint(
+            allocator,
+            "{d} subscribed event(s) are not raised here: {s}. Those handlers did not run.",
+            .{ result.outcome.unraised.len, try util.joinList(allocator, result.outcome.unraised) },
+        ));
+    }
+    _ = declared;
+    return 0;
+}
+
+/// The root manifest as raw json — what a plugin is shown as the root package.
+fn rootJsonOf(allocator: std.mem.Allocator, io: Io, env: *EnvMap, root_dir: []const u8) ?std.json.Value {
+    const path = rootfile.manifestPath(allocator, env, root_dir) catch return null;
+    const body = Dir.cwd().readFileAlloc(io, path, allocator, .limited(8 * 1024 * 1024)) catch return null;
+    return std.json.parseFromSliceLeaky(std.json.Value, allocator, body, .{}) catch null;
+}
+
+/// Whether `config.strict-psr-autoloader` asks for a check that only an
+/// optimized autoloader can answer, which Composer refuses. Composer's condition
+/// term for term: `$strict && !$optimize && !$authoritative`, where `$optimize`
+/// is the flag or config `optimize-autoloader`, and `$authoritative` the flag or
+/// config `classmap-authoritative` (InstallCommand.php:120-125). The config side
+/// of both is read through the accessors, which is the same two keys.
+pub fn strictPsrNeedsOptimize(cfg: settings.Settings, optimize: bool, authoritative: bool) bool {
+    if (!cfg.strictPsrAutoloader()) return false;
+    return !(optimize or authoritative or cfg.optimizeAutoloader() or cfg.classmapAuthoritative());
+}
+
+/// The exit code `config.strict-psr-autoloader` makes of a finished dump: 6 when
+/// a class sits where its psr-4 rule cannot load it (Composer's
+/// ERROR_PSR_AUTOLOAD_VIOLATION), 1 when a rule's folder cannot be read, 0
+/// otherwise. The lines are the ones `ppkg autoload --strict-psr` prints, so the
+/// two commands answer the same question in the same words.
+fn strictPsrVerdict(
+    allocator: std.mem.Allocator,
+    io: Io,
+    lay: layout.Layout,
+    plan: autoload.Plan,
+    vendor_dir: []const u8,
+) !u8 {
+    const psr = try autoload.strictPsrScan(allocator, io, plan, lay.root, vendor_dir);
+    if (psr.unreadable) |f| {
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "Could not read {s} \"{s}\" for --strict-psr: {s}.",
+            .{ if (f.is_file) "file" else "folder", f.path, @errorName(f.err) },
+        ));
+        return 1;
+    }
+    if (psr.violations.len == 0) return 0;
+    for (psr.violations) |v| {
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "Class {s} located in {s} does not comply with psr-4 autoloading standard (rule: {s} => {s}).",
+            .{ v.fqcn, lay.label(allocator, v.path), v.prefix, lay.label(allocator, v.dir) },
+        ));
+    }
+    prompt.warn(try std.fmt.allocPrint(
+        allocator,
+        "{d} class(es) cannot be loaded by the psr-4 rule that claims them.",
+        .{psr.violations.len},
+    ));
+    return 6;
+}
+
+test "strict-psr-autoloader without an optimized autoloader is refused, by Composer's own condition" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const Case = struct { cfg: []const u8, optimize: bool, authoritative: bool, refused: bool };
+    const rows = [_]Case{
+        // The key alone: Composer exits 1 (measured, `strict-psr-autoloader` true, no -o).
+        .{ .cfg = "{\"strict-psr-autoloader\": true}", .optimize = false, .authoritative = false, .refused = true },
+        // The flag on the command line satisfies it.
+        .{ .cfg = "{\"strict-psr-autoloader\": true}", .optimize = true, .authoritative = false, .refused = false },
+        .{ .cfg = "{\"strict-psr-autoloader\": true}", .optimize = false, .authoritative = true, .refused = false },
+        // Each of the other two config keys satisfies it on its own.
+        .{ .cfg = "{\"strict-psr-autoloader\": true, \"optimize-autoloader\": true}", .optimize = false, .authoritative = false, .refused = false },
+        .{ .cfg = "{\"strict-psr-autoloader\": true, \"classmap-authoritative\": true}", .optimize = false, .authoritative = false, .refused = false },
+        // Off is never refused, whatever else is set.
+        .{ .cfg = "{\"strict-psr-autoloader\": false}", .optimize = false, .authoritative = false, .refused = false },
+        .{ .cfg = "{}", .optimize = false, .authoritative = false, .refused = false },
+    };
+    for (rows) |row| {
+        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, row.cfg, .{});
+        const cfg = settings.fromManifest(a, .{ .config_raw = parsed.object });
+        try std.testing.expectEqual(row.refused, strictPsrNeedsOptimize(cfg, row.optimize, row.authoritative));
+    }
+}
+
 /// Put one package where it belongs.
+/// `config.policy` in the install scope: the lists `composer install` blocks
+/// on (`ListPolicyConfig::shouldBlock('install')`), checked against every
+/// locked package before anything is written.
+///
+/// Advisories, abandonment and cooldown are update-time in Composer and are not
+/// consulted here. Refuses by RETURNING AN ERROR rather than a refused Summary:
+/// cli.zig's install command does not read `Summary.refused`, so a refused
+/// Summary prints "vendor/ is up to date" and exits 0.
+fn enforcePolicy(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    cache_dir: []const u8,
+    declared: manifest.Manifest,
+    cfg: settings.Settings,
+    packages: []const lockfile.Package,
+    opts: Options,
+) !void {
+    const base = policy.fromSettings(allocator, cfg, env) catch {
+        prompt.blank();
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "config.policy cannot be read: {s}. It is refused rather than skipped — a security policy that fails to parse must not become no policy at all.",
+            .{policy.refusal},
+        ));
+        return error.PolicyRefused;
+    };
+    const gate = policy.Gate{
+        .config = opts.policy.apply(base, env),
+        .now = policy.nowSeconds(io),
+        .scope = .install,
+        .allocator = allocator,
+    };
+    if (!gate.blocksAnything()) return;
+
+    if (gate.config.malware.blocksIn(.install)) {
+        if (try policy.packageFilterRefusal(allocator, declared.repositories)) |why| {
+            prompt.blank();
+            prompt.err(why);
+            return error.PolicyRefused;
+        }
+    }
+    const repos = try policy.installRepos(allocator, declared.repositories);
+    const locked = try allocator.alloc(policy.Pkg, packages.len);
+    for (packages, locked) |pkg, *out| out.* = .{ .name = pkg.name, .version = pkg.version };
+    const lists = try policy.loadInstall(allocator, io, cache_dir, gate, repos, locked);
+    if (lists.refusal.len > 0) {
+        prompt.blank();
+        prompt.err(lists.refusal);
+        return error.PolicyRefused;
+    }
+
+    // Composer's wording for a repository it tolerated, so both tools say the
+    // same thing about a gap in the data.
+    if (lists.unreachable_repos.len > 0) {
+        prompt.warn("Filter list data could not be fetched from some sources (ignored per policy.ignore-unreachable); matches may be incomplete:");
+        for (lists.unreachable_repos) |label| prompt.muted(try std.fmt.allocPrint(allocator, "  - {s}", .{label}));
+    }
+
+    // The same vocabulary as update's `policy` line.
+    prompt.item("policy", try policy.scopeSummary(allocator, gate));
+
+    var blocked: std.ArrayList(policy.Removal) = .empty;
+    for (packages) |pkg| {
+        if (policy.installBlock(lists, pkg.name, pkg.version)) |r| try blocked.append(allocator, r);
+    }
+    if (blocked.items.len == 0) return;
+
+    const lname = try rootfile.lockName(allocator, env);
+    prompt.blank();
+    prompt.err(try std.fmt.allocPrint(
+        allocator,
+        "{d} locked package(s) are refused by config.policy. Nothing was installed and {s} was not changed.",
+        .{ blocked.items.len, lname },
+    ));
+    for (blocked.items) |r| {
+        // "is in the lock" and "was refused" are two claims, and only the second
+        // is what this line says. The version is in the lock; it is not usable.
+        prompt.muted(try std.fmt.allocPrint(
+            allocator,
+            "    {s} {s} is in the lock, but it {s}.",
+            .{ r.name, r.version, try r.describe(allocator) },
+        ));
+        const remedy = r.remedy();
+        if (remedy.len > 0) prompt.muted(try std.fmt.allocPrint(allocator, "      {s}", .{remedy}));
+        prompt.muted(try std.fmt.allocPrint(
+            allocator,
+            "      To install it anyway, set {s} to false, or set COMPOSER_NO_BLOCKING=1 for one run.",
+            .{try r.offSwitch(allocator)},
+        ));
+    }
+    return error.PolicyRefused;
+}
+
 fn place(
     allocator: std.mem.Allocator,
     io: Io,
@@ -332,12 +944,32 @@ fn place(
     summary: *Summary,
 ) Placement {
     // A path repository is a link to a directory in this project, not a
-    // download — see archive.linkTo for why it must stay a link.
+    // download — see archive.linkTo for why it must stay a link. Unless the
+    // operator asked for a copy, which changes the tree and so is decided here
+    // rather than inside the linker.
     if (pkg.dist.kind == .path) {
-        if (opts.dry_run) return .linked;
         const target = std.fs.path.join(allocator, &.{ root_dir, pkg.dist.url }) catch return .failed;
-        archive.linkTo(allocator, io, dest, target, vendor_dir) catch return .failed;
-        return .linked;
+        switch (pathStrategy(env, pkg)) {
+            .symlink => {
+                if (opts.dry_run) return .linked;
+                archive.linkTo(allocator, io, dest, target, vendor_dir) catch return .failed;
+                return .linked;
+            },
+            .mirror => {
+                if (opts.dry_run) return .installed;
+                mirrorPathRepo(allocator, io, target, dest) catch {
+                    prompt.warn(std.fmt.allocPrint(
+                        allocator,
+                        "{s}: {s} could not be copied into place",
+                        .{ pkg.name, pkg.dist.url },
+                    ) catch pkg.name);
+                    return .failed;
+                };
+                // Counted as an install, not a link, because that is what it
+                // is: a copy that does not track the directory it came from.
+                return .installed;
+            },
+        }
     }
 
     // Which of the two forms to take. A package usually publishes both, and
@@ -397,7 +1029,7 @@ fn place(
         return .installed;
     }
 
-    const key = if (pkg.dist.reference.len > 0) pkg.dist.reference else pkg.version;
+    const key = distCacheKey(allocator, pkg) catch return .failed;
     const got = fetch.intoCache(allocator, io, cache_dir, pkg.dist.url, key, pkg.dist.shasum) catch |e| {
         // Each of these is a different problem with a different fix, and
         // "download failed" for all three sends the reader to check their
@@ -422,6 +1054,186 @@ fn place(
     return .installed;
 }
 
+// ── path repositories: link or copy ───────────────────────────────────────────
+
+/// The two things `PathDownloader` can do with a `path` repository.
+const PathStrategy = enum { symlink, mirror };
+
+/// Which of them, for this package.
+///
+/// `PathDownloader::computeAllowedStrategies`, in its order: symlink is the
+/// default, `COMPOSER_MIRROR_PATH_REPOS` turns it into a copy for every path
+/// repository in the project, and the repository's own `symlink` option — which
+/// rides into the lock as `transport-options.symlink` — overrides both, in
+/// either direction.
+///
+/// The environment variable is read with PHP's `(bool)` cast and NOT with this
+/// package's `envIsTruthyIn`, because Composer applies the cast to the raw
+/// string: `COMPOSER_MIRROR_PATH_REPOS=false` is a non-empty string that is not
+/// `"0"`, so it MIRRORS. Recorded against composer 2.11.2 — `0` and the empty
+/// value symlink; `false`, `1` and `yes` all mirror.
+fn pathStrategy(env: *EnvMap, pkg: lockfile.Package) PathStrategy {
+    var strategy: PathStrategy = .symlink;
+
+    if (env.get("COMPOSER_MIRROR_PATH_REPOS")) |v| {
+        if (v.len > 0 and !std.mem.eql(u8, v, "0")) strategy = .mirror;
+    }
+
+    if (transportOption(pkg, "symlink")) |symlink| {
+        strategy = if (symlink) .symlink else .mirror;
+    }
+    return strategy;
+}
+
+/// One boolean from the lock's `transport-options` for a package.
+///
+/// Composer puts the repository entry's `options` object here, and for a `path`
+/// repository that is where `symlink` and `relative` land — so the install can
+/// honour a per-repository decision without re-reading `repositories`.
+fn transportOption(pkg: lockfile.Package, key: []const u8) ?bool {
+    if (pkg.raw != .object) return null;
+    const opts = pkg.raw.object.get("transport-options") orelse return null;
+    if (opts != .object) return null;
+    const v = opts.object.get(key) orelse return null;
+    return switch (v) {
+        .bool => |b| b,
+        else => null,
+    };
+}
+
+/// Composer's `ignoreVCS` list, from `Symfony\Component\Finder\Finder`.
+///
+/// Longer than the one `pack.zig` uses for archives, and verbatim on purpose:
+/// a mirrored tree is compared against Composer's byte for byte, so a directory
+/// it drops and this one keeps is a difference in the tree.
+const finder_vcs_dirs = [_][]const u8{
+    ".svn", "_svn", "CVS", "_darcs", ".arch-params", ".monotone", ".bzr", ".git", ".hg",
+};
+
+/// Copy a `path` repository into the vendor tree.
+///
+/// `ArchivableFilesFinder($realUrl, [])` + `SymfonyFilesystem::mirror`, which
+/// is not a plain recursive copy:
+///
+///   * version-control directories are dropped (`Finder::ignoreVCS`);
+///   * `.gitattributes` `export-ignore` rules are applied — and nothing else,
+///     because `GitExcludeFilter` reads that file and only that file;
+///   * an EMPTY directory is kept, because the finder yields it;
+///   * a symlink is recreated with its own target verbatim, and one pointing
+///     outside the source is dropped;
+///   * file permissions come across, so a `bin/` script stays executable.
+fn mirrorPathRepo(
+    allocator: std.mem.Allocator,
+    io: Io,
+    source_abs: []const u8,
+    dest: []const u8,
+) !void {
+    if (util.parentOf(dest)) |parent| try Dir.cwd().createDirPath(io, parent);
+    // `$this->filesystem->removeDirectory($path)` — the previous contents go,
+    // so a file deleted in the source does not survive in the copy.
+    Dir.cwd().deleteTree(io, dest) catch {};
+
+    var rules: std.ArrayList(pack.Rule) = .empty;
+    if (std.fs.path.join(allocator, &.{ source_abs, ".gitattributes" }) catch null) |attrs| {
+        if (Dir.cwd().readFileAlloc(io, attrs, allocator, .limited(1024 * 1024)) catch null) |body| {
+            var lines = std.mem.splitScalar(u8, body, '\n');
+            while (lines.next()) |raw| {
+                if (exportIgnoreRule(raw)) |rule| {
+                    // `pack.Rule` speaks the `!`-prefixed spelling that
+                    // `BaseExcludeFilter` uses for a re-include, so the
+                    // negative form is handed over as one.
+                    const spec = if (rule.negate)
+                        try std.fmt.allocPrint(allocator, "!{s}", .{rule.pattern})
+                    else
+                        rule.pattern;
+                    if (pack.Rule.parse(allocator, spec) catch null) |r| try rules.append(allocator, r);
+                }
+            }
+        }
+    }
+
+    try copyTree(allocator, io, source_abs, dest, "", rules.items);
+}
+
+/// What one `.gitattributes` line contributes, or null.
+///
+/// `GitExcludeFilter::parseGitAttributesLine`: a line is a rule only when it
+/// splits into EXACTLY two whitespace-separated parts and the second is
+/// `export-ignore` or `-export-ignore`. So `docs/ export-ignore linguist-docs`
+/// is three parts and contributes NOTHING — not a guess at the first two.
+fn exportIgnoreRule(line: []const u8) ?struct { pattern: []const u8, negate: bool } {
+    const trimmed = std.mem.trim(u8, line, " \t\r\n");
+    if (trimmed.len == 0 or trimmed[0] == '#') return null;
+
+    var parts = std.mem.tokenizeAny(u8, trimmed, " \t");
+    const pattern = parts.next() orelse return null;
+    const attribute = parts.next() orelse return null;
+    if (parts.next() != null) return null;
+
+    if (std.mem.eql(u8, attribute, "export-ignore")) return .{ .pattern = pattern, .negate = false };
+    if (std.mem.eql(u8, attribute, "-export-ignore")) return .{ .pattern = pattern, .negate = true };
+    return null;
+}
+
+fn copyTree(
+    allocator: std.mem.Allocator,
+    io: Io,
+    source_root: []const u8,
+    dest_root: []const u8,
+    rel: []const u8,
+    rules: []const pack.Rule,
+) !void {
+    const from = if (rel.len == 0) source_root else try std.fs.path.join(allocator, &.{ source_root, rel });
+    const to = if (rel.len == 0) dest_root else try std.fs.path.join(allocator, &.{ dest_root, rel });
+    try Dir.cwd().createDirPath(io, to);
+
+    var dir = Dir.cwd().openDir(io, from, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+
+    var it = dir.iterate();
+    while (it.next(io) catch null) |item| {
+        if (item.kind == .directory and util.contains(&finder_vcs_dirs, item.name)) continue;
+
+        const child_rel = if (rel.len == 0)
+            try allocator.dupe(u8, item.name)
+        else
+            try std.fmt.allocPrint(allocator, "{s}/{s}", .{ rel, item.name });
+
+        // The filters see a LEADING-SLASH path, which is what
+        // `BaseExcludeFilter::filter` is given.
+        const probe = try std.fmt.allocPrint(allocator, "/{s}", .{child_rel});
+        if (excludedBy(rules, probe)) continue;
+
+        const child_from = try std.fs.path.join(allocator, &.{ source_root, child_rel });
+        const child_to = try std.fs.path.join(allocator, &.{ dest_root, child_rel });
+
+        switch (item.kind) {
+            .directory => try copyTree(allocator, io, source_root, dest_root, child_rel, rules),
+            .sym_link => {
+                var buf: [std.fs.max_path_bytes]u8 = undefined;
+                const n = Dir.cwd().readLink(io, child_from, &buf) catch continue;
+                const link_target = buf[0..n];
+                // `$file->isLink() && strpos($realpath, $sources) !== 0` — a
+                // link out of the package is skipped rather than followed,
+                // so a mirror cannot drag in files from elsewhere.
+                if (std.fs.path.isAbsolute(link_target) and
+                    !std.mem.startsWith(u8, link_target, source_root)) continue;
+                Dir.cwd().symLink(io, link_target, child_to, .{}) catch {};
+            },
+            .file => Dir.cwd().copyFile(child_from, Dir.cwd(), child_to, io, .{}) catch {},
+            else => {},
+        }
+    }
+}
+
+fn excludedBy(rules: []const pack.Rule, path: []const u8) bool {
+    var out = false;
+    for (rules) |r| {
+        if (r.matches(path)) out = !r.negate;
+    }
+    return out;
+}
+
 /// The Mercurial half of `placeFromSource`.
 ///
 /// Same shape as git's — clone once into the cache, `hg archive` the changeset
@@ -444,7 +1256,7 @@ fn placeFromHg(
         return .failed;
     };
 
-    const archive_path = cachedArchivePath(allocator, cache_dir, pkg.source.reference) catch return .failed;
+    const archive_path = cachedArchivePath(allocator, cache_dir, pkg) catch return .failed;
     if (!util.fileExists(io, archive_path)) {
         hg.archiveAt(allocator, io, env, clone, pkg.source.reference, archive_path) catch {
             prompt.warn(std.fmt.allocPrint(
@@ -471,17 +1283,68 @@ fn placeFromHg(
     return .installed;
 }
 
-/// Where a source-built archive is cached, keyed by the reference.
+/// Where a source-built archive is cached.
 fn cachedArchivePath(
     allocator: std.mem.Allocator,
     cache_dir: []const u8,
-    reference: []const u8,
+    pkg: lockfile.Package,
 ) ![]const u8 {
-    const shard = if (reference.len >= 2) reference[0..2] else "00";
+    return cachePathFor(allocator, cache_dir, try cacheKey(allocator, &.{
+        pkg.name,
+        pkg.source.url,
+        pkg.source.reference,
+    }));
+}
+
+/// The cache key for a package's DIST archive.
+///
+/// Keyed by the package NAME as well as by the reference and the URL, which is
+/// the part that matters: `FileDownloader`'s key is
+/// `$package->getName().'/'.sha1($url).'.'.$distType`, so two packages can
+/// never read one another's entry. Keying on the reference alone — which this
+/// did until the `test/parity/tree` fixture caught it — collides whenever two
+/// packages declare the same reference string, and the collision installs ONE
+/// package's archive under the OTHER's name. That is band 1 of R9 reached by a
+/// cache hit, and `package` repositories (a hand-written reference), `svn`
+/// (a revision number) and `artifact` repositories all produce short
+/// references that repeat.
+///
+/// The URL is in the key for Composer's reason, and the reference as well as
+/// the URL because this package's cache must also distinguish two commits of
+/// one branch, whose zipball URL does not change.
+fn distCacheKey(allocator: std.mem.Allocator, pkg: lockfile.Package) ![]const u8 {
+    return cacheKey(allocator, &.{
+        pkg.name,
+        pkg.dist.url,
+        if (pkg.dist.reference.len > 0) pkg.dist.reference else pkg.version,
+    });
+}
+
+/// A stable hex digest of the parts, NUL-separated so that no concatenation of
+/// one package's fields can spell another's.
+fn cacheKey(allocator: std.mem.Allocator, parts: []const []const u8) ![]const u8 {
+    var h = std.crypto.hash.Sha1.init(.{});
+    for (parts) |part| {
+        h.update(part);
+        h.update(&.{0});
+    }
+    var digest: [20]u8 = undefined;
+    h.final(&digest);
+    return std.fmt.allocPrint(allocator, "{x}", .{&digest});
+}
+
+fn cachePathFor(
+    allocator: std.mem.Allocator,
+    cache_dir: []const u8,
+    key: []const u8,
+) ![]const u8 {
+    // Two levels of fan-out, as `fetch.intoCache` does it, so a cache holding
+    // both kinds of entry stays one shape.
+    const shard = if (key.len >= 2) key[0..2] else "00";
     return std.fs.path.join(allocator, &.{
         cache_dir,
         shard,
-        try std.fmt.allocPrint(allocator, "{s}.zip", .{reference}),
+        try std.fmt.allocPrint(allocator, "{s}.zip", .{key}),
     });
 }
 
@@ -512,12 +1375,23 @@ fn placeFromSource(
     // it exports straight into place. `export` rather than `checkout` is what
     // keeps a `.svn` directory out of the vendor tree.
     if (pkg.source.isSvn()) {
-        svn.exportTo(allocator, io, env, pkg.source.url, pkg.source.reference, dest) catch {
-            prompt.warn(std.fmt.allocPrint(
-                allocator,
-                "{s}: {s} could not be exported from {s}",
-                .{ pkg.name, pkg.source.reference, pkg.source.url },
-            ) catch pkg.name);
+        svn.exportTo(allocator, io, env, pkg.source.url, pkg.source.reference, dest) catch |e| {
+            // Two different claims, and they send the reader to two different
+            // places: one is the server or the path, the other is this
+            // project's own `secure-http` / `secure-svn-domains` pair, which
+            // no amount of retrying will get past.
+            prompt.warn(switch (e) {
+                svn.Error.InsecureUrl => std.fmt.allocPrint(
+                    allocator,
+                    "{s}: this project does not allow connections to {s} — add its host to config.secure-svn-domains, or turn off config.secure-http",
+                    .{ pkg.name, pkg.source.url },
+                ) catch pkg.name,
+                else => std.fmt.allocPrint(
+                    allocator,
+                    "{s}: {s} could not be exported from {s}",
+                    .{ pkg.name, pkg.source.reference, pkg.source.url },
+                ) catch pkg.name,
+            });
             return .failed;
         };
         return .installed;
@@ -548,7 +1422,7 @@ fn placeFromSource(
 
     // Into the same content-addressed cache the downloads use, keyed by the
     // commit, so re-installing the same reference costs no git at all.
-    const archive_path = cachedArchivePath(allocator, cache_dir, pkg.source.reference) catch return .failed;
+    const archive_path = cachedArchivePath(allocator, cache_dir, pkg) catch return .failed;
 
     if (!util.fileExists(io, archive_path)) {
         git.archiveAt(allocator, io, env, mirror, pkg.source.reference, archive_path) catch {
@@ -590,7 +1464,9 @@ fn prefetchAll(
         if (localDist(pkg.dist.url) != null) continue;
         try wants.append(allocator, .{
             .url = pkg.dist.url,
-            .key = if (pkg.dist.reference.len > 0) pkg.dist.reference else pkg.version,
+            // The same key `place` will look for, or the prefetch fills an
+            // entry nothing reads and every package is downloaded twice.
+            .key = try distCacheKey(allocator, pkg),
             .sha1 = pkg.dist.shasum,
         });
     }
@@ -675,12 +1551,215 @@ fn stampable(kind: lockfile.DistType) bool {
     return kind != .path;
 }
 
+// ── notify-on-install ─────────────────────────────────────────────────────────
+
+/// Tell each repository that served a package that the package was installed.
+///
+/// `InstallationManager::notifyInstalls`, which has two shapes and picks
+/// between them on the URL:
+///
+///   * a URL containing `%package%` gets ONE POST PER PACKAGE, the name
+///     substituted in, `application/x-www-form-urlencoded`, body
+///     `version=<pretty>&version_normalized=<normalised>`;
+///   * every other URL gets ONE POST FOR THE WHOLE BATCH, `application/json`,
+///     body `{"downloads":[{"name":…,"version":…}]}` where `version` is the
+///     NORMALISED one — the batch form does not carry the pretty version at
+///     all, and `name` is slash-escaped because `json_encode` escapes slashes
+///     by default.
+///
+/// Composer adds a `downloaded` field per package for a packagist.org URL, from
+/// the byte count `FileDownloader` recorded. That is NOT reproduced: the field
+/// is a download size this package tracks per archive and not per package, and
+/// packagist reads it as telemetry. The omission is reported rather than
+/// guessed at, because sending `false` would claim every package came from the
+/// cache.
+///
+/// Failures are silent, as Composer's `catch (\Exception $e) {}` around the
+/// whole loop is: a repository that cannot be told about an install has not
+/// made the install wrong.
+fn notifyInstalls(allocator: std.mem.Allocator, io: Io, packages: []const lockfile.Package) void {
+    const requests = notifications(allocator, packages) catch return;
+    for (requests) |r| postNotification(allocator, io, r.url, r.content_type, r.body);
+}
+
+/// One POST the notification step will make.
+const Notification = struct {
+    url: []const u8,
+    content_type: []const u8,
+    body: []const u8,
+};
+
+/// Everything `notifyInstalls` would send, built without sending it.
+///
+/// Separate from the POST so the batching and the bodies can be asserted
+/// against what composer 2.11.2 actually put on the wire, which was captured
+/// from a local `php -S` — see `test/parity/tree/`.
+fn notifications(
+    allocator: std.mem.Allocator,
+    packages: []const lockfile.Package,
+) ![]const Notification {
+    // Grouped by URL, in the order the packages were installed — Composer
+    // keys `notifiablePackages[$url][$name]`, so one package appears once and
+    // the insertion order is the install order.
+    var urls: std.ArrayList([]const u8) = .empty;
+    var groups: std.ArrayList(std.ArrayList(lockfile.Package)) = .empty;
+
+    for (packages) |pkg| {
+        const url = notificationUrlOf(pkg) orelse continue;
+        var at: ?usize = null;
+        for (urls.items, 0..) |seen, i| {
+            if (std.mem.eql(u8, seen, url)) at = i;
+        }
+        if (at == null) {
+            try urls.append(allocator, url);
+            try groups.append(allocator, .empty);
+            at = urls.items.len - 1;
+        }
+        // One entry per NAME: Composer's map is keyed by it, so a package
+        // listed twice is notified once.
+        var known = false;
+        for (groups.items[at.?].items) |had| {
+            if (std.mem.eql(u8, had.name, pkg.name)) known = true;
+        }
+        if (!known) try groups.items[at.?].append(allocator, pkg);
+    }
+
+    var out: std.ArrayList(Notification) = .empty;
+    for (urls.items, groups.items) |url, group| {
+        if (std.mem.indexOf(u8, url, "%package%") != null) {
+            for (group.items) |pkg| {
+                const normalised = lockfile.normalizeVersion(allocator, pkg.version) catch pkg.version;
+                try out.append(allocator, .{
+                    .url = try replaceAll(allocator, url, "%package%", pkg.name),
+                    .content_type = "application/x-www-form-urlencoded",
+                    .body = try std.fmt.allocPrint(
+                        allocator,
+                        "version={s}&version_normalized={s}",
+                        .{ try urlEncode(allocator, pkg.version), try urlEncode(allocator, normalised) },
+                    ),
+                });
+            }
+            continue;
+        }
+
+        var downloads: std.json.Array = .init(allocator);
+        for (group.items) |pkg| {
+            var entry: std.json.ObjectMap = .empty;
+            try entry.put(allocator, "name", .{ .string = pkg.name });
+            try entry.put(allocator, "version", .{
+                .string = lockfile.normalizeVersion(allocator, pkg.version) catch pkg.version,
+            });
+            try downloads.append(.{ .object = entry });
+        }
+        var root: std.json.ObjectMap = .empty;
+        try root.put(allocator, "downloads", .{ .array = downloads });
+
+        var body: std.ArrayList(u8) = .empty;
+        try phpjson.encode(allocator, &body, .{ .object = root }, .{});
+        try out.append(allocator, .{
+            .url = url,
+            .content_type = "application/json",
+            .body = body.items,
+        });
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// The `notification-url` the lock recorded for a package.
+///
+/// It belongs to the REPOSITORY that served the package, not to the package —
+/// see `docs/COMPOSER-PARITY.md` R2, where reading it as the package's own was
+/// a recorded defect — and the lock is where that fact ends up.
+fn notificationUrlOf(pkg: lockfile.Package) ?[]const u8 {
+    if (pkg.raw != .object) return null;
+    const v = pkg.raw.object.get("notification-url") orelse return null;
+    return switch (v) {
+        .string => |s| if (s.len == 0) null else s,
+        else => null,
+    };
+}
+
+/// One notification POST. Never retried, never allowed to fail the install.
+///
+/// NOT bounded by a timeout, and Composer's is: it passes `'timeout' => 6` for
+/// the batch form and 3 for the per-package one. `std.http.Client.fetch` takes
+/// no deadline, so an endpoint that accepts the connection and never answers
+/// stalls an install whose tree is already complete. Stated here rather than
+/// left to be discovered; the fix belongs beside the other transport settings
+/// in `fetch.zig`, which already bounds the `curl` path with
+/// `process_timeout`.
+fn postNotification(
+    allocator: std.mem.Allocator,
+    io: Io,
+    url: []const u8,
+    content_type: []const u8,
+    body: []const u8,
+) void {
+    // `secure-http` applies: the notification carries the project's dependency
+    // list, which is not something to put on the wire in plaintext because a
+    // repository asked for it.
+    if (!fetch.allowedUrl(url)) return;
+
+    var client: std.http.Client = .{ .allocator = allocator, .io = io };
+    defer client.deinit();
+
+    var headers: std.ArrayList(std.http.Header) = .empty;
+    headers.append(allocator, .{ .name = "user-agent", .value = "hkm-pkg" }) catch return;
+    // A private repository's notification endpoint needs the same credential
+    // its metadata did; `fetch.credentials` is already loaded by the caller.
+    for (fetch.credentials.headersFor(allocator, url)) |h| {
+        headers.append(allocator, .{ .name = h.name, .value = h.value }) catch return;
+    }
+
+    _ = client.fetch(.{
+        .location = .{ .url = url },
+        .method = .POST,
+        .payload = body,
+        .headers = .{ .content_type = .{ .override = content_type } },
+        .extra_headers = headers.items,
+    }) catch return;
+}
+
+/// `http_build_query` for one value: everything but the unreserved set is
+/// percent-encoded, and a space is `+`.
+fn urlEncode(allocator: std.mem.Allocator, s: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (s) |c| {
+        if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.') {
+            try out.append(allocator, c);
+        } else if (c == ' ') {
+            try out.append(allocator, '+');
+        } else {
+            try out.print(allocator, "%{X:0>2}", .{c});
+        }
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+fn replaceAll(
+    allocator: std.mem.Allocator,
+    haystack: []const u8,
+    needle: []const u8,
+    with: []const u8,
+) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var rest = haystack;
+    while (std.mem.indexOf(u8, rest, needle)) |at| {
+        try out.appendSlice(allocator, rest[0..at]);
+        try out.appendSlice(allocator, with);
+        rest = rest[at + needle.len ..];
+    }
+    try out.appendSlice(allocator, rest);
+    return out.toOwnedSlice(allocator);
+}
+
 // ── installed metadata ────────────────────────────────────────────────────────
 
 /// Write `vendor/composer/installed.json` and `installed.php`.
 fn writeInstalled(
     allocator: std.mem.Allocator,
     io: Io,
+    env: *EnvMap,
     lay: layout.Layout,
     rules: []const installers.Rule,
     packages: []const lockfile.Package,
@@ -699,7 +1778,7 @@ fn writeInstalled(
     try util.writeFileAtomic(
         io,
         try std.fs.path.join(allocator, &.{ composer_dir, "installed.php" }),
-        try renderInstalledPhp(allocator, io, lay, rules, packages, dev),
+        try renderInstalledPhp(allocator, io, env, lay, rules, packages, dev),
     );
 }
 
@@ -874,13 +1953,18 @@ fn renderInstalledJson(
 /// (`../../modules/php-io-cli`) makes every generated autoload path for that
 /// package resolve from inside `vendor/`, and its `files` bootstraps then fail
 /// to open on the very first require.
-/// `extra.installer-paths`, read from the project's own composer.json.
+/// `extra.installer-paths`, read from the project's own root manifest.
 ///
 /// Read from the RAW json rather than from the parsed manifest because
 /// `extra` is an arbitrary object that belongs to whichever tool declared it —
 /// there is nothing for the manifest parser to usefully model.
-fn installerRules(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) ![]const installers.Rule {
-    const path = try std.fs.path.join(allocator, &.{ root_dir, "composer.json" });
+fn installerRules(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: ?*EnvMap,
+    root_dir: []const u8,
+) ![]const installers.Rule {
+    const path = try rootfile.manifestPath(allocator, env, root_dir);
     const body = Dir.cwd().readFileAlloc(io, path, allocator, .limited(8 * 1024 * 1024)) catch return &.{};
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, body, .{}) catch return &.{};
     return installers.rulesOf(allocator, parsed);
@@ -897,10 +1981,45 @@ fn destinationOf(
         if (try installers.pathFor(allocator, rules, pkg.name, pkg.kind)) |custom| {
             // Relative to the PROJECT root, not to vendor: that is what the
             // declaration means, and it is how a package lands in `web/app/`.
+            //
+            // `target-dir` is deliberately NOT appended here. It belongs to
+            // `LibraryInstaller::getInstallPath`, and a package matched by an
+            // `installer-paths` rule is placed by `composer/installers`' own
+            // installer, which overrides that method and does not re-apply it.
             return std.fs.path.join(allocator, &.{ lay.root, custom });
         }
     }
-    return std.fs.path.join(allocator, &.{ lay.vendor, pkg.name });
+    const base = try std.fs.path.join(allocator, &.{ lay.vendor, pkg.name });
+    const target = targetDirOf(allocator, pkg) orelse return base;
+    return std.fs.path.join(allocator, &.{ base, target });
+}
+
+// ── target-dir ────────────────────────────────────────────────────────────────
+
+/// `target-dir` — the legacy key that moves a package's files into a
+/// SUBDIRECTORY of the directory named after it.
+///
+/// `LibraryInstaller::getInstallPath` is `vendor/<name>` plus this, and every
+/// path the tree records — `install-path` in installed.json, `install_path` in
+/// installed.php, the directory a binary's launcher points into — is that
+/// longer path. A package that declares it and is installed without it unpacks
+/// one directory too high, and nothing in it can be loaded.
+///
+/// Read from the lock's raw package object: `lock.Package` does not model the
+/// key, and `installed.json` re-emits the raw object anyway, so there is one
+/// place it has to be understood rather than two.
+fn targetDirOf(allocator: std.mem.Allocator, pkg: lockfile.Package) ?[]const u8 {
+    if (pkg.raw != .object) return null;
+    const v = pkg.raw.object.get("target-dir") orelse return null;
+    const raw = switch (v) {
+        .string => |s| s,
+        else => return null,
+    };
+    const normalised = manifest.normalizeTargetDir(allocator, raw) catch return null;
+    // `LibraryInstaller::getInstallPath` appends it only when it is TRUTHY, and
+    // PHP reads the strings "" and "0" as false: such a package installs into
+    // `vendor/<name>` exactly as if the key were absent.
+    return if (normalised.len == 0 or std.mem.eql(u8, normalised, "0")) null else normalised;
 }
 
 /// The `install-path` recorded in installed.json: relative to `vendor/composer`.
@@ -910,22 +2029,19 @@ fn installPathFor(
     rules: []const installers.Rule,
     pkg: lockfile.Package,
 ) ![]const u8 {
-    if (rules.len > 0) {
-        if (try installers.pathFor(allocator, rules, pkg.name, pkg.kind)) |custom| {
-            const from = try std.fs.path.join(allocator, &.{ lay.vendor, "composer" });
-            const to = try std.fs.path.join(allocator, &.{ lay.root, custom });
-            return layout.shortestPath(allocator, from, to, true);
-        }
-    }
     // `findShortestPath`, not a hardcoded `../<name>`. They agree for almost
     // every package and disagree for the ones under `vendor/composer/` —
     // `composer/installers` is recorded by Composer as `./installers`, and
     // `../composer/installers` resolves to the same directory while not being
     // the same string.
+    //
+    // `target-dir` is part of what is recorded, because `FilesystemRepository`
+    // writes `getInstallPath` — the path the files are AT. Recorded against
+    // composer 2.11.2: `"install-path": "../acme/legacy/Acme/Legacy"`.
     return layout.shortestPath(
         allocator,
         try std.fs.path.join(allocator, &.{ lay.vendor, "composer" }),
-        try std.fs.path.join(allocator, &.{ lay.vendor, pkg.name }),
+        try destinationOf(allocator, lay, rules, pkg),
         true,
     );
 }
@@ -1049,12 +2165,13 @@ fn writeJsonString(allocator: std.mem.Allocator, out: *std.ArrayList(u8), s: []c
 fn renderInstalledPhp(
     allocator: std.mem.Allocator,
     io: Io,
+    env: *EnvMap,
     lay: layout.Layout,
     rules: []const installers.Rule,
     packages: []const lockfile.Package,
     dev: bool,
 ) ![]const u8 {
-    const root = try rootPackageInfo(allocator, io, lay.root);
+    const root = try rootPackageInfo(allocator, io, env, lay.root);
     // The root package's `install_path` reaches from `<vendor>/composer` back
     // to the project. `../../` only for the default layout — `lib/vendor` makes
     // it `../../../`, and FilesystemRepository computes it rather than
@@ -1323,10 +2440,10 @@ const RootInfo = struct {
 /// The branch and commit come from `.git`, read directly rather than by running
 /// git: this is called during an install that is otherwise entirely offline and
 /// process-free, and a missing `.git` is normal in a deployed tree.
-fn rootPackageInfo(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) !RootInfo {
+fn rootPackageInfo(allocator: std.mem.Allocator, io: Io, env: *EnvMap, root_dir: []const u8) !RootInfo {
     var info: RootInfo = .{};
 
-    if (try manifest.read(allocator, io, root_dir)) |m| {
+    if (try manifest.readRoot(allocator, io, env, root_dir)) |m| {
         if (m.name.len > 0) info.name = m.name;
         if (m.kind.len > 0) info.kind = m.kind;
 
@@ -1337,6 +2454,16 @@ fn rootPackageInfo(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) !
             info.version = lockfile.normalizeVersion(allocator, m.version) catch m.version;
             return info;
         }
+    }
+
+    // `RootPackageLoader::load`: `COMPOSER_ROOT_VERSION` beats the VCS guess
+    // whenever the root declares no version of its own. A value of "" or "0"
+    // is falsy to PHP and falls through to the guess — `rootVersionFromEnv`
+    // returns null for both.
+    if (try manifest.rootVersionFromEnv(allocator, env.get("COMPOSER_ROOT_VERSION"))) |pretty| {
+        info.pretty_version = pretty;
+        info.version = lockfile.normalizeVersion(allocator, pretty) catch pretty;
+        return info;
     }
 
     const head_path = try std.fs.path.join(allocator, &.{ root_dir, ".git", "HEAD" });
@@ -1533,6 +2660,230 @@ test "php string literals escape quotes and backslashes" {
     try testing.expectEqualStrings("'it\\'s\\\\fine'", out.items);
 }
 
+test "a target-dir package installs into the subdirectory, and records it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const lay: layout.Layout = .{ .root = "/p", .vendor = "/p/vendor", .bin = "/p/vendor/bin" };
+    const pkg = lockfile.Package{
+        .name = "acme/legacy",
+        .version = "1.0.0",
+        .dist = .{ .kind = .zip },
+        .raw = try parseValue(a,
+            \\{"name":"acme/legacy","target-dir":"Acme/Legacy"}
+        ),
+    };
+
+    // The files land one level deeper than the directory named after the
+    // package, and the metadata says so — both checked against composer
+    // 2.11.2, which writes `"install-path": "../acme/legacy/Acme/Legacy"`.
+    try testing.expectEqualStrings("/p/vendor/acme/legacy/Acme/Legacy", try destinationOf(a, lay, &.{}, pkg));
+    try testing.expectEqualStrings("../acme/legacy/Acme/Legacy", try installPathFor(a, lay, &.{}, pkg));
+
+    // A traversing value cannot reach out of the package directory.
+    const escaping = lockfile.Package{
+        .name = "acme/legacy",
+        .version = "1.0.0",
+        .raw = try parseValue(a,
+            \\{"target-dir":"../../../etc"}
+        ),
+    };
+    try testing.expectEqualStrings("/p/vendor/acme/legacy/etc", try destinationOf(a, lay, &.{}, escaping));
+}
+
+test "COMPOSER_ROOT_VERSION names the root version only when the root declares none" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    try util.writeFileAtomic(io, try std.fs.path.join(a, &.{ root, "composer.json" }), "{\"name\":\"acme/rv\"}");
+    try util.writeFileAtomic(io, try std.fs.path.join(a, &.{ root, "pinned.json" }), "{\"name\":\"acme/rv\",\"version\":\"3.0.0\"}");
+
+    var env: EnvMap = .init(a);
+    defer env.deinit();
+
+    // Unset, and no VCS either: the default that `RootInfo` carries.
+    try testing.expectEqualStrings("1.0.0+no-version-set", (try rootPackageInfo(a, io, &env, root)).pretty_version);
+
+    // `N-dev` becomes `N.x-dev`, and the env value beats the VCS guess.
+    try env.put("COMPOSER_ROOT_VERSION", "1.2-dev");
+    try testing.expectEqualStrings("1.2.x-dev", (try rootPackageInfo(a, io, &env, root)).pretty_version);
+
+    // "0" is false in PHP, so Composer falls through to the guess. With no
+    // .git the guess is nothing, and the answer is the same default Composer
+    // gives: `composer show --self` reports 1.0.0+no-version-set for "0".
+    try env.put("COMPOSER_ROOT_VERSION", "0");
+    try testing.expectEqualStrings("1.0.0+no-version-set", (try rootPackageInfo(a, io, &env, root)).pretty_version);
+
+    // A `version` in composer.json is the author's answer and outranks the env.
+    try env.put("COMPOSER_ROOT_VERSION", "1.2.3");
+    const pinned = try std.fs.path.join(a, &.{ root, "pinned" });
+    try Dir.cwd().createDirPath(io, pinned);
+    try util.writeFileAtomic(io, try std.fs.path.join(a, &.{ pinned, "composer.json" }), "{\"name\":\"acme/rv\",\"version\":\"3.0.0\"}");
+    try testing.expectEqualStrings("3.0.0", (try rootPackageInfo(a, io, &env, pinned)).pretty_version);
+}
+
+test "COMPOSER_MIRROR_PATH_REPOS and transport-options decide link or copy" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var env: EnvMap = .init(a);
+    defer env.deinit();
+
+    const plain = lockfile.Package{
+        .name = "acme/pathlib",
+        .version = "2.0.0",
+        .dist = .{ .kind = .path, .url = "../pathlib" },
+        .raw = .null,
+    };
+    try testing.expectEqual(PathStrategy.symlink, pathStrategy(&env, plain));
+
+    // PHP's `(bool)` on the raw string, which is the trap: only the empty
+    // value and "0" are false, so the literal word `false` MIRRORS. Each row
+    // recorded by running composer 2.11.2 over a path repository.
+    const rows = [_]struct { []const u8, PathStrategy }{
+        .{ "0", .symlink },
+        .{ "", .symlink },
+        .{ "false", .mirror },
+        .{ "1", .mirror },
+        .{ "yes", .mirror },
+    };
+    for (rows) |row| {
+        try env.put("COMPOSER_MIRROR_PATH_REPOS", row[0]);
+        try testing.expectEqual(row[1], pathStrategy(&env, plain));
+    }
+
+    // The repository's own option wins over the variable, both ways.
+    try env.put("COMPOSER_MIRROR_PATH_REPOS", "1");
+    const linked = lockfile.Package{
+        .name = "acme/pathlib",
+        .dist = .{ .kind = .path },
+        .version = "2.0.0",
+        .raw = try parseValue(a, "{\"transport-options\":{\"symlink\":true,\"relative\":true}}"),
+    };
+    try testing.expectEqual(PathStrategy.symlink, pathStrategy(&env, linked));
+
+    // `EnvMap` has no remove; an empty value is the same thing to the reader.
+    try env.put("COMPOSER_MIRROR_PATH_REPOS", "");
+    const copied = lockfile.Package{
+        .name = "acme/pathlib",
+        .dist = .{ .kind = .path },
+        .version = "2.0.0",
+        .raw = try parseValue(a, "{\"transport-options\":{\"symlink\":false,\"relative\":true}}"),
+    };
+    try testing.expectEqual(PathStrategy.mirror, pathStrategy(&env, copied));
+}
+
+test "an install notifies each serving repository, once, in Composer's shape" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const batched = try parseValue(a,
+        \\{"notification-url":"http://127.0.0.1:8095/downloads/"}
+    );
+    const pkgs = [_]lockfile.Package{
+        .{ .name = "acme/legacy", .version = "1.0.0", .raw = batched },
+        .{ .name = "acme/plain", .version = "1.0.0", .raw = batched },
+        // No notification-url: this repository did not ask, and is not told.
+        .{ .name = "acme/quiet", .version = "3.1.0", .raw = .null },
+    };
+
+    const sent = try notifications(a, &pkgs);
+    try testing.expectEqual(@as(usize, 1), sent.len);
+    try testing.expectEqualStrings("http://127.0.0.1:8095/downloads/", sent[0].url);
+    try testing.expectEqualStrings("application/json", sent[0].content_type);
+    // Byte for byte what composer 2.11.2 POSTed to a local `php -S` on the
+    // same two packages: the NORMALISED version, no pretty version, and the
+    // slash in the name escaped because `json_encode` escapes slashes.
+    try testing.expectEqualStrings(
+        "{\"downloads\":[{\"name\":\"acme\\/legacy\",\"version\":\"1.0.0.0\"},{\"name\":\"acme\\/plain\",\"version\":\"1.0.0.0\"}]}",
+        sent[0].body,
+    );
+
+    // The `%package%` form is the other shape entirely: one request each, form
+    // encoded, and it is the only one that carries the pretty version.
+    const per_package = [_]lockfile.Package{.{
+        .name = "acme/legacy",
+        .version = "2.0.0-RC1",
+        .raw = try parseValue(a,
+            \\{"notification-url":"http://repo.test/notify/%package%"}
+        ),
+    }};
+    const one = try notifications(a, &per_package);
+    try testing.expectEqual(@as(usize, 1), one.len);
+    try testing.expectEqualStrings("http://repo.test/notify/acme/legacy", one[0].url);
+    try testing.expectEqualStrings("application/x-www-form-urlencoded", one[0].content_type);
+    try testing.expectEqualStrings(
+        "version=2.0.0-RC1&version_normalized=2.0.0.0-RC1",
+        one[0].body,
+    );
+
+    // Nothing installed, nothing sent — the empty POST a naive implementation
+    // makes would tell a repository an install happened that did not.
+    try testing.expectEqual(@as(usize, 0), (try notifications(a, &.{})).len);
+}
+
+test "only a two-part export-ignore line is a mirror exclusion" {
+    try testing.expectEqualStrings("docs/", exportIgnoreRule("docs/ export-ignore").?.pattern);
+    try testing.expect(!exportIgnoreRule("docs/ export-ignore").?.negate);
+    try testing.expect(exportIgnoreRule("docs/ -export-ignore").?.negate);
+
+    // Three parts is not a rule — `parseGitAttributesLine` returns null rather
+    // than reading the first two and ignoring the rest.
+    try testing.expect(exportIgnoreRule("docs/ export-ignore linguist-docs") == null);
+    try testing.expect(exportIgnoreRule("*.php text eol=lf") == null);
+    try testing.expect(exportIgnoreRule("# a comment") == null);
+    try testing.expect(exportIgnoreRule("") == null);
+    try testing.expect(exportIgnoreRule("docs/") == null);
+}
+
+test "a mirrored path repository drops .git and export-ignored paths" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+
+    const src = try std.fs.path.join(a, &.{ base, "pathlib" });
+    for ([_][]const u8{ "src", "docs", ".git" }) |sub| {
+        try Dir.cwd().createDirPath(io, try std.fs.path.join(a, &.{ src, sub }));
+    }
+    try util.writeFileAtomic(io, try std.fs.path.join(a, &.{ src, "composer.json" }), "{}");
+    try util.writeFileAtomic(io, try std.fs.path.join(a, &.{ src, "src", "Lib.php" }), "<?php\n");
+    try util.writeFileAtomic(io, try std.fs.path.join(a, &.{ src, "docs", "notes.md" }), "notes\n");
+    try util.writeFileAtomic(io, try std.fs.path.join(a, &.{ src, ".git", "config" }), "[core]\n");
+    try util.writeFileAtomic(io, try std.fs.path.join(a, &.{ src, ".gitattributes" }), "docs/ export-ignore\n");
+    // An empty directory survives the copy, because Composer's finder yields
+    // one — `ArchivableFilesFinder::accept` admits a directory only when it
+    // holds nothing.
+    try Dir.cwd().createDirPath(io, try std.fs.path.join(a, &.{ src, "empty" }));
+
+    const dest = try std.fs.path.join(a, &.{ base, "vendor", "acme", "pathlib" });
+    try mirrorPathRepo(a, io, src, dest);
+
+    try testing.expect(util.fileExists(io, try std.fs.path.join(a, &.{ dest, "src", "Lib.php" })));
+    try testing.expect(util.fileExists(io, try std.fs.path.join(a, &.{ dest, ".gitattributes" })));
+    try testing.expect(util.dirExists(Dir.cwd(), io, try std.fs.path.join(a, &.{ dest, "empty" })));
+    // The two exclusions, which are the whole reason this is not a plain `cp -r`.
+    try testing.expect(!util.dirExists(Dir.cwd(), io, try std.fs.path.join(a, &.{ dest, ".git" })));
+    try testing.expect(!util.fileExists(io, try std.fs.path.join(a, &.{ dest, "docs", "notes.md" })));
+}
+
 test "a path repository is never stamped" {
     // `vendor/<name>` for a path repo is a SYMLINK into the user's own project,
     // and its contents are the user's to change — there is no reference for it
@@ -1544,4 +2895,96 @@ test "a path repository is never stamped" {
     try testing.expect(stampable(.zip));
     try testing.expect(stampable(.tar));
     try testing.expect(stampable(.none));
+}
+
+test "two packages with the same dist reference do not share a cache entry" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // The shape a `package` repository, an `artifact` repository or an svn
+    // revision produces: a short reference that repeats. Keyed on the
+    // reference alone, the second package reads the FIRST one's archive out of
+    // the cache and installs it under its own name — which is what
+    // `test/parity/tree` caught, as `Only in ppkg/vendor/acme/plain:
+    // Thing.php`.
+    const one = lockfile.Package{
+        .name = "acme/legacy",
+        .version = "1.0.0",
+        .dist = .{ .kind = .zip, .url = "http://repo.test/dist/acme/legacy-1.0.0.zip", .reference = "100" },
+        .raw = .null,
+    };
+    const two = lockfile.Package{
+        .name = "acme/plain",
+        .version = "1.0.0",
+        .dist = .{ .kind = .zip, .url = "http://repo.test/dist/acme/plain-1.0.0.zip", .reference = "100" },
+        .raw = .null,
+    };
+    try testing.expect(!std.mem.eql(u8, try distCacheKey(a, one), try distCacheKey(a, two)));
+
+    // Same package, same URL, two commits of one branch — the zipball URL of a
+    // branch does not change, so the reference has to be in the key too.
+    var moved = one;
+    moved.dist.reference = "200";
+    try testing.expect(!std.mem.eql(u8, try distCacheKey(a, one), try distCacheKey(a, moved)));
+
+    // And it is stable: the same package keys the same entry on every run, or
+    // the cache never hits.
+    try testing.expectEqualStrings(try distCacheKey(a, one), try distCacheKey(a, one));
+
+    // A source-built archive is keyed the same way, and the two kinds of entry
+    // never collide with each other either.
+    const src = lockfile.Package{
+        .name = "acme/legacy",
+        .version = "1.0.0",
+        .source = .{ .kind = "git", .url = "http://repo.test/acme/legacy.git", .reference = "100" },
+        .raw = .null,
+    };
+    try testing.expect(!std.mem.eql(
+        u8,
+        try cachedArchivePath(a, "/c", src),
+        try cachePathFor(a, "/c", try distCacheKey(a, one)),
+    ));
+}
+
+test "the strict verdict is 6 for a class its psr-4 rule cannot load, and 0 for a clean tree" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    const vendor = try std.fs.path.join(a, &.{ base, "vendor" });
+    const src = try std.fs.path.join(a, &.{ base, "src" });
+    try Dir.cwd().createDirPath(io, src);
+
+    const lay = layout.Layout{
+        .root = base,
+        .vendor = vendor,
+        .bin = try std.fs.path.join(a, &.{ vendor, "bin" }),
+    };
+
+    // One psr-4 rule, Acme\ => src/. A class named Right in Wrong.php is in the
+    // right folder for the rule and the wrong file for its name: a violation.
+    const plan = autoload.Plan{
+        .psr4 = &.{.{ .prefix = "Acme\\", .paths = &.{.{ .anchor = .base, .rel = "/src" }} }},
+        .psr0 = &.{},
+        .classes = &.{},
+        .files = &.{},
+        .anchors = try autoload.Anchors.of(a, lay),
+        .hash = "t",
+    };
+
+    const file = try std.fs.path.join(a, &.{ src, "Wrong.php" });
+    try util.writeFileAtomic(io, file, "<?php\nnamespace Acme;\nclass Right {}\n");
+    try std.testing.expectEqual(@as(u8, 6), try strictPsrVerdict(a, io, lay, plan, vendor));
+
+    // The same folder with the class in its own file is clean: no violation.
+    try util.writeFileAtomic(io, file, "<?php\nnamespace Acme;\nclass Wrong {}\n");
+    try std.testing.expectEqual(@as(u8, 0), try strictPsrVerdict(a, io, lay, plan, vendor));
 }

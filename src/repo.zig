@@ -53,6 +53,9 @@ pub const Error = error{
 pub const Rejection = struct {
     subject: []const u8,
     reason: []const u8,
+    /// Composer does not skip this definition: it refuses the whole repository,
+    /// and so the project. The caller must stop, not carry on without it.
+    refuses: bool = false,
 };
 
 pub const Result = struct {
@@ -118,10 +121,21 @@ fn one(
         return;
     }
 
+    // Composer's ArrayLoader refuses a version it cannot normalise, and a
+    // `package` repository is loaded with no catch, so the repository is
+    // refused. A stored raw string would resolve a version Composer never
+    // would. Recorded as a rejection, so it is reported rather than silent.
+    const normalized = lock.normalizeStrict(allocator, version) catch |e| switch (e) {
+        error.InvalidVersion => {
+            try rejected.append(allocator, .{ .subject = name, .reason = "declares a version Composer cannot normalise", .refuses = true });
+            return;
+        },
+        else => return e,
+    };
     try candidates.append(allocator, .{
         .name = name,
         .version = version,
-        .version_normalized = lock.normalizeVersion(allocator, version) catch version,
+        .version_normalized = normalized,
         .kind = stringAt(obj, "type") orelse "library",
         .origin = .declared,
         .raw = value,
@@ -212,10 +226,19 @@ pub fn artifacts(
         try dist.put(allocator, "shasum", .{ .string = sha1Of(allocator, io, full) orelse "" });
         try obj.put(allocator, "dist", .{ .object = dist });
 
+        // Composer's ArtifactRepository loads each archive with no catch, so an
+        // unnormalisable version refuses the repository. Reported, not stored.
+        const normalized = lock.normalizeStrict(allocator, version) catch |e| switch (e) {
+            error.InvalidVersion => {
+                try rejected.append(allocator, .{ .subject = name, .reason = "declares a version Composer cannot normalise", .refuses = true });
+                continue;
+            },
+            else => return e,
+        };
         try candidates.append(allocator, .{
             .name = name,
             .version = version,
-            .version_normalized = lock.normalizeVersion(allocator, version) catch version,
+            .version_normalized = normalized,
             .kind = stringAt(obj, "type") orelse "library",
             .origin = .declared,
             .raw = .{ .object = obj },

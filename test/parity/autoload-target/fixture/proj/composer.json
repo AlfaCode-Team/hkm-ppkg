@@ -1,0 +1,9 @@
+{
+    "name": "acme/app",
+    "require": { "acme/legacy": "1.0.0" },
+    "repositories": [
+        { "type": "path", "url": "../legacy", "options": { "symlink": false } },
+        { "packagist.org": false }
+    ],
+    "config": { "secure-http": false }
+}

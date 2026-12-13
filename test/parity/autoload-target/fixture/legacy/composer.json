@@ -1,0 +1,12 @@
+{
+    "name": "acme/legacy",
+    "version": "1.0.0",
+    "type": "library",
+    "target-dir": "Acme/Legacy",
+    "autoload": {
+        "psr-0": { "Acme\\Legacy\\": "" },
+        "files": ["bootstrap.php"],
+        "classmap": ["Classes/"],
+        "exclude-from-classmap": ["Classes/Skip/"]
+    }
+}

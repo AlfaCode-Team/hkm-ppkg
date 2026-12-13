@@ -1,0 +1,2 @@
+{"packages":{"acme/lib":[
+ {"name":"acme/lib","version":"1.4.0","version_normalized":"1.4.0.0","type":"library","dist":{"type":"zip","url":"http://127.0.0.1:8097/zips/i-1.4.0.zip","reference":"i14","shasum":""}}]}}

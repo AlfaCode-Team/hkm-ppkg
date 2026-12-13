@@ -29,6 +29,7 @@
 const std = @import("std");
 const git = @import("git.zig");
 const util = @import("util.zig");
+const fetch = @import("fetch.zig");
 
 const Io = std.Io;
 const Dir = std.Io.Dir;
@@ -36,7 +37,110 @@ const EnvMap = std.process.Environ.Map;
 
 pub const Error = error{
     SvnFailed,
+    /// `config.secure-http` forbids this URL's protocol, and
+    /// `config.secure-svn-domains` does not name its host.
+    ///
+    /// A DISTINCT claim from `SvnFailed` on purpose (R6): one says the server
+    /// refused or the tree was not there, the other says this project's own
+    /// configuration refused to open the connection. The fix for the second is
+    /// a config key and nothing the server can do.
+    InsecureUrl,
 };
+
+/// `config.secure-svn-domains` — the hosts an `svn://` URL may name.
+///
+/// Composer's default is the EMPTY list, so with `secure-http` on (also the
+/// default) every `svn://` URL is refused until a project names its host.
+/// Pushed in by `settings.applyTransport`, for the same reason
+/// `fetch.secure_http` is: these are process-wide facts about how this machine
+/// talks to the network, and the svn functions are reached from code paths
+/// that carry no settings object.
+pub var secure_svn_domains: []const []const u8 = &.{};
+
+/// `Config::prohibitUrlByConfig`, for the protocols Subversion speaks.
+///
+/// Composer calls this from `Util\Svn::execute`, so it runs for EVERY svn
+/// command rather than once per repository — which is why it is here and not
+/// at the point a repository is declared: an install from a lock never reads
+/// the repository list, and that is the case where a plaintext `svn://` URL
+/// would otherwise be checked out without a word.
+///
+/// There is NO loopback exemption. `http://127.0.0.1` is refused by composer
+/// 2.11.2 as well — checked by running it, not by reading `Config.php`.
+fn guard(url: []const u8) Error!void {
+    // `svn+ssh::https://…` — a transport prefix, stripped repeatedly, exactly
+    // as Composer's `{^[a-z][a-z0-9+.-]*::(.+)$}i` loop does.
+    var checked = url;
+    while (transportPrefixEnd(checked)) |at| checked = checked[at..];
+
+    const scheme_end = std.mem.indexOf(u8, checked, "://") orelse return;
+    const scheme = checked[0..scheme_end];
+    if (scheme.len == 0 or !isSchemeLike(scheme)) return;
+
+    var insecure = false;
+    for ([_][]const u8{ "http", "git", "ftp", "svn" }) |s| {
+        if (std.ascii.eqlIgnoreCase(scheme, s)) insecure = true;
+    }
+    if (!insecure) return;
+    if (!fetch.secure_http) return;
+
+    // Only `svn://` has an allow-list; the other three have no way back.
+    if (!std.ascii.eqlIgnoreCase(scheme, "svn")) return Error.InsecureUrl;
+
+    const host = hostOf(checked[scheme_end + 3 ..]);
+    for (secure_svn_domains) |allowed| {
+        // Compared case-insensitively, as `vcs.listed` compares the other host
+        // lists: Composer's `in_array` is exact, so an entry spelled `SVN.Acme`
+        // classifies nothing there. The divergence can only ever ADMIT the host
+        // the operator plainly named.
+        if (std.ascii.eqlIgnoreCase(allowed, host)) return;
+    }
+    return Error.InsecureUrl;
+}
+
+fn transportPrefixEnd(url: []const u8) ?usize {
+    const at = std.mem.indexOf(u8, url, "::") orelse return null;
+    if (at == 0 or at + 2 >= url.len) return null;
+    if (!isSchemeLike(url[0..at])) return null;
+    return at + 2;
+}
+
+fn isSchemeLike(s: []const u8) bool {
+    if (s.len == 0 or !std.ascii.isAlphabetic(s[0])) return false;
+    for (s) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '.' and c != '-') return false;
+    }
+    return true;
+}
+
+/// The host of an `authority[/path]`, credentials and port removed.
+fn hostOf(authority: []const u8) []const u8 {
+    var rest = authority;
+    if (std.mem.indexOfAny(u8, rest, "/?#")) |end| rest = rest[0..end];
+    if (std.mem.lastIndexOfScalar(u8, rest, '@')) |at| rest = rest[at + 1 ..];
+    if (std.mem.startsWith(u8, rest, "[")) {
+        if (std.mem.indexOfScalar(u8, rest, ']')) |close| return rest[0 .. close + 1];
+        return rest;
+    }
+    if (std.mem.indexOfScalar(u8, rest, ':')) |colon| rest = rest[0..colon];
+    return rest;
+}
+
+/// `run`, for a command that talks to `url`.
+///
+/// Every svn command in this file goes through here rather than through `run`
+/// directly, so there is one place the URL is vetted and no way to add a sixth
+/// command that skips it.
+fn runAt(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    url: []const u8,
+    argv: []const []const u8,
+) ![]const u8 {
+    try guard(url);
+    return run(allocator, io, env, argv);
+}
 
 /// The directory convention a repository follows.
 pub const Layout = struct {
@@ -65,7 +169,7 @@ pub fn run(
 
 /// Does this URL answer as a Subversion repository?
 pub fn probe(allocator: std.mem.Allocator, io: Io, env: *EnvMap, url: []const u8) bool {
-    _ = run(allocator, io, env, &.{ "svn", "info", "--non-interactive", "--", url }) catch return false;
+    _ = runAt(allocator, io, env, url, &.{ "svn", "info", "--non-interactive", "--", url }) catch return false;
     return true;
 }
 
@@ -174,7 +278,7 @@ pub fn list(
     env: *EnvMap,
     url: []const u8,
 ) ![]const Entry {
-    const out = try run(allocator, io, env, &.{ "svn", "ls", "--verbose", "--non-interactive", "--", url });
+    const out = try runAt(allocator, io, env, url, &.{ "svn", "ls", "--verbose", "--non-interactive", "--", url });
     return parseList(allocator, out);
 }
 
@@ -231,7 +335,7 @@ pub fn fileAt(
         split.rev,
     }) catch return null;
 
-    const out = run(allocator, io, env, &.{ "svn", "cat", "--non-interactive", "--", url }) catch return null;
+    const out = runAt(allocator, io, env, url, &.{ "svn", "cat", "--non-interactive", "--", url }) catch return null;
     return if (std.mem.trim(u8, out, " \t\r\n").len == 0) null else out;
 }
 
@@ -263,7 +367,7 @@ pub fn changeDate(
         split.rev,
     }) catch return null;
 
-    const out = run(allocator, io, env, &.{ "svn", "info", "--non-interactive", "--", url }) catch return null;
+    const out = runAt(allocator, io, env, url, &.{ "svn", "info", "--non-interactive", "--", url }) catch return null;
     return parseChangeDate(allocator, out) catch null;
 }
 
@@ -315,9 +419,13 @@ pub fn exportTo(
         split.rev,
     });
 
+    try guard(url);
+
     if (util.parentOf(dest)) |parent| Dir.cwd().createDirPath(io, parent) catch {};
     Dir.cwd().deleteTree(io, dest) catch {};
 
+    // The guard runs BEFORE the directory is cleared, further up: a refusal
+    // must not have emptied the package's directory on its way out.
     _ = run(allocator, io, env, &.{
         "svn", "export", "--force", "--non-interactive", "--", url, dest,
     }) catch return Error.SvnFailed;
@@ -485,4 +593,63 @@ test "a layout override renames a section, and false disables it" {
     try testing.expectEqualStrings("trunk", bare.trunk.?);
     try testing.expectEqualStrings("tags", bare.tags.?);
     try testing.expectEqualStrings("", bare.package);
+}
+
+test "an svn:// url is refused unless secure-svn-domains names its host" {
+    const saved_secure = fetch.secure_http;
+    const saved_domains = secure_svn_domains;
+    defer {
+        fetch.secure_http = saved_secure;
+        secure_svn_domains = saved_domains;
+    }
+
+    fetch.secure_http = true;
+    secure_svn_domains = &.{};
+
+    // Composer's default is the empty list, so with secure-http on — also the
+    // default — every svn:// host is refused. This is the whole point: a
+    // plaintext Subversion checkout is code from an origin nothing
+    // authenticated, which is band 1 of R9.
+    try testing.expectError(Error.InsecureUrl, guard("svn://svn.acme.test/repo/trunk"));
+    try testing.expectError(Error.InsecureUrl, guard("git://git.acme.test/x.git"));
+    try testing.expectError(Error.InsecureUrl, guard("http://svn.acme.test/repo"));
+    // No loopback exemption — composer 2.11.2 refuses this too, which was
+    // checked by running it rather than read off `Config.php`.
+    try testing.expectError(Error.InsecureUrl, guard("http://127.0.0.1:8099/repo"));
+
+    // Anything outside the four schemes is none of this key's business, and
+    // neither is a URL with no scheme at all (`svn+ssh` user@host:path forms).
+    try guard("https://svn.acme.test/repo");
+    try guard("svn+ssh://svn.acme.test/repo");
+    try guard("/srv/svn/repo");
+    try guard("file:///srv/svn/repo");
+
+    // The allow-list admits exactly the host it names, with the port and any
+    // credentials in the URL ignored — they are not part of the host.
+    secure_svn_domains = &.{"svn.acme.test"};
+    try guard("svn://svn.acme.test/repo/trunk");
+    try guard("svn://user@svn.acme.test:3690/repo/trunk");
+    try guard("svn://SVN.Acme.Test/repo/trunk");
+    try testing.expectError(Error.InsecureUrl, guard("svn://other.acme.test/repo"));
+    // The list is for svn:// ONLY: a host on it does not make plain HTTP or
+    // git:// to the same host acceptable.
+    try testing.expectError(Error.InsecureUrl, guard("http://svn.acme.test/repo"));
+
+    // A transport prefix is stripped before the scheme is read, so it cannot
+    // be used to smuggle a forbidden protocol past the check.
+    secure_svn_domains = &.{};
+    try testing.expectError(Error.InsecureUrl, guard("svn+ssh::svn://svn.acme.test/repo"));
+
+    // With secure-http off the key does not apply at all, which is Composer's
+    // order of checks: the scheme is only interesting while secure-http is on.
+    fetch.secure_http = false;
+    try guard("svn://svn.acme.test/repo/trunk");
+    try guard("http://127.0.0.1:8099/repo");
+}
+
+test "the host is read out of the authority, not out of the whole url" {
+    try testing.expectEqualStrings("svn.acme.test", hostOf("svn.acme.test/repo/trunk"));
+    try testing.expectEqualStrings("svn.acme.test", hostOf("user:pw@svn.acme.test:3690/repo"));
+    try testing.expectEqualStrings("[::1]", hostOf("[::1]:3690/repo"));
+    try testing.expectEqualStrings("svn.acme.test", hostOf("svn.acme.test"));
 }

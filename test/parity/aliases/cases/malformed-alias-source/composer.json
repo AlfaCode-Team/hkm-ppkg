@@ -1,0 +1,27 @@
+{
+    "name": "acme/root",
+    "type": "project",
+    "require": {
+        "acme/lib": "^1.0 as 2.0"
+    },
+    "repositories": [
+        {
+            "packagist.org": false
+        },
+        {
+            "type": "package",
+            "package": [
+                {
+                    "name": "acme/lib",
+                    "version": "1.0.0",
+                    "type": "library",
+                    "dist": {
+                        "type": "zip",
+                        "url": "http://127.0.0.1:1/acme_lib-1.0.0.zip",
+                        "reference": "x"
+                    }
+                }
+            ]
+        }
+    ]
+}

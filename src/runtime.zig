@@ -103,6 +103,29 @@ pub const Loader = struct {
     use_include_path: bool = false,
     /// `config.prepend-autoloader` — register ahead of other autoloaders.
     prepend: bool = true,
+    /// The root package's `$targetDirLoader`, or null when Composer writes none.
+    /// Computed by `autoload.plan`, which owns the rule for when it applies.
+    target_loader: ?TargetLoader = null,
+};
+
+/// Composer's `$targetDirLoader` (`AutoloadGenerator::dump`, the `targetDirLoader`
+/// heredoc): the extra autoloader method a ROOT package gets when it declares a
+/// truthy `target-dir` and a non-empty psr-0. Its classes sit `levels` directory
+/// segments below the project root, so the method strips that many segments from
+/// the class name before it looks for the file under the root.
+pub const TargetLoader = struct {
+    /// The PHP that reaches the project root from `vendor/composer`, as
+    /// `findShortestPathCode($targetDir, $basePath, true)` writes it — for the
+    /// default layout `dirname(dirname(__DIR__))`. Not rewritten through
+    /// `$vendorDir` the way `$baseDir` is: it is evaluated in `autoload_real.php`.
+    base_code: []const u8,
+    /// `substr_count(normalizePath(target-dir), '/') + 1`: how many leading class
+    /// segments `array_slice(explode('\\', $class), N)` drops.
+    levels: usize,
+    /// The root's psr-0 keys exactly as composer.json spells them — a leading
+    /// backslash is NOT removed here, unlike the namespaces file — in declaration
+    /// order. Quoted at emission with `var_export` rules.
+    prefixes: []const []const u8,
 };
 
 /// Write the five loader files into `vendor_dir`.
@@ -264,6 +287,13 @@ pub fn autoloadRealFile(allocator: std.mem.Allocator, l: Loader) ![]const u8 {
         try out.appendSlice(allocator, "        $loader->setUseIncludePath(true);\n");
     }
 
+    // AutoloadGenerator: this registration sits after the include-path line and
+    // before `$loader->register`, and it is registered with prepend = true
+    // whatever `prepend-autoloader` says.
+    if (l.target_loader != null) {
+        try out.print(allocator, "        spl_autoload_register(array('ComposerAutoloaderInit{s}', 'autoload'), true, true);\n\n", .{s});
+    }
+
     try out.print(allocator,
         \\        $loader->register({s});
         \\
@@ -288,14 +318,60 @@ pub fn autoloadRealFile(allocator: std.mem.Allocator, l: Loader) ![]const u8 {
         , .{s});
     }
 
-    try out.appendSlice(allocator,
-        \\        return $loader;
-        \\    }
-        \\}
-        \\
-    );
+    try out.appendSlice(allocator, "        return $loader;\n    }\n");
+    if (l.target_loader) |t| try appendTargetLoader(allocator, &out, t);
+    try out.appendSlice(allocator, "}\n");
 
     return out.toOwnedSlice(allocator);
+}
+
+/// `$targetDirLoader`, appended after `getLoader()`'s closing brace. Composer's
+/// heredoc begins with a blank line, so the method is set off by exactly one.
+/// Every PHP brace here is literal: the only interpolations are the three that
+/// `AutoloadGenerator` interpolates, and they go through `appendSlice`/`print`
+/// with the braces kept out of any format string.
+fn appendTargetLoader(allocator: std.mem.Allocator, out: *std.ArrayList(u8), t: TargetLoader) !void {
+    try out.appendSlice(allocator, "\n    public static function autoload($class)\n    {\n        $dir = ");
+    try out.appendSlice(allocator, t.base_code);
+    try out.appendSlice(allocator, " . '/';\n        $prefixes = array(");
+    for (t.prefixes, 0..) |prefix, i| {
+        if (i > 0) try out.appendSlice(allocator, ", ");
+        try appendVarExport(allocator, out, prefix);
+    }
+    try out.appendSlice(allocator,
+        \\);
+        \\        foreach ($prefixes as $prefix) {
+        \\            if (0 !== strpos($class, $prefix)) {
+        \\                continue;
+        \\            }
+        \\
+    );
+    // `explode('\\', ...)` in the PHP source is two backslashes, which is what
+    // AutoloadGenerator's heredoc `'\\\\'` writes out.
+    try out.print(allocator, "            $path = $dir . implode('/', array_slice(explode('\\\\', $class), {d})).'.php';\n", .{t.levels});
+    try out.appendSlice(allocator,
+        \\            if (!$path = stream_resolve_include_path($path)) {
+        \\                return false;
+        \\            }
+        \\            require $path;
+        \\
+        \\            return true;
+        \\        }
+        \\    }
+        \\
+    );
+}
+
+/// `var_export($s, true)` for a string: single-quoted, with `\` and `'` escaped.
+/// A NUL byte is not handled — var_export spells it as a concatenation, and no
+/// namespace is expected to carry one.
+fn appendVarExport(allocator: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+    try out.append(allocator, '\'');
+    for (s) |c| {
+        if (c == '\'' or c == '\\') try out.append(allocator, '\\');
+        try out.append(allocator, c);
+    }
+    try out.append(allocator, '\'');
 }
 
 /// Recover `ComposerAutoloaderInit<suffix>` from a file's text.
@@ -414,4 +490,63 @@ test "apcu prefix is emitted as a PHP string literal, quotes escaped" {
     // A prefix reaches this from config, which is a file anyone can edit — an
     // unescaped quote there would be a syntax error in every request.
     try std.testing.expect(std.mem.indexOf(u8, out, "setApcuPrefix('it\\'s\\\\here');") != null);
+}
+
+test "the root target-dir loader is written as Composer writes it, after getLoader" {
+    const a = std.testing.allocator;
+    const prefixes = [_][]const u8{"Acme\\Legacy\\"};
+    const out = try autoloadRealFile(a, .{
+        .suffix = "12af57961904a66939b3b8c8d60120f3",
+        .target_loader = .{ .base_code = "dirname(dirname(__DIR__))", .levels = 2, .prefixes = &prefixes },
+    });
+    defer a.free(out);
+
+    // The registration sits between the include-path line and `register`, with
+    // the blank line Composer's heredoc leaves after it.
+    try std.testing.expect(std.mem.indexOf(u8, out, "        spl_autoload_register(array('ComposerAutoloaderInit12af57961904a66939b3b8c8d60120f3', 'autoload'), true, true);\n\n        $loader->register(true);\n") != null);
+
+    // Text as `ComposerAutoloaderInit<suffix>::autoload` is generated by Composer 2.11.2
+    // for a root with target-dir "Acme/Legacy" and psr-0 {"Acme\\Legacy\\": ""}.
+    const expected_tail =
+        \\        return $loader;
+        \\    }
+        \\
+        \\    public static function autoload($class)
+        \\    {
+        \\        $dir = dirname(dirname(__DIR__)) . '/';
+        \\        $prefixes = array('Acme\\Legacy\\');
+        \\        foreach ($prefixes as $prefix) {
+        \\            if (0 !== strpos($class, $prefix)) {
+        \\                continue;
+        \\            }
+        \\            $path = $dir . implode('/', array_slice(explode('\\', $class), 2)).'.php';
+        \\            if (!$path = stream_resolve_include_path($path)) {
+        \\                return false;
+        \\            }
+        \\            require $path;
+        \\
+        \\            return true;
+        \\        }
+        \\    }
+        \\}
+        \\
+    ;
+    try std.testing.expect(std.mem.endsWith(u8, out, expected_tail));
+}
+
+test "without a target loader the file ends where it always did" {
+    const a = std.testing.allocator;
+    const out = try autoloadRealFile(a, .{ .suffix = "abc" });
+    defer a.free(out);
+    try std.testing.expect(std.mem.indexOf(u8, out, "autoload($class)") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "'autoload'") == null);
+    try std.testing.expect(std.mem.endsWith(u8, out, "        return $loader;\n    }\n}\n"));
+}
+
+test "a psr-0 prefix is quoted as var_export quotes it" {
+    const a = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    try appendVarExport(a, &out, "Acme\\O'Neil\\");
+    try std.testing.expectEqualStrings("'Acme\\\\O\\'Neil\\\\'", out.items);
 }

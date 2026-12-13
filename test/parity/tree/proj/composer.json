@@ -1,0 +1,17 @@
+{
+    "name": "acme/tree",
+    "description": "Fixture: the shapes of vendor/ that P3 is about.",
+    "require": {
+        "acme/legacy": "1.0.0",
+        "acme/plain": "1.0.0",
+        "acme/pathlib": "2.0.0"
+    },
+    "repositories": [
+        { "type": "composer", "url": "http://127.0.0.1:8095" },
+        { "type": "path", "url": "../pathlib" },
+        { "packagist.org": false }
+    ],
+    "config": {
+        "secure-http": false
+    }
+}

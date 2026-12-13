@@ -1,0 +1,76 @@
+name: Parity (latest Composer)
+
+# The same side-by-sides ci.yml runs, against whatever Composer is CURRENT
+# rather than the recorded baseline.
+#
+# Part 4 of docs/COMPOSER-PARITY.md asks for exactly this: "a CI job that fails
+# when the numbers move, so a Composer release shows up as a red build rather
+# than as a surprise". It cannot be the pull-request job, because then a
+# Composer release turns every open pull request red for something none of them
+# changed. So it is its own schedule, and its failure means one thing: Composer
+# moved, and this package has not caught up.
+#
+# What to do when it fails: read which harness disagrees, decide whether
+# Composer's new behaviour is the one to follow, change the code, then re-record
+# with `./run.sh --record` and bump `.composer-baseline` in the same change.
+
+"on":
+  schedule:
+    # 05:17 UTC on Mondays. Off the hour, because the hour is when every
+    # scheduled workflow on GitHub is queued at once.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      composer:
+        description: "Composer version to test (default: latest)"
+        required: false
+        default: "latest"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parity-latest
+  cancel-in-progress: false
+
+jobs:
+  parity:
+    name: parity (${{ matrix.os }}, composer ${{ inputs.composer || 'latest' }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the pinned Zig version
+        id: zig
+        run: echo "version=$(cat .zig-version)" >> "$GITHUB_OUTPUT"
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ steps.zig.outputs.version }}
+
+      # `composer` with no version is setup-php's latest 2.x — the point of this
+      # workflow. A dispatch can name one, to test a release before it is the
+      # default or to reproduce a past failure.
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer${{ (inputs.composer && inputs.composer != 'latest') && format(':{0}', inputs.composer) || '' }}
+
+      - name: Say what moved
+        # Printed before the harnesses run, so a failure's first line of context
+        # is in the log whether or not the run gets that far.
+        run: |
+          echo "recorded baseline: $(cat .composer-baseline)"
+          echo "installed:         $(composer --version)"
+
+      - name: Build ppkg
+        run: zig build -Doptimize=ReleaseSafe
+
+      - name: Every recorded side-by-side
+        run: .github/scripts/parity.sh

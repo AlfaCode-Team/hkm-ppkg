@@ -1,0 +1,7 @@
+{
+    "name": "acme/legacy",
+    "version": "1.0.0",
+    "type": "library",
+    "target-dir": "Acme/Legacy",
+    "autoload": { "psr-4": { "Acme\\Legacy\\": "" } }
+}

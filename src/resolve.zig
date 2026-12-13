@@ -12,6 +12,7 @@
 //! a missing one would look like an unsatisfiable graph.
 
 const std = @import("std");
+const rootfile = @import("rootfile.zig");
 const constraint = @import("constraint.zig");
 const packagist = @import("packagist.zig");
 const solver = @import("solver.zig");
@@ -31,6 +32,7 @@ const git = @import("git.zig");
 const auth = @import("auth.zig");
 const platform_mod = @import("platform.zig");
 const settings = @import("settings.zig");
+const policy = @import("policy.zig");
 
 const Io = std.Io;
 const Dir = std.Io.Dir;
@@ -58,25 +60,65 @@ pub fn useCredentials(allocator: std.mem.Allocator, io: Io, env: *EnvMap, root_d
     }
 }
 
-/// A pool that answers from local path repositories first, then Packagist.
+/// A pool that answers from every repository the project declares, in
+/// declaration order, with packagist last — and not at all when the project
+/// switched it off.
+///
+/// ## Why the order is the whole point
+///
+/// Composer consults repositories in the order they are declared and appends
+/// the implicit packagist entry LAST, so a declared repository outranks it.
+/// This pool used to hold path, `package`/`artifact`, `vcs` — and then
+/// packagist, with `packagist.Options.repo` left at its default and never
+/// assigned: a project declaring a Satis, a Private Packagist or
+/// `packages.drupal.org` had that repository parsed, reported as supported,
+/// and never queried. The package installed came from packagist under the same
+/// name. Nothing warned, because nothing knew.
+///
+/// ## Canonical, and what `namesFound` means
+///
+/// A CANONICAL repository (the default) that has a package ends the search for
+/// it: `PoolBuilder::loadPackagesMarkedForLoading` removes the name from the
+/// batch every lower-priority repository is then asked about. A NON-canonical
+/// one (`"canonical": false`) contributes its versions and lets the search
+/// continue, so the pool holds the union and a lower repository can still win
+/// on version — `FilterRepository::loadPackages` empties `namesFound` for
+/// exactly that effect. Both behaviours are recorded from composer 2.11.2
+/// against two local repositories serving the same name.
+/// Composer's `warnUnreachable` shape: one warning line, then each source. Both
+/// texts are Composer's own (`FilterListPoolFilter` and `SecurityAdvisoryPoolFilter`).
+fn warnUnreachable(allocator: std.mem.Allocator, labels: []const []const u8, header: []const u8) !void {
+    if (labels.len == 0) return;
+    prompt.warn(header);
+    for (labels) |label| prompt.muted(try std.fmt.allocPrint(allocator, "  - {s}", .{label}));
+}
+
 const ProjectPool = struct {
     io: Io,
     allocator: std.mem.Allocator,
     root_dir: []const u8,
     cache_dir: []const u8,
     locals: []const Local,
-    /// Everything a `package` or `artifact` repository declares.
+    /// `package`, `artifact`, `vcs`, `hg` and `svn` entries, read up front and
+    /// kept PER DECLARED ENTRY.
     ///
-    /// Ahead of `vcs` in the search, because both are LOCAL — an inline
-    /// definition and a file on this disk — and Composer consults repositories
-    /// in declaration order with no network kind outranking a local one.
-    static_candidates: []const packagist.Candidate = &.{},
-    /// Everything the declared `vcs` repositories publish, read once up front.
+    /// Not one merged list: `only`, `exclude` and `canonical` are properties of
+    /// the entry, and a flat list of candidates cannot say which entry served
+    /// one — so a filter on a flat list is a filter that cannot be applied.
+    groups: []const Group = &.{},
+    /// The `composer` repositories, in declaration order, packagist last.
     ///
-    /// Searched BEFORE packagist, which is Composer's rule: repositories are
-    /// consulted in declaration order and the implicit packagist entry is last.
-    /// It is what makes a fork of a public package resolve to the fork.
-    vcs_candidates: []const packagist.Candidate = &.{},
+    /// Mutable: `loadRepoPolicies` fills in each one's advisory and filter
+    /// configuration after discovery, and a `[]const` here would mean copying
+    /// the slice to do it.
+    remotes: []Remote = &.{},
+    /// `{"packagist.org": false}`, as the project spelled it. Empty when
+    /// packagist is in the pool.
+    ///
+    /// Kept so a failure can SAY so: "nothing matched" and "the repository
+    /// that would have had it was switched off" send a reader to different
+    /// places, and only one of them is true here.
+    packagist_disabled_as: []const u8 = "",
     meta: packagist.Options,
     /// Candidate lists already built, keyed by package name.
     ///
@@ -88,6 +130,40 @@ const ProjectPool = struct {
     /// times — the difference between a resolution that takes a second and one
     /// that burns a minute of CPU and runs the arena out of memory.
     memo: std.ArrayList(Memo) = .empty,
+    /// Sources whose filter lists could not be read and were tolerated by
+    /// `policy.ignore-unreachable`. Printed once, after the read, so a gap in the
+    /// data is said out loud on `update` as it is on `install`.
+    unreachable_malware: std.ArrayList([]const u8) = .empty,
+    unreachable_advisory: std.ArrayList([]const u8) = .empty,
+    /// The `config.policy` gate, armed after the metadata warm.
+    ///
+    /// Null during warming: the gate needs the advisory data, and the names to
+    /// ask about are what warming discovers. `arm` installs it and drops the
+    /// memo, so nothing the solver sees was decided without it.
+    gate: ?policy.Gate = null,
+    /// Advisories by package NAME, from the repositories that publish them.
+    /// Matching one against a VERSION happens in the gate.
+    advisories: std.StringHashMapUnmanaged([]const policy.Finding) = .empty,
+    /// Every version this run withheld, and why — Composer's
+    /// `PolicyRemovalReason`, kept because the reason has to reach the message.
+    /// "no candidate satisfies the constraint" and "every candidate is blocked
+    /// by policy" are different claims with different fixes.
+    removals: std.ArrayList(policy.Removal) = .empty,
+    /// A policy question that could not be ANSWERED — a cooldown with no
+    /// publication time to measure against. Not "this version is too young":
+    /// not knowing is a third state, and it stops the run.
+    policy_refusal: []const u8 = "",
+    /// Names the lock pins for this run. Composer exempts a locked package
+    /// from the advisory and cooldown filters, because a partial update that
+    /// may not move it cannot act on the finding either.
+    pinned: []const []const u8 = &.{},
+    /// Repositories that answered badly, by package name.
+    ///
+    /// A failure is not a miss: "this repository has no such package" lets the
+    /// search move on, while "this repository answered with a broken document"
+    /// must not, because moving on means taking a different repository's
+    /// package of the same name.
+    failures: std.ArrayList(Failure) = .empty,
 
     const Local = struct {
         name: []const u8,
@@ -97,6 +173,40 @@ const ProjectPool = struct {
         /// absolute path here would make the lock unusable on any other
         /// machine.
         url: []const u8 = "",
+        /// The declaration, for `only` / `exclude` / `canonical`.
+        entry: manifest.Repo = .{ .kind = .path, .url = "" },
+    };
+
+    const Failure = struct {
+        name: []const u8,
+        repository: []const u8,
+        reason: []const u8,
+    };
+
+    /// One repository whose packages are read before the solver starts.
+    const Group = struct {
+        entry: manifest.Repo,
+        candidates: []const packagist.Candidate = &.{},
+    };
+
+    /// One `composer` repository: the declaration, plus what its own
+    /// `packages.json` says about where its metadata lives and what it has.
+    const Remote = struct {
+        entry: manifest.Repo,
+        protocol: packagist.Protocol,
+        /// The implicit packagist entry, which no project declares and every
+        /// project has unless it switched it off.
+        implicit: bool = false,
+        /// What its `packages.json` says about advisories and filter lists.
+        policy_doc: policy.RepoPolicy = .{},
+        /// Its filter list, read from `filter.summary-url`. Null when it
+        /// advertises none, or when nothing blocks on one.
+        malware: ?policy.FilterSummary = null,
+
+        fn label(self: Remote) []const u8 {
+            if (self.implicit) return "packagist.org";
+            return self.entry.label();
+        }
     };
 
     /// `hash('sha1', $json . serialize($this->options))`.
@@ -126,29 +236,562 @@ const ProjectPool = struct {
         return built;
     }
 
+    /// Every candidate for `name`, with the policy gate applied.
+    ///
+    /// The gate runs HERE, where candidates enter the pool, and not after the
+    /// solve. Composer removes a blocked version from the pool
+    /// (`SecurityAdvisoryPoolFilter`, `CooldownPoolFilter`), so `^1.0` with an
+    /// advisory against 1.1.0 resolves to 1.0.0 and succeeds; checking
+    /// afterwards would turn that into a failure. Only when every candidate is
+    /// withheld does the search have nothing to work with, and then the claim
+    /// is `PolicyBlockedEveryVersion` rather than "no such package".
     fn build(self: *ProjectPool, allocator: std.mem.Allocator, name: []const u8) ![]const packagist.Candidate {
+        var needs_time: std.ArrayList(bool) = .empty;
+        const all = try self.collect(allocator, name, &needs_time);
+        const gate = self.gate orelse return all;
+        if (!gate.blocksAnything()) return all;
+
+        try self.ensureAdvisories(allocator, name);
+        const findings = self.advisories.get(name) orelse &.{};
+
+        var kept: std.ArrayList(packagist.Candidate) = .empty;
+        var withheld: usize = 0;
+        for (all, 0..) |c, i| {
+            const subject = self.subjectOf(c, if (i < needs_time.items.len) needs_time.items[i] else false);
+            switch (try gate.check(subject, findings)) {
+                .allow => {},
+                .block => |r| {
+                    try self.removals.append(self.allocator, r);
+                    withheld += 1;
+                    continue;
+                },
+                // Not "this version is too young" — the question could not be
+                // answered at all, and a gate that guesses is not a gate.
+                .refuse => |why| {
+                    self.policy_refusal = why;
+                    return error.PolicyUndecidable;
+                },
+            }
+            if (try self.malwareEntry(allocator, gate, c)) |hit| {
+                try self.removals.append(self.allocator, .{
+                    .name = c.name,
+                    .version = c.version,
+                    .reason = .{ .filter_list = .{
+                        .list = "malware",
+                        .repository = hit.repository,
+                        .reason = hit.confirmed.reason,
+                        .url = hit.confirmed.url,
+                    } },
+                });
+                withheld += 1;
+                continue;
+            }
+            try kept.append(allocator, c);
+        }
+
+        if (kept.items.len == 0 and withheld > 0) return error.PolicyBlockedEveryVersion;
+        return kept.toOwnedSlice(allocator);
+    }
+
+    /// One candidate as the gate sees it.
+    fn subjectOf(
+        self: *const ProjectPool,
+        c: packagist.Candidate,
+        published_time_required: bool,
+    ) policy.Subject {
+        const parsed = constraint.parseVersion(c.version);
+        const is_dev = if (parsed) |v| v.isBranch() or v.stability == .dev else false;
+
+        // `abandoned` is `true` or the replacement's name, and `false` is the
+        // same as absent. Reading `false` as "abandoned" would block every
+        // package that bothered to say it is not.
+        var abandoned: ?[]const u8 = null;
+        if (c.field("abandoned")) |v| switch (v) {
+            .bool => |b| abandoned = if (b) "" else null,
+            .string => |t| abandoned = t,
+            else => {},
+        };
+
+        return .{
+            .name = c.name,
+            .version = c.version,
+            .abandoned = abandoned,
+            .is_dev = is_dev,
+            .pinned = util.contains(self.pinned, c.name),
+            .published_at = policy.parseTime(c.field("published-time")),
+            .released_at = policy.parseTime(c.field("time")),
+            .published_time_required = published_time_required and !is_dev,
+        };
+    }
+
+    /// Whether a repository's filter summary names this version AND its own
+    /// package document confirms it.
+    ///
+    /// The summary only narrows: Composer's `getFilter` reads each candidate's
+    /// package document and blocks what that document lists, so a summary hit
+    /// the document does not confirm does not block. That is `policy.confirmMalware`,
+    /// the same call the install gate makes. A document that cannot be fetched
+    /// or read refuses the command rather than reading as unlisted.
+    ///
+    /// `policy.malware.block` defaults to TRUE in every scope, and packagist
+    /// advertises a `malware` list, so this is on for an ordinary project that
+    /// configured nothing.
+    fn malwareEntry(
+        self: *ProjectPool,
+        allocator: std.mem.Allocator,
+        gate: policy.Gate,
+        c: packagist.Candidate,
+    ) !?struct { confirmed: policy.MalwareEntry, repository: []const u8 } {
+        if (!gate.config.malware.blocksIn(gate.scope)) return null;
+        if (gate.config.malware.exempt(c.name, c.version)) return null;
+        for (self.remotes) |*remote| {
+            const summary = remote.malware orelse continue;
+            if (summary.matches(allocator, "malware", c.name, c.version) == null) continue;
+
+            const confirmed = policy.confirmMalware(
+                allocator,
+                self.io,
+                self.cache_dir,
+                remote.protocol.repo,
+                remote.policy_doc.metadata_url,
+                c.name,
+                c.version,
+            ) catch |e| {
+                self.policy_refusal = if (e == policy.FilterReadError.NoMetadataUrl)
+                    try std.fmt.allocPrint(
+                        allocator,
+                        "{s} lists {s} {s} as malware, but publishes no metadata-url, so the package document that confirms it cannot be read. Set \"policy.malware.block\": false if that is acceptable, or run with --no-blocking.",
+                        .{ remote.label(), c.name, c.version },
+                    )
+                else if (policy.isDocumentReadError(e))
+                    try std.fmt.allocPrint(
+                        allocator,
+                        "{s}'s package document for {s} cannot be read as Composer reads it. Set \"policy.malware.block\": false to proceed without it, or run with --no-blocking.",
+                        .{ remote.label(), c.name },
+                    )
+                else
+                    try std.fmt.allocPrint(
+                        allocator,
+                        "{s} lists {s} {s} as malware, but its package document could not be fetched ({s}). The update is refused rather than read as unlisted. Set \"policy.malware.block\": false to proceed without it, or run with --no-blocking.",
+                        .{ remote.label(), c.name, c.version, reasonText(e) },
+                    );
+                return error.PolicyUndecidable;
+            };
+            if (confirmed) |hit| return .{ .confirmed = hit, .repository = remote.label() };
+        }
+        return null;
+    }
+
+    /// Fetch the advisories for one name, if they are not already in hand.
+    ///
+    /// The bulk of them arrive in one request per repository right after the
+    /// metadata warm; this covers a name the warm did not discover, so that a
+    /// package the solver finds late is gated too rather than waved through.
+    fn ensureAdvisories(self: *ProjectPool, allocator: std.mem.Allocator, name: []const u8) !void {
+        const gate = self.gate orelse return;
+        if (!gate.needsAdvisories()) return;
+        if (self.advisories.contains(name)) return;
+        // A name with no advisories has to be recorded as such, or every
+        // lookup for it asks again.
+        try self.advisories.put(self.allocator, name, &.{});
+        try self.loadAdvisories(allocator, &.{name});
+    }
+
+    /// Every removal recorded for one package name.
+    fn removalsFor(
+        self: *const ProjectPool,
+        allocator: std.mem.Allocator,
+        name: []const u8,
+    ) ![]const policy.Removal {
+        var out: std.ArrayList(policy.Removal) = .empty;
+        for (self.removals.items) |r| {
+            if (std.ascii.eqlIgnoreCase(r.name, name)) try out.append(allocator, r);
+        }
+        return out.toOwnedSlice(allocator);
+    }
+
+    /// Ask every repository that publishes advisories about these names.
+    fn loadAdvisories(
+        self: *ProjectPool,
+        allocator: std.mem.Allocator,
+        names: []const []const u8,
+    ) !void {
+        for (self.remotes) |*remote| {
+            const rp = remote.policy_doc;
+            // Composer reads the whole `security-advisories` block only inside
+            // the `metadata-url` branch of the root document
+            // (`ComposerRepository::loadRootServerFile`), so without one the
+            // block does not exist as far as composer is concerned. `audit`
+            // applies that rule; this gate did not, so a repository publishing
+            // advisories with no metadata-url was IGNORED by `ppkg audit` and
+            // BLOCKING on `ppkg install` — the same tool answering two ways
+            // about one repository, and neither answer composer's.
+            if (rp.metadata_url.len == 0) continue;
+            if (rp.advisory_api.len == 0 and !rp.advisory_metadata) continue;
+
+            var mine: std.ArrayList([]const u8) = .empty;
+            for (names) |n| {
+                if (solver.isPlatform(n)) continue;
+                if (!remote.entry.serves(n)) continue;
+                if (!remote.protocol.serves(n)) continue;
+                try mine.append(allocator, n);
+            }
+            if (mine.items.len == 0) continue;
+
+            // Record every name asked about, BEFORE the answer: a name with no
+            // advisories has to be remembered as such, or the next lookup for
+            // it asks the endpoint again. Left out, a 67-package graph made 67
+            // round trips during the solve and took five seconds where the
+            // ungated solve takes four milliseconds.
+            for (mine.items) |n| {
+                if (!self.advisories.contains(n)) try self.advisories.put(self.allocator, n, &.{});
+            }
+
+            const ctx = MetadataUrl{ .protocol = &remote.protocol };
+            var found = policy.advisoriesFor(
+                allocator,
+                self.io,
+                self.cache_dir,
+                remote.protocol.repo,
+                rp,
+                mine.items,
+                &ctx,
+            ) catch |e| {
+                // Losing the advisory list must never read as "no advisories".
+                // That is the exact failure this gate exists to prevent, so it
+                // is a refusal unless the project said to tolerate it.
+                if (self.gate) |g| {
+                    if (g.config.ignore_unreachable_update) {
+                        try self.unreachable_advisory.append(self.allocator, remote.label());
+                    } else {
+                        self.policy_refusal = try std.fmt.allocPrint(
+                            allocator,
+                            "{s} could not be asked for security advisories ({s}), and a policy that blocks on advisories cannot be enforced without them. Set \"policy.ignore-unreachable\": [\"update\"] to tolerate it, or run with --no-blocking.",
+                            .{ remote.label(), reasonText(e) },
+                        );
+                        return error.PolicyUndecidable;
+                    }
+                }
+                continue;
+            };
+
+            var it = found.iterator();
+            while (it.next()) |e| {
+                try self.advisories.put(self.allocator, e.key_ptr.*, e.value_ptr.*);
+            }
+        }
+    }
+
+    fn collect(
+        self: *ProjectPool,
+        allocator: std.mem.Allocator,
+        name: []const u8,
+        needs_time: *std.ArrayList(bool),
+    ) ![]const packagist.Candidate {
+        var acc: std.ArrayList(packagist.Candidate) = .empty;
+
         // 1. path repositories — a checkout on disk beats anything remote.
         for (self.locals) |local| {
             if (!std.mem.eql(u8, local.name, name)) continue;
-            return self.localCandidate(allocator, local);
+            if (!local.entry.serves(name)) continue;
+            const one = try self.localCandidate(allocator, local);
+            try acc.appendSlice(allocator, one);
+            // A checkout on disk has no publication time and never needs one.
+            for (one) |_| try needs_time.append(allocator, false);
+            if (local.entry.canonical) return acc.toOwnedSlice(allocator);
         }
 
-        // 2. package / artifact repositories — declared or on this disk.
-        var from_static: std.ArrayList(packagist.Candidate) = .empty;
-        for (self.static_candidates) |c| {
-            if (std.mem.eql(u8, c.name, name)) try from_static.append(allocator, c);
+        // 2. `package` / `artifact` / `vcs` / `hg` / `svn`, in declaration
+        //    order: everything read before the search started.
+        for (self.groups) |group| {
+            if (!group.entry.serves(name)) continue;
+            var found = false;
+            for (group.candidates) |c| {
+                if (!std.mem.eql(u8, c.name, name)) continue;
+                try acc.append(allocator, c);
+                try needs_time.append(allocator, false);
+                found = true;
+            }
+            if (found and group.entry.canonical) return acc.toOwnedSlice(allocator);
         }
-        if (from_static.items.len > 0) return from_static.toOwnedSlice(allocator);
 
-        // 3. vcs repositories, in declaration order.
-        var from_vcs: std.ArrayList(packagist.Candidate) = .empty;
-        for (self.vcs_candidates) |c| {
-            if (std.mem.eql(u8, c.name, name)) try from_vcs.append(allocator, c);
+        // 3. `composer` repositories, in declaration order, packagist last —
+        //    and absent entirely when the project switched it off.
+        for (self.remotes) |*remote| {
+            // Two separate reasons not to ask, neither of them "it has no such
+            // package": the project's own filter, and the repository's own
+            // published list of what it holds.
+            if (!remote.entry.serves(name)) continue;
+            if (!remote.protocol.serves(name)) continue;
+
+            const list = packagist.versionsOf(
+                allocator,
+                self.io,
+                self.cache_dir,
+                name,
+                self.metaFor(remote),
+            ) catch |e| switch (e) {
+                // "Not here" — the only answer that allows the search to go on
+                // to a lower-priority repository.
+                packagist.Error.MetadataUnavailable, packagist.Error.NotInRepository => continue,
+                // Anything else means the repository ANSWERED BADLY: a broken
+                // document, or a failure on a package its own published list
+                // says it has. Taking a lower repository's package of the same
+                // name after that is how a lock ends up pointing at somebody
+                // else's code, so the search stops here and says why.
+                else => {
+                    try self.failures.append(self.allocator, .{
+                        .name = name,
+                        .repository = remote.label(),
+                        .reason = reasonText(e),
+                    });
+                    return e;
+                },
+            };
+
+            try acc.appendSlice(allocator, list);
+            // `require-published-time` is the repository's own waiver. With it
+            // unset, a cooldown over a release this repository served without a
+            // `published-time` is REFUSED rather than measured against the
+            // package's own `time`, which a release can backdate.
+            for (list) |_| try needs_time.append(allocator, remote.policy_doc.requires_published_time);
+            if (list.len > 0 and remote.entry.canonical) return acc.toOwnedSlice(allocator);
         }
-        if (from_vcs.items.len > 0) return from_vcs.toOwnedSlice(allocator);
 
-        // 4. packagist.
-        return packagist.versionsOf(allocator, self.io, self.cache_dir, name, self.meta);
+        if (acc.items.len == 0) return packagist.Error.MetadataUnavailable;
+        return acc.toOwnedSlice(allocator);
+    }
+
+    /// A `*const fn` taking an allocator and a package name cannot carry the
+    /// protocol it needs, so the protocol rides in a context the gate calls back
+    /// into. One struct rather than a global, because two repositories are read in
+    /// the same run.
+    const MetadataUrl = struct {
+        protocol: *const packagist.Protocol,
+
+        pub fn urlFor(self: *const MetadataUrl, allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+            return self.protocol.urlFor(allocator, name, false);
+        }
+    };
+
+    /// Install the gate, and forget everything decided without it.
+    ///
+    /// The memo is dropped because the metadata warm asks the pool for every
+    /// package in the graph, and a list memoised before the gate was armed
+    /// would be handed to the solver ungated — a gate that is bypassed by a
+    /// cache is not a gate.
+    fn arm(self: *ProjectPool, gate: policy.Gate, pinned: []const []const u8) void {
+        self.gate = gate;
+        self.pinned = pinned;
+        self.memo.clearRetainingCapacity();
+    }
+
+    /// Read each repository's `packages.json` for what it publishes about
+    /// advisories and filter lists, and fetch the filter summary when a list
+    /// this run blocks on is advertised.
+    fn loadRepoPolicies(self: *ProjectPool, allocator: std.mem.Allocator, gate: policy.Gate) !void {
+        for (self.remotes) |*remote| {
+            // `repositories[].filter` is the PROJECT's switch and lives on the
+            // manifest ENTRY, not in the document the repository serves. Update
+            // used to ignore it entirely, so an operator who turned a list off
+            // was obeyed by `install` and `audit` and overruled by `update`.
+            var user_filter: ?std.json.Value = null;
+            if (remote.entry.raw) |raw| {
+                if (raw == .object) user_filter = raw.object.get("filter");
+            }
+
+            remote.policy_doc = policy.repoPolicy(
+                allocator,
+                self.io,
+                self.cache_dir,
+                remote.protocol.repo,
+                policy.document_ttl_seconds,
+                user_filter,
+            ) catch |e| switch (e) {
+                // Composer throws on a `filter` setting it cannot read rather
+                // than running without it, and so does `install`. Degrading to
+                // "no policy" here would turn a typo in the project's own
+                // manifest into a silently unscreened update.
+                policy.FilterReadError.UnsupportedFilterConfig => {
+                    self.policy_refusal = try std.fmt.allocPrint(
+                        allocator,
+                        "{s} has a \"filter\" setting in this project's repositories[] that cannot be read: it must be false, or an object whose values are all booleans. Composer refuses to run with anything else, and so does this.",
+                        .{remote.label()},
+                    );
+                    return error.PolicyUndecidable;
+                },
+                // The document itself could not be read. That is not "this
+                // repository publishes nothing": it is "nobody asked it", and a
+                // run with a gate on must not read the two the same way.
+                else => blk: {
+                    if (gate.config.malware.blocksIn(gate.scope) or gate.config.advisories.list.blocksIn(gate.scope)) {
+                        if (gate.config.ignore_unreachable_update) {
+                            try self.unreachable_advisory.append(self.allocator, remote.label());
+                        } else {
+                            self.policy_refusal = try std.fmt.allocPrint(
+                                allocator,
+                                "{s} could not serve the packages.json that declares its advisory and filter-list endpoints ({s}), so this run cannot tell whether it publishes any. Set \"policy.ignore-unreachable\": [\"update\"] to tolerate it, or run with --no-blocking.",
+                                .{ remote.label(), reasonText(e) },
+                            );
+                            return error.PolicyUndecidable;
+                        }
+                    }
+                    break :blk .{};
+                },
+            };
+
+            // `require-published-time` is declared on the ENTRY, not served by
+            // the repository: it is the project saying it accepts the weaker
+            // guarantee from this one.
+            if (remote.entry.raw) |raw| {
+                if (raw == .object) {
+                    if (raw.object.get("require-published-time")) |v| {
+                        if (v == .bool) remote.policy_doc.requires_published_time = v.bool;
+                    }
+                }
+            }
+
+            if (!gate.config.malware.blocksIn(gate.scope)) continue;
+            if (!util.contains(remote.policy_doc.filter_lists, "malware")) continue;
+
+            // Composer POSTs to `api-url` and then never reads the summary, so
+            // reading the summary instead can give a different answer about the
+            // same package. `install` refuses here (`filterDocOf`); update
+            // refused nothing, which is how one repository came to be screened
+            // by one command and not by the other.
+            if (remote.policy_doc.filter_api.len > 0) {
+                self.policy_refusal = try std.fmt.allocPrint(
+                    allocator,
+                    "{s} answers its \"malware\" filter list over filter.api-url, which composer POSTs to and this tool does not ask; reading its summary instead could give a different answer about the same package. Set \"policy.malware.block\": false if that is acceptable, or run with --no-blocking.",
+                    .{remote.label()},
+                );
+                return error.PolicyUndecidable;
+            }
+
+            if (remote.policy_doc.filter_summary.len == 0) {
+                // The repository advertises a malware list in a shape with no
+                // summary to read. Permitting silently would leave a policy
+                // that is on by default enforcing nothing, so it refuses and
+                // names the switch.
+                self.policy_refusal = try std.fmt.allocPrint(
+                    allocator,
+                    "{s} advertises a \"malware\" filter list but publishes no filter.summary-url, and this tool reads only that shape. Set \"policy.malware.block\": false if that is acceptable, or run with --no-blocking.",
+                    .{remote.label()},
+                );
+                return error.PolicyUndecidable;
+            }
+
+            remote.malware = policy.filterSummary(
+                allocator,
+                self.io,
+                self.cache_dir,
+                remote.protocol.repo,
+                remote.policy_doc.filter_summary,
+                policy.document_ttl_seconds,
+            ) catch |e| {
+                if (gate.config.ignore_unreachable_update) {
+                    try self.unreachable_malware.append(self.allocator, remote.label());
+                    continue;
+                }
+                self.policy_refusal = try std.fmt.allocPrint(
+                    allocator,
+                    "{s} could not serve its malware filter list ({s}), and \"policy.malware.block\" is on. Set \"policy.ignore-unreachable\": [\"update\"] to tolerate it, or run with --no-blocking.",
+                    .{ remote.label(), reasonText(e) },
+                );
+                return error.PolicyUndecidable;
+            };
+        }
+    }
+
+    /// The metadata options for one repository: its url, and the layout it
+    /// published. The protocol is passed BY POINTER into the arena the remotes
+    /// live in, so a worker thread reading it sees the discovered values.
+    fn metaFor(self: *const ProjectPool, remote: *const Remote) packagist.Options {
+        var opts = self.meta;
+        opts.repo = remote.protocol.repo;
+        opts.protocol = &remote.protocol;
+        return opts;
+    }
+
+    /// One repository failure, in words an operator can act on.
+    ///
+    /// `@errorName` is not that: `RepositoryUnavailable` is the name of a Zig
+    /// declaration, and a reader cannot tell from it whether the repository was
+    /// unreachable, refused them, or served something unparseable — which are
+    /// three different things to go and fix.
+    fn reasonText(e: anyerror) []const u8 {
+        return switch (e) {
+            packagist.Error.RepositoryUnavailable => "could not be reached, or answered with something other than an authoritative 404",
+            packagist.Error.MalformedMetadata => "served a metadata document that could not be parsed",
+            packagist.Error.MetadataUnavailable => "published this package in its own available-packages list and then failed to serve it",
+            error.InsecureUrl => "would have been fetched over plain HTTP, which `config.secure-http` forbids",
+            else => "could not be read",
+        };
+    }
+
+    /// Why no repository could serve `name` — repository by repository.
+    ///
+    /// The one claim this must never make is that a package does not exist
+    /// when the truth is that the repository holding it was never asked. Each
+    /// line says which of the two happened.
+    fn explainMiss(self: *const ProjectPool, allocator: std.mem.Allocator, name: []const u8) ![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+
+        // A repository that answered badly comes first, and ends the
+        // explanation: the search deliberately stopped there rather than take
+        // a different repository's package of the same name.
+        for (self.failures.items) |f| {
+            if (!std.mem.eql(u8, f.name, name)) continue;
+            try out.append(allocator, try std.fmt.allocPrint(
+                allocator,
+                "{s}: {s} — the search STOPPED here rather than take another repository's package of this name",
+                .{ f.repository, f.reason },
+            ));
+            return out.toOwnedSlice(allocator);
+        }
+
+        for (self.groups) |group| {
+            if (group.entry.serves(name)) continue;
+            try out.append(allocator, try std.fmt.allocPrint(
+                allocator,
+                "{s}: not consulted — this project's {s} list for it does not cover {s}",
+                .{ group.entry.label(), if (group.entry.only.len > 0) "`only`" else "`exclude`", name },
+            ));
+        }
+
+        for (self.remotes) |remote| {
+            if (!remote.entry.serves(name)) {
+                try out.append(allocator, try std.fmt.allocPrint(
+                    allocator,
+                    "{s}: not consulted — this project's {s} list for it does not cover {s}",
+                    .{ remote.label(), if (remote.entry.only.len > 0) "`only`" else "`exclude`", name },
+                ));
+                continue;
+            }
+            if (!remote.protocol.serves(name)) {
+                try out.append(allocator, try std.fmt.allocPrint(
+                    allocator,
+                    "{s}: not consulted — its own available-packages list does not contain {s}",
+                    .{ remote.label(), name },
+                ));
+                continue;
+            }
+            try out.append(allocator, try std.fmt.allocPrint(
+                allocator,
+                "{s}: queried, and has no package by that name",
+                .{remote.label()},
+            ));
+        }
+
+        if (self.packagist_disabled_as.len > 0) {
+            try out.append(allocator, try std.fmt.allocPrint(
+                allocator,
+                "packagist.org: NEVER queried — composer.json switches it off with {{\"{s}\": false}}",
+                .{self.packagist_disabled_as},
+            ));
+        }
+
+        return out.toOwnedSlice(allocator);
     }
 
     /// A path repository contributes exactly one candidate: whatever is on disk.
@@ -206,7 +849,9 @@ const ProjectPool = struct {
         one[0] = .{
             .name = local.name,
             .version = version,
-            .version_normalized = version,
+            // The declared version, normalised as ArrayLoader normalises it: a
+            // path package declaring `1.0.0-beta.2` is locked as `1.0.0.0-beta2`.
+            .version_normalized = try lockfile.normalizeVersion(allocator, version),
             .raw = .{ .object = obj },
         };
         return one;
@@ -313,6 +958,13 @@ pub const Options = struct {
     /// fire around a run that WRITES. A `--check` or `--dry-run` raises
     /// neither, because nothing happened for a hook to react to.
     scripts: scripts_mod.Options = .{},
+    /// Whether THIS call dispatches `post-update-cmd`.
+    ///
+    /// False when an install follows, which then dispatches it at the end —
+    /// where Composer's `Installer::run` has it, after the autoloader is
+    /// written. `pre-update-cmd` has no such flag because it belongs here
+    /// either way: it fires before the resolution it is meant to guard.
+    post_update_script: bool = true,
 
     // ── partial update ────────────────────────────────────────────────────────
 
@@ -343,6 +995,10 @@ pub const Options = struct {
     prefer_stable: bool = false,
     /// `--ignore-platform-req` — platform requirements not to enforce.
     ignore_platform: platform_mod.Ignore = .{},
+    /// `--no-blocking` / `--no-security-blocking` / `--no-cooldown` /
+    /// `--no-audit` / `--audit-format`, and the `COMPOSER_NO_*` spellings of
+    /// the first three.
+    policy: policy.Flags = .{},
 };
 
 /// The packages a partial update must NOT move.
@@ -353,17 +1009,22 @@ pub const Options = struct {
 fn computePins(
     allocator: std.mem.Allocator,
     io: Io,
+    env: *EnvMap,
     root_dir: []const u8,
     root: manifest.Manifest,
     opts: Options,
 ) ![]const solver.Pin {
     if (!opts.lock_only and opts.only.len == 0 and !opts.root_reqs_only) return &.{};
 
-    const lock = lockfile.read(allocator, io, root_dir) catch {
+    const lock = lockfile.read(allocator, io, env, root_dir) catch {
         // Nothing to hold anything at. Naming packages to update when there is
         // no lock is a request that cannot be honoured, and resolving
         // everything instead would quietly do the opposite of what was asked.
-        prompt.err("A partial update needs an existing composer.lock — there is none here. Run a full update first.");
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "A partial update needs an existing {s} — there is none here. Run a full update first.",
+            .{try rootfile.lockName(allocator, env)},
+        ));
         return error.NoLockFile;
     };
 
@@ -458,10 +1119,19 @@ pub fn command(
     root_dir: []const u8,
     opts: Options,
 ) !u8 {
-    const root = (try manifest.read(allocator, io, root_dir)) orelse {
-        prompt.err("No composer.json here.");
+    const root = (try manifest.readRoot(allocator, io, env, root_dir)) orelse {
+        prompt.err(try std.fmt.allocPrint(allocator, "No {s} here.", .{rootfile.manifestName(env)}));
         return 1;
     };
+
+    // Composer refuses the whole project for a malformed inline alias, while
+    // it reads the root. Refusing here, before any request, matches that.
+    var alias_refusal: manifest.AliasRefusal = .{};
+    const root_aliases = manifest.rootAliases(allocator, root, &alias_refusal) catch {
+        prompt.err(alias_refusal.message);
+        return 1;
+    };
+    const flags = try stabilityFlagList(allocator, root);
 
     prompt.intro("ppkg resolve");
 
@@ -478,7 +1148,7 @@ pub fn command(
     // Before anything is fetched or written. A project this package cannot
     // honour must hear so BEFORE it gets a lock that looks ordinary and points
     // somewhere else.
-    if (try reportCompat(allocator, root, opts.ignore_unsupported)) |code| return code;
+    if (try reportCompat(allocator, io, env, root_dir, root, opts.ignore_unsupported)) |code| return code;
 
     // `pre-update-cmd` fires before any metadata is fetched, so a project can
     // refuse an update it is not ready for — which a hook running afterwards
@@ -487,7 +1157,11 @@ pub fn command(
         const lay = try layout.resolve(allocator, env, root_dir, root);
         const code = try scripts_mod.run(allocator, io, env, lay, .pre_update_cmd, opts.scripts);
         if (code != 0) {
-            prompt.err("pre-update-cmd failed; composer.lock was not touched.");
+            prompt.err(try std.fmt.allocPrint(
+                allocator,
+                "pre-update-cmd failed; {s} was not touched.",
+                .{try rootfile.lockName(allocator, env)},
+            ));
             return code;
         }
     }
@@ -497,7 +1171,12 @@ pub fn command(
         if (repo.kind != .path or repo.url.len == 0) continue;
         const dir = try std.fs.path.join(allocator, &.{ root_dir, repo.url });
         if (try manifest.read(allocator, io, dir)) |m| {
-            if (m.name.len > 0) try locals.append(allocator, .{ .name = m.name, .dir = dir, .url = repo.url });
+            if (m.name.len > 0) try locals.append(allocator, .{
+                .name = m.name,
+                .dir = dir,
+                .url = repo.url,
+                .entry = repo,
+            });
         }
     }
     if (locals.items.len > 0) {
@@ -507,7 +1186,7 @@ pub fn command(
     // What this run is allowed to move. Computed before anything is fetched,
     // so a partial update with no lock fails immediately rather than after a
     // minute of metadata requests.
-    const pins = try computePins(allocator, io, root_dir, root, opts);
+    const pins = try computePins(allocator, io, env, root_dir, root, opts);
     if (pins.len > 0) {
         prompt.item("held at the lock", try std.fmt.allocPrint(
             allocator,
@@ -539,26 +1218,11 @@ pub fn command(
     // without the dev document that requirement has an empty pool and looks
     // like a package with no matching release.
     const floor = stabilityOf(root);
-    const need_dev = opts.with_dev_branches or @intFromEnum(floor) < @intFromEnum(constraint.Stability.stable);
-
-    // Read the vcs repositories before solving. A lookup cannot know which of
-    // them publishes a given name without asking, so they are all asked once,
-    // concurrently, rather than one at a time as the search stumbles into them.
-    var vcs_repos: std.ArrayList(vcs.Repo) = .empty;
-    for (root.repositories) |entry| {
-        if (!entry.isVcs() or entry.url.len == 0) continue;
-        // Every host and every tool is read now — GitHub over its static
-        // endpoints, any other git host through a bare mirror, Mercurial
-        // through a `--noupdate` clone, Subversion straight over its own
-        // protocol. A non-GitHub entry used to be dropped here, which meant the
-        // packagist package of the same name was taken instead: a lock that
-        // looks ordinary and points at somebody else's code. `compat` blocked
-        // that case rather than let it happen; there is nothing left to block.
-        try vcs_repos.append(
-            allocator,
-            vcs.parseAs(allocator, entry.kind, entry.url, entry.raw) catch continue,
-        );
-    }
+    // A stability flag admits dev versions of one package (`"acme/lib": "dev-main"`),
+    // and a dev version is served from the dev document, so the document is read.
+    const need_dev = opts.with_dev_branches or
+        @backingInt(floor) < @backingInt(constraint.Stability.stable) or
+        flags.len > 0;
 
     var project: ProjectPool = .{
         .io = io,
@@ -569,11 +1233,20 @@ pub fn command(
         .meta = .{ .dev = need_dev },
     };
 
-    // `package` and `artifact` repositories, read before the solver starts.
-    // Both are local, so this is disk work, not network work — but an artifact
-    // directory still has to be unpacked once to learn what is in it.
+    // Every repository that is read UP FRONT, kept per declared entry and in
+    // declaration order: `package` and `artifact` (local — an inline
+    // definition and a file on this disk) and then the version-control kinds.
+    //
+    // Per entry rather than merged, because `only`, `exclude` and `canonical`
+    // are the entry's properties: a flat candidate list cannot say which entry
+    // served a package, so a filter on a flat list is a filter that silently
+    // does nothing.
+    var groups: std.ArrayList(ProjectPool.Group) = .empty;
+
+    // `package` and `artifact`: disk work, not network work — though an
+    // artifact directory still has to be unpacked once to learn what is in it.
     {
-        var static_all: std.ArrayList(packagist.Candidate) = .empty;
+        var declared: usize = 0;
         var rejected: usize = 0;
         for (root.repositories) |entry| {
             const result = switch (entry.kind) {
@@ -581,7 +1254,8 @@ pub fn command(
                 .artifact => repo_mod.artifacts(allocator, io, root_dir, project.cache_dir, entry) catch continue,
                 else => continue,
             };
-            try static_all.appendSlice(allocator, result.candidates);
+            declared += result.candidates.len;
+            try groups.append(allocator, .{ .entry = entry, .candidates = result.candidates });
             // Never silent. A rejected definition is a package the project
             // thinks it has, and the failure it would otherwise produce is
             // "could not find a matching version", which sends the reader
@@ -589,44 +1263,219 @@ pub fn command(
             for (result.rejected) |r| {
                 rejected += 1;
                 prompt.warn(try std.fmt.allocPrint(allocator, "{s}: {s}", .{ r.subject, r.reason }));
+                if (r.refuses) {
+                    // Composer loads these with no catch: the repository, and
+                    // so the project, is refused. Writing a lock without the
+                    // definition would be a different answer from Composer's.
+                    prompt.err(try std.fmt.allocPrint(
+                        allocator,
+                        "{s} cannot be normalised, and Composer refuses the whole repository for it. Fix the version in that package.",
+                        .{r.subject},
+                    ));
+                    return 1;
+                }
             }
         }
-        project.static_candidates = try static_all.toOwnedSlice(allocator);
-        if (project.static_candidates.len > 0 or rejected > 0) {
+        if (declared > 0 or rejected > 0) {
             prompt.item("package/artifact repositories", try std.fmt.allocPrint(
                 allocator,
                 "{d} version{s} declared locally",
-                .{ project.static_candidates.len, if (project.static_candidates.len == 1) @as([]const u8, "") else "s" },
+                .{ declared, if (declared == 1) @as([]const u8, "") else "s" },
             ));
         }
     }
 
-    if (vcs_repos.items.len > 0) {
-        vcs.refresh_refs = opts.refresh;
-        const started_vcs = std.Io.Timestamp.now(io, .awake);
-        const primed = vcs.prime(
-            allocator,
-            io,
-            env,
-            project.cache_dir,
-            vcs_repos.items,
-            fetch.workerCount(env),
-        );
-        project.vcs_candidates = primed.candidates;
+    // The vcs repositories, read before solving. A lookup cannot know which of
+    // them publishes a given name without asking, so they are all asked once,
+    // concurrently, rather than one at a time as the search stumbles into them.
+    //
+    // Entries that declare a filter are primed ONE AT A TIME, because the
+    // parallel path merges its results and the attribution is what a filter
+    // needs. That is a handful of repositories at most; the unfiltered
+    // majority still goes through in one parallel pass.
+    {
+        var plain_repos: std.ArrayList(vcs.Repo) = .empty;
+        var plain_entries: std.ArrayList(manifest.Repo) = .empty;
+        var filtered_repos: std.ArrayList(vcs.Repo) = .empty;
+        var filtered_entries: std.ArrayList(manifest.Repo) = .empty;
 
-        const ms = started_vcs.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds();
-        prompt.item("vcs repositories", try std.fmt.allocPrint(
-            allocator,
-            "{d} read in {d}ms — {d} versions, no API calls",
-            .{ vcs_repos.items.len, ms, primed.candidates.len },
-        ));
-        if (primed.failed > 0) {
-            prompt.warn(try std.fmt.allocPrint(
-                allocator,
-                "{d} vcs repositor{s} could not be read; anything only they publish will not resolve.",
-                .{ primed.failed, if (primed.failed == 1) @as([]const u8, "y") else "ies" },
-            ));
+        for (root.repositories) |entry| {
+            if (!entry.isVcs() or entry.url.len == 0) continue;
+            // Every host and every tool is read now — GitHub over its static
+            // endpoints, any other git host through a bare mirror, Mercurial
+            // through a `--noupdate` clone, Subversion straight over its own
+            // protocol. A non-GitHub entry used to be dropped here, which meant
+            // the packagist package of the same name was taken instead: a lock
+            // that looks ordinary and points at somebody else's code.
+            const parsed = vcs.parseAs(allocator, entry.kind, entry.url, entry.raw) catch continue;
+            if (entry.hasFilters()) {
+                try filtered_repos.append(allocator, parsed);
+                try filtered_entries.append(allocator, entry);
+            } else {
+                try plain_repos.append(allocator, parsed);
+                try plain_entries.append(allocator, entry);
+            }
         }
+
+        const total = plain_repos.items.len + filtered_repos.items.len;
+        if (total > 0) {
+            vcs.refresh_refs = opts.refresh;
+            const started_vcs = std.Io.Timestamp.now(io, .awake);
+            var versions: usize = 0;
+            var failed: usize = 0;
+            // Accumulated across BOTH priming passes: a credential failure that
+            // only raised the `failed` count would tell an operator that "some
+            // repository could not be read" and leave them to guess which host
+            // and why. R10 requires the host be named.
+            var cred_notes: std.ArrayList(vcs.CredentialNote) = .empty;
+
+            for (filtered_repos.items, filtered_entries.items) |one, entry| {
+                const primed = vcs.prime(allocator, io, env, project.cache_dir, &.{one}, 1);
+                versions += primed.candidates.len;
+                failed += primed.failed;
+                try cred_notes.appendSlice(allocator, primed.credentials);
+                try groups.append(allocator, .{ .entry = entry, .candidates = primed.candidates });
+            }
+
+            if (plain_repos.items.len > 0) {
+                const primed = vcs.prime(
+                    allocator,
+                    io,
+                    env,
+                    project.cache_dir,
+                    plain_repos.items,
+                    fetch.workerCount(env),
+                );
+                versions += primed.candidates.len;
+                failed += primed.failed;
+                try cred_notes.appendSlice(allocator, primed.credentials);
+                // One group for the unfiltered entries: with no filter and no
+                // `canonical: false` among them, which of them served a name
+                // changes nothing about what the pool answers.
+                try groups.append(allocator, .{
+                    .entry = .{ .kind = .vcs, .url = "", .name = "vcs repositories" },
+                    .candidates = primed.candidates,
+                });
+            }
+
+            const ms = started_vcs.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds();
+            prompt.item("vcs repositories", try std.fmt.allocPrint(
+                allocator,
+                "{d} read in {d}ms — {d} versions, no API calls",
+                .{ total, ms, versions },
+            ));
+            if (failed > 0) {
+                prompt.warn(try std.fmt.allocPrint(
+                    allocator,
+                    "{d} vcs repositor{s} could not be read; anything only they publish will not resolve.",
+                    .{ failed, if (failed == 1) @as([]const u8, "y") else "ies" },
+                ));
+                // Three different things to go and fix, so three different
+                // sentences. "Could not be read" is where the previous message
+                // stopped, and it is the one claim none of these three is.
+                for (cred_notes.items) |note| prompt.warn(switch (note.claim) {
+                    .missing => try std.fmt.allocPrint(
+                        allocator,
+                        "no credential is configured for {s}; its repositories were not read, so nothing only they publish can resolve.",
+                        .{note.host},
+                    ),
+                    .rejected => try std.fmt.allocPrint(
+                        allocator,
+                        "{s} refused the credential configured for it.",
+                        .{note.host},
+                    ),
+                    .not_found_unauthenticated => try std.fmt.allocPrint(
+                        allocator,
+                        "{s}: repository not found, and nothing is configured for that host — unauthenticated, a private repository is indistinguishable from one that does not exist.",
+                        .{note.host},
+                    ),
+                });
+            }
+        }
+    }
+    project.groups = try groups.toOwnedSlice(allocator);
+
+    // The `composer` repositories — the ones whose protocol has to be asked
+    // for. Declaration order, packagist LAST, and no packagist at all when the
+    // project switched it off.
+    if (try composerRemotes(allocator, io, root, project.cache_dir, opts.ignore_unsupported)) |found| {
+        project.remotes = found.remotes;
+        project.packagist_disabled_as = found.packagist_disabled_as;
+        if (found.declared > 0) {
+            prompt.item("composer repositories", try std.fmt.allocPrint(
+                allocator,
+                "{d} declared, searched before packagist{s}",
+                .{
+                    found.declared,
+                    if (found.packagist_disabled_as.len > 0) " — which this project switches OFF" else "",
+                },
+            ));
+        } else if (found.packagist_disabled_as.len > 0) {
+            prompt.warn("packagist.org is switched off and no composer repository is declared: nothing here can serve a package that is not a path, vcs, package or artifact entry.");
+        }
+    } else {
+        return 1;
+    }
+
+    // The policy gate, read before anything is fetched so that an
+    // unparseable `config.policy` fails the command rather than being read as
+    // "no policy". The gate is ARMED after the warm, because it needs the
+    // advisory data and the names to ask about are what the warm discovers.
+    const gate = blk: {
+        const base = policy.fromSettings(allocator, cfg, env) catch {
+            prompt.blank();
+            prompt.err(try std.fmt.allocPrint(
+                allocator,
+                "config.policy cannot be read: {s}. It is refused rather than skipped — a security policy that fails to parse must not become no policy at all.",
+                .{policy.refusal},
+            ));
+            return 1;
+        };
+        break :blk policy.Gate{
+            .config = opts.policy.apply(base, env),
+            .now = policy.nowSeconds(io),
+            .scope = .update,
+            .allocator = allocator,
+        };
+    };
+
+    // A `package` repository that publishes its own filter lists. `install`
+    // refuses one (`install.zig`, `policy.packageFilterRefusal`); update did not
+    // look, so the same project was screened by one command and not the other.
+    // Composer reads a package repository's lists like any other provider
+    // (`PackageRepository::getFilterLists`), and this tool reads lists only from
+    // a `composer` repository's root document.
+    if (gate.config.malware.blocksIn(gate.scope)) {
+        if (try policy.packageFilterRefusal(allocator, root.repositories)) |why| {
+            prompt.blank();
+            prompt.err(why);
+            return 1;
+        }
+    }
+
+    if (gate.customBlocks()) |custom| {
+        prompt.blank();
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "config.policy declares the custom dependency policy '{s}' with blocking on, and this tool does not fetch or evaluate a policy source document. Proceeding would leave a policy the project believes is in force enforcing nothing, so nothing was resolved. Set \"policy.{s}.block\": false, or run with --no-blocking to proceed without the gate.",
+            .{ custom.list.name, custom.list.name },
+        ));
+        return 1;
+    }
+
+    if (gate.blocksAnything()) {
+        project.loadRepoPolicies(allocator, gate) catch |e| switch (e) {
+            error.PolicyUndecidable => {
+                prompt.blank();
+                prompt.err(project.policy_refusal);
+                return 1;
+            },
+            else => return e,
+        };
+        prompt.item("policy", try policySummary(allocator, gate));
+        try warnUnreachable(allocator, project.unreachable_malware.items, "Filter list data could not be fetched from some sources (ignored per policy.ignore-unreachable); matches may be incomplete:");
+    } else {
+        prompt.item("policy", "nothing blocks — every list is off for this run");
     }
 
     // Warm the metadata cache for everything this resolution is likely to
@@ -647,7 +1496,7 @@ pub fn command(
     {
         var seeds: std.ArrayList([]const u8) = .empty;
         for (roots.items) |r| try seeds.append(allocator, r.name);
-        if (lockfile.read(allocator, io, root_dir) catch null) |lock| {
+        if (lockfile.read(allocator, io, env, root_dir) catch null) |lock| {
             for (lock.packages) |p| {
                 if (util.contains(seeds.items, p.name)) continue;
                 try seeds.append(allocator, p.name);
@@ -656,6 +1505,20 @@ pub fn command(
 
         const started_warm = std.Io.Timestamp.now(io, .awake);
         const warmed = try warmGraph(allocator, io, env, &project, seeds.items);
+
+        // One advisory request per repository for the whole discovered graph,
+        // then the gate goes live and the memo the warm filled is dropped.
+        project.arm(gate, pinNames(allocator, pins) catch &.{});
+        project.loadAdvisories(allocator, warmed.names) catch |e| switch (e) {
+            error.PolicyUndecidable => {
+                prompt.blank();
+                prompt.err(project.policy_refusal);
+                return 1;
+            },
+            else => return e,
+        };
+        try warnUnreachable(allocator, project.unreachable_advisory.items, "Security advisory data could not be fetched from some repositories (ignored per policy.ignore-unreachable); matches may be incomplete:");
+
         const ms = started_warm.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds();
         if (warmed.fetched > 0) {
             prompt.item("metadata", try std.fmt.allocPrint(
@@ -667,12 +1530,18 @@ pub fn command(
     }
 
     const started = std.Io.Timestamp.now(io, .awake);
+    const solver_aliases = try allocator.alloc(solver.RootAlias, root_aliases.len);
+    for (root_aliases, solver_aliases) |ra, *out| {
+        out.* = .{ .name = ra.package, .version = ra.version, .alias_normalized = ra.alias_normalized };
+    }
     const outcome = try solver.solve(allocator, project.pool(), roots.items, .{
         .minimum_stability = floor,
         .prefer_stable = root.prefer_stable or opts.prefer_stable,
         .with_dev = need_dev,
         .prefer_lowest = opts.prefer_lowest,
         .pins = pins,
+        .root_aliases = solver_aliases,
+        .stability_flags = flags,
     });
     const elapsed_ms = started.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds();
 
@@ -680,7 +1549,21 @@ pub fn command(
         .solved => |d| d,
         .unsatisfiable => |c| {
             prompt.blank();
-            prompt.err(try std.fmt.allocPrint(allocator, "No version of {s} satisfies every requirement on it:", .{c.name}));
+            // A version that WOULD have satisfied the constraint and was
+            // withheld by policy is not a missing version. Saying only
+            // "nothing satisfies it" sends the reader looking for a release
+            // that is sitting right there in the repository, so the headline
+            // states BOTH halves when both are true.
+            const withheld = try project.removalsFor(allocator, c.name);
+            prompt.err(if (withheld.len > 0) try std.fmt.allocPrint(
+                allocator,
+                "No version of {s} is both acceptable to every requirement on it and permitted by config.policy:",
+                .{c.name},
+            ) else try std.fmt.allocPrint(
+                allocator,
+                "No version of {s} satisfies every requirement on it:",
+                .{c.name},
+            ));
             for (c.demands) |d| {
                 prompt.muted(try std.fmt.allocPrint(allocator, "    {s} requires {s}", .{ d.origin, d.text }));
             }
@@ -688,17 +1571,48 @@ pub fn command(
                 prompt.blank();
                 prompt.muted(try std.fmt.allocPrint(
                     allocator,
-                    "  available: {s}",
+                    "  available, and permitted: {s}",
                     .{try util.joinList(allocator, c.available)},
                 ));
             } else {
                 prompt.muted("  available: nothing in the pool");
             }
+            try reportRemovals(allocator, &project, c.name);
             return 1;
         },
         .unavailable => |name| {
             prompt.blank();
-            prompt.err(try std.fmt.allocPrint(allocator, "No metadata for {s} — unknown package, or the network is unavailable.", .{name}));
+            // Three claims, and only one of them is "no such package". The
+            // solver folds every pool failure into this one outcome, so the
+            // pool itself is what says which happened.
+            if (project.policy_refusal.len > 0) {
+                prompt.err(project.policy_refusal);
+                return 1;
+            }
+            const withheld = try project.removalsFor(allocator, name);
+            if (withheld.len > 0) {
+                prompt.err(try std.fmt.allocPrint(
+                    allocator,
+                    "Every version of {s} that matches this project's requirements was withheld by config.policy.",
+                    .{name},
+                ));
+                try reportRemovals(allocator, &project, name);
+                return 1;
+            }
+            prompt.err(try std.fmt.allocPrint(
+                allocator,
+                "No repository in this project's pool could serve {s}.",
+                .{name},
+            ));
+            // Which repositories were asked, and which were not — never
+            // collapsed into "no such package". A name that is missing because
+            // the repository holding it was switched off, or filtered out by
+            // `only`/`exclude`, or absent from a repository's own
+            // available-packages list, sends the reader somewhere entirely
+            // different from a typo.
+            for (try project.explainMiss(allocator, name)) |line| {
+                prompt.muted(try std.fmt.allocPrint(allocator, "    {s}", .{line}));
+            }
             return 1;
         },
         .exhausted => |steps| {
@@ -713,13 +1627,64 @@ pub fn command(
         },
     };
 
+    // Composer refuses the whole project when a chosen package declares a bin
+    // that escapes the bin directory, at the transaction, before anything is
+    // written. The per-file skip in bin.zig is the second line of defence.
+    for (decisions) |d| {
+        if (try manifest.binRefusal(allocator, d.name, d.candidate.raw)) |msg| {
+            prompt.err(msg);
+            return 1;
+        }
+    }
+
     prompt.item("resolved", try std.fmt.allocPrint(allocator, "{d} packages in {d}ms", .{ decisions.len, elapsed_ms }));
 
+    // A version withheld on a resolve that SUCCEEDED is the quiet half of this
+    // feature: nothing in the lock records that the pool was narrowed. The
+    // wording stops at what is known -- a withheld version was unavailable to
+    // the resolver -- because most withheld versions are old releases the
+    // solver would never have picked, and claiming "you got an older release"
+    // would be false on exactly the common case (an advisory against a
+    // package's whole 1.x line, resolved on 7.x).
+    if (project.removals.items.len > 0) {
+        prompt.warn(try std.fmt.allocPrint(
+            allocator,
+            "{d} package version(s) were withheld by config.policy and were not available to the resolver.",
+            .{project.removals.items.len},
+        ));
+        // One line per PACKAGE, not per version. A long-lived package with an
+        // advisory against its whole 1.x line contributes twenty-odd versions
+        // to this list, and twenty identical sentences bury the one package
+        // name the reader needs. `ppkg audit` is where the detail belongs.
+        var said: std.ArrayList([]const u8) = .empty;
+        for (project.removals.items) |r| {
+            if (util.contains(said.items, r.name)) continue;
+            try said.append(allocator, r.name);
+            var count: usize = 0;
+            for (project.removals.items) |other| {
+                if (std.ascii.eqlIgnoreCase(other.name, r.name)) count += 1;
+            }
+            prompt.muted(try std.fmt.allocPrint(
+                allocator,
+                "    {s}: {d} version(s) withheld, each because it {s}",
+                .{ r.name, count, try r.describe(allocator) },
+            ));
+        }
+    }
+
+    if (opts.policy.audits(env)) try reportAudit(allocator, &project, decisions, opts.policy.audit_format);
+
     if (opts.write or opts.dry_run) {
-        const code = try writeLock(allocator, io, root_dir, root, decisions, locals.items, opts, cfg);
+        const code = try writeLock(allocator, io, env, root_dir, root, root_aliases, decisions, locals.items, opts, cfg);
         if (code != 0 or opts.dry_run) return code;
         // Only after a lock was actually written. `post-update-cmd` exists to
         // react to a changed dependency set, and a dry run changed nothing.
+        //
+        // Deferred when an install follows: Composer dispatches this at the END
+        // of `Installer::run`, after the autoloader is written, so a hook that
+        // reads the generated autoloader finds one. Firing it here and then
+        // installing put it before the tree it reacts to.
+        if (!opts.post_update_script) return 0;
         const lay = try layout.resolve(allocator, env, root_dir, root);
         return scripts_mod.run(allocator, io, env, lay, .post_update_cmd, opts.scripts);
     }
@@ -733,7 +1698,332 @@ pub fn command(
         return 0;
     }
 
-    return compareToLock(allocator, io, root_dir, decisions);
+    return compareToLock(allocator, io, env, root_dir, decisions);
+}
+
+// ── the policy gate ───────────────────────────────────────────────────────────
+
+/// One line saying which lists are in force, so the operator can see the gate
+/// rather than infer it from a version they did not expect.
+fn policySummary(allocator: std.mem.Allocator, gate: policy.Gate) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var first = true;
+    const lists = [_]struct { on: bool, label: []const u8 }{
+        .{ .on = gate.config.advisories.list.blocksIn(gate.scope), .label = "advisories" },
+        .{ .on = gate.config.abandoned.blocksIn(gate.scope) and gate.config.advisories.list.blocksIn(gate.scope), .label = "abandoned" },
+        .{ .on = gate.config.malware.blocksIn(gate.scope), .label = "malware" },
+        .{ .on = gate.config.cooldown.active(gate.scope), .label = "cooldown" },
+    };
+    for (lists) |l| {
+        if (!l.on) continue;
+        if (!first) try out.appendSlice(allocator, ", ");
+        try out.appendSlice(allocator, l.label);
+        first = false;
+    }
+    if (gate.config.cooldown.active(gate.scope)) {
+        if (gate.config.cooldown.period) |period| {
+            try out.print(allocator, " ({s})", .{try policy.humanDuration(allocator, period)});
+        }
+    }
+    if (first) return "nothing blocks";
+    try out.appendSlice(allocator, " block this run");
+    return out.toOwnedSlice(allocator);
+}
+
+/// The names a partial update holds at the lock.
+///
+/// Composer exempts a locked package from the advisory and cooldown filters:
+/// a run that may not move it cannot act on the finding either, and failing
+/// the command instead would make `update one/package` impossible on a project
+/// with one old advisory anywhere in its tree.
+fn pinNames(allocator: std.mem.Allocator, pins: []const solver.Pin) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (pins) |p| try out.append(allocator, p.name);
+    return out.toOwnedSlice(allocator);
+}
+
+/// Composer's policy sentence, per withheld version: what it is, what to
+/// change, and the switch that turns the whole list off.
+fn reportRemovals(allocator: std.mem.Allocator, project: *const ProjectPool, name: []const u8) !void {
+    const removals = try project.removalsFor(allocator, name);
+    if (removals.len == 0) return;
+    prompt.blank();
+    for (removals) |r| {
+        prompt.muted(try std.fmt.allocPrint(
+            allocator,
+            "    {s} {s} matches, but was NOT loaded: it {s}.",
+            .{ r.name, r.version, try r.describe(allocator) },
+        ));
+        const remedy = r.remedy();
+        if (remedy.len > 0) prompt.muted(try std.fmt.allocPrint(allocator, "      {s}", .{remedy}));
+        prompt.muted(try std.fmt.allocPrint(
+            allocator,
+            "      To turn the policy off entirely, set {s} to false.",
+            .{try r.offSwitch(allocator)},
+        ));
+    }
+}
+
+/// The audit Composer runs after a successful `update`.
+///
+/// It REPORTS and does not change the exit code — recorded from composer
+/// 2.11.2, which prints "Found 1 security vulnerability advisory" and still
+/// exits 0. The data is the advisory list the gate already fetched, so this
+/// costs no request: a finding here is a version the gate deliberately allowed
+/// (because the project ignored it, or `--no-blocking` was passed), which is
+/// precisely what is worth saying out loud.
+fn reportAudit(
+    allocator: std.mem.Allocator,
+    project: *const ProjectPool,
+    decisions: []const solver.Decision,
+    format: policy.AuditFormat,
+) !void {
+    var hits: std.ArrayList(struct { name: []const u8, version: []const u8, finding: policy.Finding }) = .empty;
+    for (decisions) |d| {
+        const findings = project.advisories.get(d.name) orelse continue;
+        for (findings) |f| {
+            if (f.affected.len > 0) {
+                const c = constraint.parse(allocator, f.affected) catch continue;
+                if (!c.accepts(d.candidate.version)) continue;
+            }
+            try hits.append(allocator, .{ .name = d.name, .version = d.candidate.version, .finding = f });
+        }
+    }
+
+    if (format == .json) {
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(allocator, "{\"advisories\":{");
+        var first_pkg = true;
+        for (hits.items, 0..) |h, i| {
+            const new_pkg = i == 0 or !std.mem.eql(u8, hits.items[i - 1].name, h.name);
+            if (new_pkg) {
+                if (!first_pkg) try out.appendSlice(allocator, "],");
+                try out.print(allocator, "\"{s}\":[", .{h.name});
+                first_pkg = false;
+            } else {
+                try out.append(allocator, ',');
+            }
+            try out.print(
+                allocator,
+                "{{\"advisoryId\":\"{s}\",\"packageName\":\"{s}\",\"affectedVersions\":\"{s}\",\"title\":\"{s}\",\"cve\":\"{s}\",\"link\":\"{s}\",\"severity\":\"{s}\"}}",
+                .{ h.finding.id, h.name, h.finding.affected, h.finding.title, h.finding.cve, h.finding.link, h.finding.severity },
+            );
+        }
+        if (!first_pkg) try out.append(allocator, ']');
+        try out.appendSlice(allocator, "}}");
+        prompt.raw(out.items);
+        return;
+    }
+
+    if (hits.items.len == 0) {
+        if (format != .summary) prompt.ok("No security vulnerability advisories found.");
+        return;
+    }
+
+    if (format == .summary) {
+        prompt.warn(try std.fmt.allocPrint(
+            allocator,
+            "Found {d} security vulnerability advisory(ies) affecting the locked set. Run `ppkg audit` for the full list.",
+            .{hits.items.len},
+        ));
+        return;
+    }
+
+    // `plain` and `table` both list every finding; the difference in Composer
+    // is the box drawn around it, and this package's output goes through one
+    // sink that draws no boxes.
+    prompt.section("Security advisories");
+    for (hits.items) |h| {
+        prompt.item(
+            try std.fmt.allocPrint(allocator, "{s} {s}", .{ h.name, h.version }),
+            try std.fmt.allocPrint(allocator, "[{s}] {s}", .{
+                if (h.finding.severity.len > 0) h.finding.severity else "unknown",
+                h.finding.title,
+            }),
+        );
+        if (h.finding.id.len > 0 or h.finding.cve.len > 0) {
+            prompt.muted(try std.fmt.allocPrint(
+                allocator,
+                "      {s}  {s}  ·  affects {s}",
+                .{ h.finding.id, h.finding.cve, h.finding.affected },
+            ));
+        }
+    }
+    prompt.blank();
+}
+
+// ── the composer repositories ─────────────────────────────────────────────────
+
+/// Every version of `name` the repositories THIS PROJECT declares can serve —
+/// declaration order, packagist last, the project's `only`/`exclude` filters
+/// and each repository's own `available-packages` list honoured, and the same
+/// fail-closed rule the resolver uses.
+///
+/// This exists because `require`, `outdated` and anything else that asks "what
+/// versions are there" used to call `packagist.versionsOf(..., .{})` directly,
+/// which asks packagist and nothing else. On a project whose packages come from
+/// a private repository that is the resolver's own band-1 defect one command
+/// over: `require acme/private-lib` either fails on a package the project can
+/// see perfectly well, or finds a PUBLIC package of the same name and writes a
+/// constraint derived from somebody else's release history.
+///
+/// `meta` carries the caller's own options (`dev`, ttl); the repository and
+/// protocol of each remote are filled in per repository.
+pub fn declaredVersionsOf(
+    allocator: std.mem.Allocator,
+    io: Io,
+    root: manifest.Manifest,
+    cache_dir: []const u8,
+    name: []const u8,
+    meta: packagist.Options,
+) ![]const packagist.Candidate {
+    // `ignore_unsupported` is true here: these callers are not about to write a
+    // vendor tree, so a repository this tool cannot model should not stop them
+    // from answering about the ones it can. A repository that cannot be READ is
+    // a different matter and still returns null below.
+    const found = try composerRemotes(allocator, io, root, cache_dir, true);
+    const remotes = (found orelse return packagist.Error.RepositoryUnavailable).remotes;
+
+    var acc: std.ArrayList(packagist.Candidate) = .empty;
+    for (remotes) |*remote| {
+        if (!remote.entry.serves(name)) continue;
+        if (!remote.protocol.serves(name)) continue;
+
+        var opts = meta;
+        opts.repo = remote.protocol.repo;
+        opts.protocol = &remote.protocol;
+
+        const list = packagist.versionsOf(allocator, io, cache_dir, name, opts) catch |e| switch (e) {
+            packagist.Error.MetadataUnavailable, packagist.Error.NotInRepository => continue,
+            // Fail closed, for the same reason the resolver does: a repository
+            // that answered badly must not be stepped over in favour of one
+            // that happens to publish the same name.
+            else => return e,
+        };
+
+        try acc.appendSlice(allocator, list);
+        if (list.len > 0 and remote.entry.canonical) return acc.toOwnedSlice(allocator);
+    }
+
+    if (acc.items.len == 0) return packagist.Error.MetadataUnavailable;
+    return acc.toOwnedSlice(allocator);
+}
+
+const Remotes = struct {
+    remotes: []ProjectPool.Remote,
+    /// How many the PROJECT declared — packagist is not one of them.
+    declared: usize,
+    /// The name the project used to switch packagist off, or empty.
+    ///
+    /// Only an actual `{"packagist.org": false}` sets this. A project that
+    /// declares packagist as an ordinary `composer` repository also suppresses
+    /// the implicit entry, but packagist is then IN the pool — and saying it
+    /// was switched off would be the one thing this field exists to prevent.
+    packagist_disabled_as: []const u8 = "",
+};
+
+/// Discover every declared `composer` repository, in declaration order, and
+/// append the implicit packagist entry last.
+///
+/// Returns null when the run must stop: a repository that cannot be read is
+/// not an incomplete answer, it is a WRONG one waiting to happen — the names
+/// it owns would be looked for on packagist and found there under the same
+/// name. Composer fails the command in the same situation.
+fn composerRemotes(
+    allocator: std.mem.Allocator,
+    io: Io,
+    root: manifest.Manifest,
+    cache_dir: []const u8,
+    ignore_unsupported: bool,
+) !?Remotes {
+    var out: std.ArrayList(ProjectPool.Remote) = .empty;
+    var findings: std.ArrayList(compat.Finding) = .empty;
+    var disabled_as: []const u8 = "";
+    var implicit_suppressed = false;
+    var declared: usize = 0;
+
+    for (root.repositories) |entry| {
+        if (entry.isDisabled()) {
+            // `{"packagist": false}` is the Composer 1 spelling and still
+            // disables `packagist.org` — `Config::disableRepoByName` maps it.
+            if (std.ascii.eqlIgnoreCase(entry.disabled_name, "packagist.org") or
+                std.ascii.eqlIgnoreCase(entry.disabled_name, "packagist"))
+            {
+                disabled_as = entry.disabled_name;
+                implicit_suppressed = true;
+            }
+            continue;
+        }
+        if (entry.kind != .composer or entry.url.len == 0) continue;
+
+        // Declaring packagist explicitly TAKES THE PLACE of the implicit
+        // entry rather than adding a second copy of it — `Config::merge`
+        // disables `packagist.org` by name whenever a `composer` repository
+        // url matches `^https?://(?:[a-z0-9-.]+\.)?packagist.org(/|$)`.
+        if (isPackagistUrl(entry.url)) implicit_suppressed = true;
+
+        const protocol = packagist.discover(allocator, io, cache_dir, entry.url, root_ttl_seconds) catch |e| {
+            prompt.blank();
+            prompt.err(try std.fmt.allocPrint(
+                allocator,
+                "The composer repository '{s}' {s}, fetching its packages.json from {s}. It was never QUERIED — resolving without it would take the packagist package of the same name, so nothing was resolved.",
+                .{ entry.label(), ProjectPool.reasonText(e), entry.url },
+            ));
+            return null;
+        };
+
+        for (try compat.repositoryProtocol(allocator, entry.label(), protocol)) |f| {
+            try findings.append(allocator, f);
+        }
+        // What the repository asks its operator to be told. Printed verbatim;
+        // the `versions` constraint on each bounds which composer versions
+        // should show it, and this is not composer.
+        for (protocol.messages) |m| {
+            prompt.note(try std.fmt.allocPrint(allocator, "{s}: {s}", .{ entry.label(), m }));
+        }
+
+        declared += 1;
+        try out.append(allocator, .{ .entry = entry, .protocol = protocol });
+    }
+
+    if (try reportFindings(allocator, .{ .findings = findings.items }, ignore_unsupported)) |_| return null;
+
+    if (!implicit_suppressed) {
+        try out.append(allocator, .{
+            .entry = .{ .kind = .composer, .url = packagist.default_repo, .name = "packagist.org" },
+            .protocol = .packagist,
+            .implicit = true,
+        });
+    }
+
+    return .{
+        .remotes = try out.toOwnedSlice(allocator),
+        .declared = declared,
+        .packagist_disabled_as = disabled_as,
+    };
+}
+
+/// How long a repository's `packages.json` is trusted, in seconds.
+///
+/// Longer than package metadata: a repository changes its LAYOUT once in its
+/// life, while its package list changes every release. Half a day keeps a
+/// day's work to one request per repository.
+const root_ttl_seconds: i64 = 12 * 3600;
+
+/// `^https?://(?:[a-z0-9-.]+\.)?packagist.org(/|$)` — Composer's own test for
+/// "this declaration IS packagist".
+fn isPackagistUrl(url: []const u8) bool {
+    const rest = if (std.mem.startsWith(u8, url, "https://"))
+        url["https://".len..]
+    else if (std.mem.startsWith(u8, url, "http://"))
+        url["http://".len..]
+    else
+        return false;
+
+    const host_end = std.mem.indexOfAny(u8, rest, "/?") orelse rest.len;
+    const host = rest[0..host_end];
+    return std.ascii.eqlIgnoreCase(host, "packagist.org") or
+        std.ascii.endsWithIgnoreCase(host, ".packagist.org");
 }
 
 fn appendRoot(allocator: std.mem.Allocator, dep: manifest.Dep, out: *std.ArrayList(solver.Requirement)) !void {
@@ -760,11 +2050,16 @@ fn stabilityOf(root: manifest.Manifest) constraint.Stability {
 fn compareToLock(
     allocator: std.mem.Allocator,
     io: Io,
+    env: *EnvMap,
     root_dir: []const u8,
     decisions: []const solver.Decision,
 ) !u8 {
-    const lock = lockfile.read(allocator, io, root_dir) catch {
-        prompt.warn("No composer.lock to compare against.");
+    const lock = lockfile.read(allocator, io, env, root_dir) catch {
+        prompt.warn(try std.fmt.allocPrint(
+            allocator,
+            "No {s} to compare against.",
+            .{try rootfile.lockName(allocator, env)},
+        ));
         return 1;
     };
 
@@ -772,7 +2067,11 @@ fn compareToLock(
     var differing: usize = 0;
     var missing: usize = 0;
 
-    prompt.section("Against composer.lock");
+    prompt.section(try std.fmt.allocPrint(
+        allocator,
+        "Against {s}",
+        .{try rootfile.lockName(allocator, env)},
+    ));
 
     for (decisions) |d| {
         var found: ?lockfile.Package = null;
@@ -824,28 +2123,33 @@ fn compareToLock(
 
 // ── writing the lock ──────────────────────────────────────────────────────────
 
-/// Turn a resolution into composer.lock.
+/// Turn a resolution into the root project's lock.
 fn writeLock(
     allocator: std.mem.Allocator,
     io: Io,
+    env: *EnvMap,
     root_dir: []const u8,
     root: manifest.Manifest,
+    root_aliases: []const manifest.RootAlias,
     decisions: []const solver.Decision,
     locals: []const ProjectPool.Local,
     opts: Options,
     /// The merged `config`, for `lock`.
     cfg: settings.Settings,
 ) !u8 {
-    // The hash is taken over the composer.json ON DISK, not over the parsed
-    // manifest: it is a fingerprint of the file's bytes-as-decoded, and any
-    // field this package does not model still participates in it.
-    const json_path = try std.fs.path.join(allocator, &.{ root_dir, "composer.json" });
+    const mname = rootfile.manifestName(env);
+    const lname = try rootfile.lockName(allocator, env);
+
+    // The hash is taken over the manifest ON DISK, not over the parsed one: it
+    // is a fingerprint of the file's bytes-as-decoded, and any field this
+    // package does not model still participates in it.
+    const json_path = try rootfile.manifestPath(allocator, env, root_dir);
     const json_source = Dir.cwd().readFileAlloc(io, json_path, allocator, .limited(8 * 1024 * 1024)) catch {
-        prompt.err("composer.json could not be read.");
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} could not be read.", .{mname}));
         return 1;
     };
     const hash = contenthash.of(allocator, json_source) catch {
-        prompt.err("composer.json could not be parsed.");
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} could not be parsed.", .{mname}));
         return 1;
     };
 
@@ -864,12 +2168,19 @@ fn writeLock(
             .raw = d.candidate.raw,
             // `notification-url` belongs to the REPOSITORY, not to the
             // package, so it is applied here rather than read from the
-            // metadata — and only for a package packagist actually served. A
-            // git remote, an inline definition and a path checkout each get
-            // none, which is what Composer writes and what this used to get
-            // wrong for every vcs package in a lock.
+            // metadata — and only for a package a composer repository actually
+            // served. A git remote, an inline definition and a path checkout
+            // each get none, which is what Composer writes and what this used
+            // to get wrong for every vcs package in a lock.
+            //
+            // Which repository matters: the url comes from that repository's
+            // `notify-batch`, so a private Satis that declares none leaves the
+            // field out. Stamping packagist's url there would claim packagist
+            // served a package it has never seen.
             .notification_url = if (isLocalName(locals, d.name) or d.candidate.origin != .packagist)
                 null
+            else if (d.candidate.notify_url) |declared|
+                (if (declared.len > 0) declared else null)
             else
                 packagist.notification_url,
         };
@@ -895,6 +2206,7 @@ fn writeLock(
             try depMap(allocator, root.config_platform)
         else
             null,
+        .aliases = try lockAliases(allocator, root_aliases, decisions),
     };
 
     const rendered = try lockwrite.render(allocator, data);
@@ -905,20 +2217,24 @@ fn writeLock(
     }
     prompt.item("content-hash", hash);
 
-    const lock_path = try std.fs.path.join(allocator, &.{ root_dir, "composer.lock" });
+    const lock_path = try rootfile.lockPath(allocator, env, root_dir);
 
     if (opts.dry_run) {
         const existing = Dir.cwd().readFileAlloc(io, lock_path, allocator, .limited(64 * 1024 * 1024)) catch "";
         prompt.blank();
         if (existing.len > 0 and std.mem.eql(u8, existing, rendered)) {
-            prompt.ok("composer.lock is already exactly this.");
+            prompt.ok(try std.fmt.allocPrint(allocator, "{s} is already exactly this.", .{lname}));
         } else if (existing.len == 0) {
-            prompt.note(try std.fmt.allocPrint(allocator, "Would create composer.lock ({d} bytes).", .{rendered.len}));
+            prompt.note(try std.fmt.allocPrint(
+                allocator,
+                "Would create {s} ({d} bytes).",
+                .{ lname, rendered.len },
+            ));
         } else {
             prompt.note(try std.fmt.allocPrint(
                 allocator,
-                "Would rewrite composer.lock ({d} → {d} bytes).",
-                .{ existing.len, rendered.len },
+                "Would rewrite {s} ({d} → {d} bytes).",
+                .{ lname, existing.len, rendered.len },
             ));
         }
         prompt.outro("dry run — nothing was written");
@@ -929,18 +2245,22 @@ fn writeLock(
     // one anyway adds a file to their repository, and the next `git status` is
     // where they would find out.
     if (!cfg.writesLock()) {
-        prompt.note("config.lock is false — composer.lock was resolved but not written.");
+        prompt.note(try std.fmt.allocPrint(
+            allocator,
+            "config.lock is false — {s} was resolved but not written.",
+            .{lname},
+        ));
         prompt.outro("resolved");
         return 0;
     }
 
     util.writeFileAtomic(io, lock_path, rendered) catch {
-        prompt.err("composer.lock could not be written.");
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} could not be written.", .{lname}));
         return 1;
     };
 
     prompt.blank();
-    prompt.ok("composer.lock written.");
+    prompt.ok(try std.fmt.allocPrint(allocator, "{s} written.", .{lname}));
     prompt.note("Run `ppkg install` to bring vendor/ in line with it.");
     prompt.outro(try std.fmt.allocPrint(allocator, "{d} bytes", .{rendered.len}));
     return 0;
@@ -1009,6 +2329,76 @@ fn isLocalName(locals: []const ProjectPool.Local, name: []const u8) bool {
     return false;
 }
 
+/// `composer.lock` `aliases`, as `LockTransaction::getAliases` selects them.
+///
+/// Composer keeps a root alias when some package of that name is in the
+/// result as an AliasPackage, which happens when a decided version equals the
+/// alias's source. Then EVERY root alias for that name is kept, in the order
+/// `usort` leaves them by package name. `setLockData` writes a default-branch
+/// source as `9999999-dev`.
+fn lockAliases(
+    allocator: std.mem.Allocator,
+    root_aliases: []const manifest.RootAlias,
+    decisions: []const solver.Decision,
+) ![]const std.json.Value {
+    var keep: std.ArrayList(manifest.RootAlias) = .empty;
+    for (root_aliases) |ra| {
+        var in_result = false;
+        for (decisions) |d| {
+            if (!std.ascii.eqlIgnoreCase(d.name, ra.package)) continue;
+            if (std.mem.eql(u8, d.candidate.version_normalized, ra.version)) in_result = true;
+        }
+        if (!in_result) continue;
+        try keep.append(allocator, ra);
+    }
+    // Every alias of a kept package is written, not only the one that matched.
+    var out: std.ArrayList(std.json.Value) = .empty;
+    for (root_aliases) |ra| {
+        var named = false;
+        for (keep.items) |k| {
+            if (std.mem.eql(u8, k.package, ra.package)) named = true;
+        }
+        if (!named) continue;
+        var obj: std.json.ObjectMap = .empty;
+        const branch_default = std.mem.eql(u8, ra.version, "dev-master") or
+            std.mem.eql(u8, ra.version, "dev-trunk") or
+            std.mem.eql(u8, ra.version, "dev-default");
+        try obj.put(allocator, "package", .{ .string = ra.package });
+        try obj.put(allocator, "version", .{ .string = if (branch_default) "9999999-dev" else ra.version });
+        try obj.put(allocator, "alias", .{ .string = ra.alias });
+        try obj.put(allocator, "alias_normalized", .{ .string = ra.alias_normalized });
+        try out.append(allocator, .{ .object = obj });
+    }
+    std.mem.sort(std.json.Value, out.items, {}, aliasNameLess);
+    return out.toOwnedSlice(allocator);
+}
+
+fn aliasNameLess(_: void, a: std.json.Value, b: std.json.Value) bool {
+    return std.mem.order(u8, a.object.get("package").?.string, b.object.get("package").?.string) == .lt;
+}
+
+/// `stability-flags` as the solver consumes them, one entry per package name,
+/// keyed lowercase as `RootPackageLoader` keys them.
+fn stabilityFlagList(allocator: std.mem.Allocator, root: manifest.Manifest) ![]const solver.StabilityFlag {
+    var out: std.ArrayList(solver.StabilityFlag) = .empty;
+    for ([_][]const manifest.Dep{ root.require, root.require_dev }) |list| {
+        for (list) |dep| {
+            if (dep.isPlatform()) continue;
+            const flag = flagFor(dep.constraint) orelse continue;
+            const name = try std.ascii.allocLowerString(allocator, dep.name);
+            // A package named twice keeps the LOWEST number.
+            var found = false;
+            for (out.items) |*f| {
+                if (!std.mem.eql(u8, f.name, name)) continue;
+                found = true;
+                if (flag < f.number) f.number = flag;
+            }
+            if (!found) try out.append(allocator, .{ .name = name, .number = flag });
+        }
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 /// `stability-flags` — per-package floors declared inside a constraint.
 ///
 /// Transcribed from `RootPackageLoader::extractStabilityFlags`. Two rules, and
@@ -1023,42 +2413,19 @@ fn isLocalName(locals: []const ProjectPool.Local, name: []const u8) bool {
 /// and rewrites the file when it differs, so an incorrect flag means every
 /// `composer install` reports the lock as out of date.
 fn stabilityFlags(allocator: std.mem.Allocator, root: manifest.Manifest) !std.json.Value {
-    var obj: std.json.ObjectMap = .empty;
-
-    var names: std.ArrayList([]const u8) = .empty;
-    var flags: std.ArrayList(i64) = .empty;
-
-    for ([_][]const manifest.Dep{ root.require, root.require_dev }) |list| {
-        for (list) |dep| {
-            if (dep.isPlatform()) continue;
-            const flag = flagFor(dep.constraint) orelse continue;
-
-            // A package named twice keeps the LOWEST number, i.e. the most
-            // stable floor already recorded.
-            var found = false;
-            for (names.items, 0..) |n, i| {
-                if (!std.ascii.eqlIgnoreCase(n, dep.name)) continue;
-                found = true;
-                if (flag < flags.items[i]) flags.items[i] = flag;
-            }
-            if (!found) {
-                try names.append(allocator, dep.name);
-                try flags.append(allocator, flag);
-            }
-        }
-    }
-
-    const order = try allocator.dupe([]const u8, names.items);
+    const list = try stabilityFlagList(allocator, root);
+    const order = try allocator.alloc([]const u8, list.len);
+    for (list, order) |f, *o| o.* = f.name;
     std.mem.sort([]const u8, order, {}, lessBytes);
 
+    var obj: std.json.ObjectMap = .empty;
     for (order) |name| {
-        for (names.items, flags.items) |n, f| {
-            if (!std.mem.eql(u8, n, name)) continue;
-            try obj.put(allocator, name, .{ .integer = f });
+        for (list) |f| {
+            if (!std.mem.eql(u8, f.name, name)) continue;
+            try obj.put(allocator, name, .{ .integer = f.number });
             break;
         }
     }
-
     return .{ .object = obj };
 }
 
@@ -1083,9 +2450,19 @@ fn flagFor(text: []const u8) ?i64 {
     var alternatives = std.mem.splitSequence(u8, text, "||");
     while (alternatives.next()) |alt| {
         var parts = std.mem.tokenizeAny(u8, alt, ", \t");
+        // `<source> as <alias>`: rule 2 reads the source only, as Composer's
+        // `preg_replace('{^([^,\s@]+) as .+$}')` does. Rule 1 still sees the
+        // whole constraint.
+        var in_alias = false;
         while (parts.next()) |raw| {
             const part = std.mem.trim(u8, raw, " \t");
             if (part.len == 0) continue;
+            if (std.mem.eql(u8, part, "as")) {
+                in_alias = true;
+                continue;
+            }
+            const alias_token = in_alias;
+            in_alias = false;
 
             // Rule 1: an explicit `@stability` suffix.
             if (std.mem.lastIndexOfScalar(u8, part, '@')) |at| {
@@ -1104,6 +2481,7 @@ fn flagFor(text: []const u8) ?i64 {
             }
 
             // Rule 2: a bare token whose own stability is not stable.
+            if (alias_token) continue;
             if (std.mem.indexOfAny(u8, part, "<>=!~^*") != null) continue;
             const v = constraint.parseVersion(part) orelse continue;
             const n = stabilityNumber(v.stability);
@@ -1120,10 +2498,29 @@ fn flagFor(text: []const u8) ?i64 {
 /// Returns an exit code when the run must not continue, `null` to proceed.
 pub fn reportCompat(
     allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    root_dir: []const u8,
     root: manifest.Manifest,
     ignore_unsupported: bool,
 ) !?u8 {
-    const report = try compat.audit(allocator, root);
+    // `auditCheckout`, not `audit`: the findings that need the checkout and the
+    // auth files — the root-version guess, a `forgejo-token` shape, an unwired
+    // script event, a cache key — are exactly the ones a project most needs to
+    // hear BEFORE a lock is written. `audit` alone parses them and reaches no
+    // caller, which is the "parsed is not honoured" failure the rules name.
+    return reportFindings(allocator, try compat.auditCheckout(allocator, io, env, root_dir, root), ignore_unsupported);
+}
+
+/// Print a report and stop when it blocks. The same gate is used twice: once
+/// for what the manifest declares, and once for what a repository's own
+/// `packages.json` turns out to declare — which is not knowable until it has
+/// been fetched, and must still be heard before a lock is written.
+fn reportFindings(
+    allocator: std.mem.Allocator,
+    report: compat.Report,
+    ignore_unsupported: bool,
+) !?u8 {
     if (report.findings.len == 0) return null;
 
     prompt.blank();
@@ -1148,7 +2545,15 @@ pub fn reportCompat(
 
 // ── warming the whole closure, in waves ───────────────────────────────────────
 
-const Warmed = struct { fetched: usize, waves: usize };
+const Warmed = struct {
+    fetched: usize,
+    waves: usize,
+    /// Every package name the closure walk touched.
+    ///
+    /// The policy gate needs them: one advisory request per repository for the
+    /// whole graph, instead of one per package as the solver stumbles into them.
+    names: []const []const u8 = &.{},
+};
 
 /// Fetch metadata for the transitive closure of `seeds`, a level at a time.
 ///
@@ -1185,7 +2590,32 @@ fn warmGraph(
     const max_waves = 12;
 
     while (pending.items.len > 0 and waves < max_waves) : (waves += 1) {
-        fetched += packagist.warm(allocator, io, project.cache_dir, pending.items, project.meta, workers);
+        // Per repository, and only for the names it may actually hold.
+        //
+        // A repository that published an `available-packages` list is asked
+        // about exactly its own names, which is the private-repository case
+        // and costs no 404s. A repository that published no list is NOT
+        // warmed: warming it would mean one speculative request per package in
+        // the graph against a server that has three of them. Those lookups
+        // happen during the search instead, where they are memoised.
+        for (project.remotes) |*remote| {
+            var mine: std.ArrayList([]const u8) = .empty;
+            for (pending.items) |name| {
+                if (!remote.entry.serves(name)) continue;
+                if (!remote.protocol.serves(name)) continue;
+                if (!remote.implicit and !remote.protocol.has_available_list) continue;
+                try mine.append(allocator, name);
+            }
+            if (mine.items.len == 0) continue;
+            fetched += packagist.warm(
+                allocator,
+                io,
+                project.cache_dir,
+                mine.items,
+                project.metaFor(remote),
+                workers,
+            );
+        }
 
         var next: std.ArrayList([]const u8) = .empty;
         for (pending.items) |name| {
@@ -1207,5 +2637,382 @@ fn warmGraph(
         pending = next;
     }
 
-    return .{ .fetched = fetched, .waves = waves };
+    return .{ .fetched = fetched, .waves = waves, .names = seen.items };
+}
+
+// ── tests ─────────────────────────────────────────────────────────────────────
+
+const testing = std.testing;
+
+/// A pool with no path, package, artifact or vcs entries and a cache seeded by
+/// hand, so every lookup is answered from disk and nothing touches a network.
+const PoolFixture = struct {
+    arena: std.heap.ArenaAllocator,
+    threaded: std.Io.Threaded,
+    tmp: std.testing.TmpDir,
+    cache: []const u8,
+    pool: ProjectPool,
+
+    fn init(backing: std.mem.Allocator) !*PoolFixture {
+        const self = try backing.create(PoolFixture);
+        self.* = .{
+            .arena = std.heap.ArenaAllocator.init(backing),
+            .threaded = .init(backing, .{}),
+            .tmp = std.testing.tmpDir(.{}),
+            .cache = "",
+            .pool = undefined,
+        };
+        const a = self.arena.allocator();
+        // `tmpDir` roots itself under the local cache; the sub-path is the only
+        // handle on it the Io.Dir API exposes.
+        self.cache = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", &self.tmp.sub_path });
+        self.pool = .{
+            .io = self.threaded.io(),
+            .allocator = a,
+            .root_dir = self.cache,
+            .cache_dir = self.cache,
+            .locals = &.{},
+            .meta = .{},
+        };
+        return self;
+    }
+
+    fn deinit(self: *PoolFixture, backing: std.mem.Allocator) void {
+        self.tmp.cleanup();
+        self.threaded.deinit();
+        self.arena.deinit();
+        backing.destroy(self);
+    }
+
+    fn allocator(self: *PoolFixture) std.mem.Allocator {
+        return self.arena.allocator();
+    }
+
+    /// Write a p2 metadata document where `repo`'s cache key points, so a
+    /// lookup against that repository reads it instead of fetching.
+    fn seed(self: *PoolFixture, repo: []const u8, name: []const u8, version: []const u8) !void {
+        const a = self.arena.allocator();
+        const io = self.threaded.io();
+        const dir = try std.fs.path.join(a, &.{ self.cache, "metadata" });
+        try Dir.cwd().createDirPath(io, dir);
+
+        const flat = try a.dupe(u8, name);
+        for (flat) |*c| if (c.* == '/') {
+            c.* = '-';
+        };
+
+        // The default repository keeps the bare filename; every other
+        // repository is keyed by its url, which is what stops two repositories
+        // serving one name from sharing a cache entry.
+        const file = if (std.mem.eql(u8, repo, packagist.default_repo))
+            try std.fmt.allocPrint(a, "{s}.json", .{flat})
+        else blk: {
+            var slug: std.ArrayList(u8) = .empty;
+            var last_dash = false;
+            for (repo) |c| {
+                if (std.ascii.isAlphanumeric(c) or c == '.' or c == '-') {
+                    try slug.append(a, std.ascii.toLower(c));
+                    last_dash = false;
+                } else if (!last_dash) {
+                    try slug.append(a, '-');
+                    last_dash = true;
+                }
+            }
+            break :blk try std.fmt.allocPrint(a, "{s}-{s}.json", .{ slug.items, flat });
+        };
+
+        const body = try std.fmt.allocPrint(a,
+            \\{{"packages":{{"{s}":[{{"name":"{s}","version":"{s}","type":"library"}}]}}}}
+        , .{ name, name, version });
+        try util.writeFileAtomic(io, try std.fs.path.join(a, &.{ dir, file }), body);
+    }
+
+    fn remote(self: *PoolFixture, entry: manifest.Repo, protocol: packagist.Protocol) !*ProjectPool.Remote {
+        const a = self.arena.allocator();
+        var list: std.ArrayList(ProjectPool.Remote) = .empty;
+        try list.appendSlice(a, self.pool.remotes);
+        try list.append(a, .{ .entry = entry, .protocol = protocol });
+        self.pool.remotes = try list.toOwnedSlice(a);
+        return @constCast(&self.pool.remotes[self.pool.remotes.len - 1]);
+    }
+
+    /// The implicit packagist entry, appended last exactly as `command` does.
+    fn withPackagist(self: *PoolFixture) !void {
+        _ = try self.remote(
+            .{ .kind = .composer, .url = packagist.default_repo, .name = "packagist.org" },
+            .packagist,
+        );
+    }
+
+    fn versions(self: *PoolFixture, name: []const u8) ![]const []const u8 {
+        const a = self.arena.allocator();
+        const got = try self.pool.pool().candidates(a, name);
+        var out: std.ArrayList([]const u8) = .empty;
+        for (got) |c| try out.append(a, c.version);
+        return out.toOwnedSlice(a);
+    }
+};
+
+test "a declared composer repository is searched BEFORE packagist" {
+    const fx = try PoolFixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+
+    const private = "https://satis.example";
+    try fx.seed(private, "acme/lib", "9.9.9");
+    try fx.seed(packagist.default_repo, "acme/lib", "1.0.0");
+
+    _ = try fx.remote(
+        .{ .kind = .composer, .url = private, .name = "private" },
+        .{ .repo = private, .metadata_url = "https://satis.example/p2/%package%.json", .discovered = true },
+    );
+    try fx.withPackagist();
+
+    // The whole defect this exists to close: before the pool knew about
+    // declared composer repositories, this lookup returned 1.0.0 from
+    // packagist and the lock recorded a package from an origin the project
+    // never named.
+    const got = try fx.versions("acme/lib");
+    try testing.expectEqual(@as(usize, 1), got.len);
+    try testing.expectEqualStrings("9.9.9", got[0]);
+}
+
+test "a non-canonical repository merges with the ones below it" {
+    const fx = try PoolFixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+
+    const private = "https://satis.example";
+    try fx.seed(private, "acme/lib", "9.9.9");
+    try fx.seed(packagist.default_repo, "acme/lib", "1.0.0");
+
+    // `"canonical": false` — `FilterRepository::loadPackages` empties
+    // `namesFound`, so `PoolBuilder` keeps asking the repositories below and
+    // the pool holds the union. Recorded against composer 2.11.2 with two
+    // local repositories serving one name: the lower one's newer version won.
+    _ = try fx.remote(
+        .{ .kind = .composer, .url = private, .name = "private", .canonical = false },
+        .{ .repo = private, .discovered = true },
+    );
+    try fx.withPackagist();
+
+    const got = try fx.versions("acme/lib");
+    try testing.expectEqual(@as(usize, 2), got.len);
+    try testing.expectEqualStrings("9.9.9", got[0]);
+    try testing.expectEqualStrings("1.0.0", got[1]);
+}
+
+test "only and exclude decide which repository is asked at all" {
+    const fx = try PoolFixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+
+    const private = "https://satis.example";
+    try fx.seed(private, "acme/lib", "9.9.9");
+    try fx.seed(packagist.default_repo, "acme/lib", "1.0.0");
+
+    // `only` names what this repository may serve, and `acme/lib` is not in
+    // it — so the repository is skipped even though it HOLDS the package, and
+    // packagist answers. Composer 2.11.2 does the same (verified).
+    _ = try fx.remote(
+        .{ .kind = .composer, .url = private, .name = "private", .only = &.{"other/*"} },
+        .{ .repo = private, .discovered = true },
+    );
+    try fx.withPackagist();
+
+    const only = try fx.versions("acme/lib");
+    try testing.expectEqual(@as(usize, 1), only.len);
+    try testing.expectEqualStrings("1.0.0", only[0]);
+
+    // And the same through `exclude`, which is the other spelling of it.
+    const fx2 = try PoolFixture.init(testing.allocator);
+    defer fx2.deinit(testing.allocator);
+    try fx2.seed(private, "acme/lib", "9.9.9");
+    try fx2.seed(packagist.default_repo, "acme/lib", "1.0.0");
+    _ = try fx2.remote(
+        .{ .kind = .composer, .url = private, .name = "private", .exclude = &.{"acme/lib"} },
+        .{ .repo = private, .discovered = true },
+    );
+    try fx2.withPackagist();
+
+    const excluded = try fx2.versions("acme/lib");
+    try testing.expectEqual(@as(usize, 1), excluded.len);
+    try testing.expectEqualStrings("1.0.0", excluded[0]);
+}
+
+test "a repository's own available-packages list keeps a name out of it" {
+    const fx = try PoolFixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+
+    const private = "https://satis.example";
+    // The metadata is THERE, in the cache, under the private repository's key.
+    try fx.seed(private, "acme/lib", "9.9.9");
+    try fx.seed(packagist.default_repo, "acme/lib", "1.0.0");
+
+    _ = try fx.remote(
+        .{ .kind = .composer, .url = private, .name = "private" },
+        .{
+            .repo = private,
+            .available = &.{"acme/other"},
+            .has_available_list = true,
+            .discovered = true,
+        },
+    );
+    try fx.withPackagist();
+
+    // Composer skips the lookup entirely when the name is outside the
+    // published list, and the package is NOT found there even though a
+    // metadata document for it exists — recorded against a local server's
+    // access log, which showed one request for packages.json and none for the
+    // package.
+    const got = try fx.versions("acme/lib");
+    try testing.expectEqual(@as(usize, 1), got.len);
+    try testing.expectEqualStrings("1.0.0", got[0]);
+}
+
+test "packagist switched off is not in the pool, and the failure says so" {
+    const fx = try PoolFixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+
+    // Packagist's metadata is cached and complete. The only thing stopping it
+    // being used is the project's `{"packagist.org": false}` — which is the
+    // point: a disable that falls back is not a disable.
+    try fx.seed(packagist.default_repo, "acme/lib", "1.0.0");
+    fx.pool.packagist_disabled_as = "packagist.org";
+
+    try testing.expectError(
+        packagist.Error.MetadataUnavailable,
+        fx.pool.pool().candidates(fx.allocator(), "acme/lib"),
+    );
+
+    // And the report names the repository that was switched off rather than
+    // claiming the package does not exist.
+    const lines = try fx.pool.explainMiss(fx.allocator(), "acme/lib");
+    try testing.expectEqual(@as(usize, 1), lines.len);
+    try testing.expect(std.mem.indexOf(u8, lines[0], "packagist.org") != null);
+    try testing.expect(std.mem.indexOf(u8, lines[0], "NEVER queried") != null);
+}
+
+test "a miss distinguishes 'queried and empty' from 'never asked'" {
+    const fx = try PoolFixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+
+    const private = "https://satis.example";
+    _ = try fx.remote(
+        .{ .kind = .composer, .url = private, .name = "private", .only = &.{"private/*"} },
+        .{ .repo = private, .discovered = true },
+    );
+    try fx.withPackagist();
+
+    const lines = try fx.pool.explainMiss(fx.allocator(), "acme/lib");
+    try testing.expectEqual(@as(usize, 2), lines.len);
+    // The filtered one was not consulted, and the line says which list did it.
+    try testing.expect(std.mem.indexOf(u8, lines[0], "not consulted") != null);
+    try testing.expect(std.mem.indexOf(u8, lines[0], "`only`") != null);
+    // Packagist WAS asked and has no such package — a different claim.
+    try testing.expect(std.mem.indexOf(u8, lines[1], "queried, and has no package") != null);
+}
+
+test "a package repository's filters are honoured per declared entry" {
+    const fx = try PoolFixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+    const a = fx.allocator();
+
+    try fx.seed(packagist.default_repo, "acme/lib", "1.0.0");
+
+    var obj: std.json.ObjectMap = .empty;
+    try obj.put(a, "name", .{ .string = "acme/lib" });
+    try obj.put(a, "version", .{ .string = "7.7.7" });
+    const inline_candidate: packagist.Candidate = .{
+        .name = "acme/lib",
+        .version = "7.7.7",
+        .version_normalized = "7.7.7.0",
+        .origin = .declared,
+        .raw = .{ .object = obj },
+    };
+
+    // An inline `package` entry that EXCLUDES the very name it declares: the
+    // declaration is then dead and packagist answers. Nonsense to write, and
+    // exactly the shape that proves the filter is applied to this kind too
+    // rather than only to composer repositories.
+    fx.pool.groups = &.{.{
+        .entry = .{ .kind = .package, .url = "", .name = "inline", .exclude = &.{"acme/lib"} },
+        .candidates = &.{inline_candidate},
+    }};
+    try fx.withPackagist();
+
+    const got = try fx.versions("acme/lib");
+    try testing.expectEqual(@as(usize, 1), got.len);
+    try testing.expectEqualStrings("1.0.0", got[0]);
+}
+
+test "a lock entry's notification-url comes from the repository that served it" {
+    const fx = try PoolFixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+
+    const private = "https://satis.example";
+    try fx.seed(private, "acme/lib", "9.9.9");
+    _ = try fx.remote(
+        .{ .kind = .composer, .url = private, .name = "private" },
+        .{ .repo = private, .discovered = true },
+    );
+
+    // A private repository that declares no `notify-batch` must leave the
+    // field out of the lock. Stamping packagist's url there claims packagist
+    // served a package it has never seen.
+    const got = try fx.pool.pool().candidates(fx.allocator(), "acme/lib");
+    try testing.expectEqualStrings("", got[0].notify_url.?);
+
+    // Packagist's own root file declares one, and it is the string that has
+    // always been written (fetched and compared 2026-12-11).
+    const fx2 = try PoolFixture.init(testing.allocator);
+    defer fx2.deinit(testing.allocator);
+    try fx2.seed(packagist.default_repo, "acme/lib", "1.0.0");
+    try fx2.withPackagist();
+    const public = try fx2.pool.pool().candidates(fx2.allocator(), "acme/lib");
+    try testing.expectEqualStrings(packagist.notification_url, public[0].notify_url.?);
+}
+
+test "declaring packagist explicitly replaces the implicit entry" {
+    // `Config::merge` disables `packagist.org` by name whenever a `composer`
+    // repository url matches its own regexp — so the declaration takes the
+    // place of the implicit entry instead of adding a second copy of it.
+    try testing.expect(isPackagistUrl("https://repo.packagist.org"));
+    try testing.expect(isPackagistUrl("https://packagist.org/"));
+    try testing.expect(isPackagistUrl("http://repo.packagist.org/p2/"));
+    try testing.expect(!isPackagistUrl("https://packagist.org.evil.example/"));
+    try testing.expect(!isPackagistUrl("https://satis.example"));
+    try testing.expect(!isPackagistUrl("/local/path"));
+}
+
+test "a repository that answers badly stops the search instead of falling through" {
+    const fx = try PoolFixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+
+    // Packagist HAS a package of this name, cached and ready.
+    try fx.seed(packagist.default_repo, "acme/lib", "1.0.0");
+
+    // The private repository publishes that it holds `acme/lib` and then
+    // cannot serve it — nothing cached, and plain HTTP to a non-local host is
+    // refused by `fetch` before a socket is opened. That is a broken
+    // repository, not an absent package, so taking packagist's copy would be
+    // installing somebody else's code under a name the project expected from
+    // here.
+    _ = try fx.remote(
+        .{ .kind = .composer, .url = "http://private.example", .name = "private" },
+        .{
+            .repo = "http://private.example",
+            .available = &.{"acme/lib"},
+            .has_available_list = true,
+            .discovered = true,
+        },
+    );
+    try fx.withPackagist();
+
+    try testing.expectError(
+        packagist.Error.RepositoryUnavailable,
+        fx.pool.pool().candidates(fx.allocator(), "acme/lib"),
+    );
+
+    const lines = try fx.pool.explainMiss(fx.allocator(), "acme/lib");
+    try testing.expectEqual(@as(usize, 1), lines.len);
+    try testing.expect(std.mem.indexOf(u8, lines[0], "private") != null);
+    try testing.expect(std.mem.indexOf(u8, lines[0], "STOPPED") != null);
 }

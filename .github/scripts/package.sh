@@ -67,16 +67,28 @@ done
 
 cp install.sh install.ps1 "$OUT/"
 
-# One checksum file covering every asset, installers included. Both installers
-# refuse an archive that does not match it.
-(
-  cd "$OUT"
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum -- * > SHA256SUMS
-  else
-    shasum -a 256 -- * > SHA256SUMS
-  fi
-)
+# ── the OS-native installers ────────────────────────────────────────────────
+#
+# .deb / .rpm / .msi / .exe, built from the archives just written — so the
+# binary a .deb installs is byte-identical to the one in the tarball. The .pkg
+# needs macOS and is built by the release's own macOS job.
+#
+# ON by default, because a release that quietly ships without installers is
+# worse than one that fails to build. PPKG_SKIP_NATIVE=1 is the documented way
+# out for a local run with none of the tools installed.
+if [ "${PPKG_SKIP_NATIVE:-0}" = 1 ]; then
+  echo
+  echo "native installers: SKIPPED (PPKG_SKIP_NATIVE=1)"
+else
+  echo
+  bash "$ROOT/.github/scripts/package-native.sh" "$VERSION" "$OUT" deb rpm msi exe
+fi
+
+# One checksum file covering every asset, installers included. Both install
+# scripts refuse an archive that does not match it. Written LAST — and written
+# again by the release after its macOS job adds the .pkg, which is why it is its
+# own script rather than a few lines here.
+bash "$ROOT/.github/scripts/checksums.sh" "$OUT" >/dev/null
 
 echo
 echo "dist: $OUT"

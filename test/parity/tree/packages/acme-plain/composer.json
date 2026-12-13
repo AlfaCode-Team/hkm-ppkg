@@ -1,0 +1,6 @@
+{
+    "name": "acme/plain",
+    "version": "1.0.0",
+    "type": "library",
+    "autoload": { "psr-4": { "Acme\\Plain\\": "src/" } }
+}

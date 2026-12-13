@@ -1,0 +1,19 @@
+{
+    "name": "acme/skips",
+    "description": "every declared bin Composer refuses to install a launcher for",
+    "license": "MIT",
+    "repositories": [
+        {
+            "type": "path",
+            "url": "pkgs/dir"
+        },
+        {
+            "type": "path",
+            "url": "pkgs/gone"
+        }
+    ],
+    "require": {
+        "acme/dir": "1.0.0",
+        "acme/gone": "1.0.0"
+    }
+}

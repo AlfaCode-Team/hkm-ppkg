@@ -1,0 +1,56 @@
+Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-13.
+Regenerate with ./run.sh --record.
+
+install: exit status                                           ok (0)
+install: diff -r of the two vendor trees                       ok
+install: autoload_namespaces.php                               ok
+install: autoload_classmap.php                                 ok
+install: autoload_files.php                                    ok
+install: autoload_psr4.php                                     ok
+install: the plugin's psr-4 rule is in autoload_psr4.php       ok (yes)
+install: a class under the plugin's rule loads                 ok (loads)
+install: EVIDENCE-pre.txt                                      ok
+install: EVIDENCE-post.txt                                     ok
+install: EVIDENCE-install.txt                                  ok
+install: the events the plugin saw, in order                   ok
+install: that order                                            activate,pre-autoload-dump,post-autoload-dump,post-install-cmd
+install: post-update-cmd did NOT fire                          ok (absent)
+update: exit status                                            ok (0)
+update: the events the plugin saw, in order                    ok
+update: that order                                             activate,pre-autoload-dump,post-autoload-dump,post-update-cmd
+update: EVIDENCE-update.txt                                    ok
+update: post-install-cmd did NOT fire                          ok (absent)
+allow-plugins rule-true: exit status                           ok (0)
+allow-plugins rule-true: events                                ok (activate,pre-autoload-dump,post-autoload-dump,post-install-cmd)
+allow-plugins rule-false: exit status                          ok (0)
+allow-plugins rule-false: events                               ok (none)
+allow-plugins all-true: exit status                            ok (0)
+allow-plugins all-true: events                                 ok (activate,pre-autoload-dump,post-autoload-dump,post-install-cmd)
+allow-plugins all-false: exit status                           ok (0)
+allow-plugins all-false: events                                ok (none)
+allow-plugins no-rule: exit status                             ok (1)
+allow-plugins no-rule: events                                  ok (none)
+allow-plugins no-rule: the message names the package           ok (yes)
+allow-plugins no-rule: it names allow-plugins                  ok (yes)
+allow-plugins no-rule: nothing was written to vendor/composer  ok (absent)
+--no-plugins: exit status                                      ok (0)
+--no-plugins: events                                           ok (none)
+--no-plugins: the tree is still dumped                         ok (present)
+--no-plugins: and carries no plugin rule                       ok (no)
+--no-plugins: diff -r of the two vendor trees                  ok
+refused plugin: install exit status                            composer=0 ppkg=1 (recorded divergence)
+refused plugin: the plugin's evidence file                     composer=got=Composer\Downloader\DownloadManager ppkg=absent (recorded divergence)
+refused plugin: ppkg names the method it cannot serve          yes
+refused plugin: ppkg names the package                         yes
+refused plugin: ppkg wrote no autoloader                       ok (absent)
+refused plugin: --ignore-unsupported exit status               0
+refused plugin: --ignore-unsupported still dumps               present
+refused plugin: --ignore-unsupported did not run it            absent
+phpstan/extension-installer: install exit status               ok (0)
+phpstan/extension-installer: it wrote GeneratedConfig.php      ok (present)
+phpstan/extension-installer: GeneratedConfig.php, paths normalised ok
+phpstan/extension-installer: diff -r of the two vendor trees   ok
+phpstan/extension-installer: autoload_namespaces.php           ok
+phpstan/extension-installer: autoload_classmap.php             ok
+phpstan/extension-installer: autoload_files.php                ok
+phpstan/extension-installer: autoload_psr4.php                 ok

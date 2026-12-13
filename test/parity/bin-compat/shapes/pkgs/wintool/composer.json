@@ -1,0 +1,1 @@
+{ "name": "acme/wintool", "version": "1.0.0", "bin": ["bin/wt.bat"] }

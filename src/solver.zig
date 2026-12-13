@@ -26,6 +26,8 @@
 const std = @import("std");
 const constraint = @import("constraint.zig");
 const packagist = @import("packagist.zig");
+const lock = @import("lock.zig");
+const manifest = @import("manifest.zig");
 
 const Io = std.Io;
 
@@ -97,16 +99,42 @@ pub const Options = struct {
     /// Upper bound on decisions attempted, so a pathological graph terminates.
     max_steps: usize = 20_000,
     metadata: packagist.Options = .{},
+    /// The root's inline aliases — `"acme/lib": "dev-main as 1.0"`.
+    ///
+    /// Composer adds an AliasPackage to the pool for each one: a second view
+    /// of the same package, at the alias version. A demand may be met by the
+    /// alias while the package itself is chosen at its source version. The
+    /// lock records the alias; the candidate decided stays the source.
+    root_aliases: []const RootAlias = &.{},
+    /// The root's `stability-flags`, per package name. A flagged package is
+    /// admitted up to its flag and `minimum-stability` no longer applies to it.
+    ///
+    /// Read from `RootPackageLoader::extractStabilityFlags` and written to the
+    /// lock. A flag that is written and never consulted here is the R4 defect:
+    /// `"acme/lib": "dev-main"` then looks unsatisfiable under a stable floor.
+    stability_flags: []const StabilityFlag = &.{},
+};
+
+/// One root alias, reduced to what the search needs.
+pub const RootAlias = struct {
+    /// Lowercase package name.
+    name: []const u8,
+    /// The source version, normalised (`dev-main`, `1.0.0.0`).
+    version: []const u8,
+    /// The alias version, normalised (`1.0.0.0`).
+    alias_normalized: []const u8,
+};
+
+/// `stability-flags` entry: the highest stability number admitted (Composer's
+/// `BasePackage::STABILITIES`: stable 0, rc 5, beta 10, alpha 15, dev 20).
+pub const StabilityFlag = struct {
+    name: []const u8,
+    number: i64,
 };
 
 /// A platform requirement is satisfied by the environment, not by a package.
 pub fn isPlatform(name: []const u8) bool {
-    return std.mem.eql(u8, name, "php") or
-        std.mem.eql(u8, name, "hhvm") or
-        std.mem.startsWith(u8, name, "ext-") or
-        std.mem.startsWith(u8, name, "lib-") or
-        std.mem.startsWith(u8, name, "php-") or
-        std.mem.startsWith(u8, name, "composer-");
+    return manifest.isPlatformName(name);
 }
 
 /// Where candidate lists come from. Injected so the search can be tested
@@ -269,18 +297,36 @@ const State = struct {
         for (self.demands.items) |d| {
             if (isPlatform(d.name)) continue;
             if (self.decisionOf(d.name) != null) continue;
-            // Already answered for by a chosen package's `provide`/`replace`.
-            // Not "decided" — nothing was fetched — but there is nothing left
-            // to decide, and looking it up in a repository that has never heard
-            // of `psr/log-implementation` would fail the whole resolve.
-            if (self.answeredFor(d.name)) continue;
             if (best != null and std.mem.eql(u8, best.?.name, d.name)) continue;
 
+            // A name a chosen package already `provide`s or `replace`s is NOT
+            // skipped here, and that is a correction.
+            //
+            // Composer marks every require target for loading —
+            // `PoolBuilder::markPackageNameForLoading`, reached for each require
+            // whose target is not a locked `skippedLoad` entry (which is about a
+            // partial update, not about `provide`). So the REAL package of that
+            // name goes into the pool beside the provider and the solver chooses
+            // between them. Skipping the lookup handed the demand to the
+            // provider without ever asking, which for a `provide` of a name that
+            // really exists — a fork providing the package it forked — is a tree
+            // composer would not produce.
+            //
+            // The fallback is what makes a polyfill work, so it stays, moved to
+            // where it belongs: a name no repository has heard of
+            // (`psr/log-implementation`, and `ext-*` before `isPlatform` above)
+            // has nothing to fetch, and the provider is then the whole answer.
             const all = self.pool.candidates(self.allocator, d.name) catch {
+                if (self.answeredFor(d.name)) continue;
                 if (unavailable == null) unavailable = d.name;
                 continue;
             };
             const viable = try self.viableFor(d.name, all);
+
+            // The repository HAS the name but no version of it can satisfy the
+            // demands in force, and a chosen package's `provide` can. Composer
+            // resolves that rule through the provider, so it is not a dead end.
+            if (viable.len == 0 and self.answeredFor(d.name)) continue;
 
             // Nothing beats zero: stop looking the moment a dead end appears.
             if (viable.len == 0) return Pick{ .name = d.name, .all = all, .viable = viable };
@@ -330,25 +376,74 @@ const State = struct {
                 if (!std.mem.eql(u8, c.version, want)) continue;
             }
             const v = constraint.parseVersion(c.version) orelse continue;
-            if (pinned == null and
-                @intFromEnum(v.stability) < @intFromEnum(self.opts.minimum_stability)) continue;
-
-            var ok = true;
-            for (self.demands.items) |d| {
-                if (!std.mem.eql(u8, d.name, name)) continue;
-                if (!satisfiedBy(c, v, d)) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok and self.isForbidden(c, v)) ok = false;
-            if (ok and self.conflictsWithChosen(c)) ok = false;
-            if (ok) try out.append(self.allocator, c);
+            if (!try self.fitsDemands(name, c, v, pinned != null)) continue;
+            if (self.isForbidden(c, v)) continue;
+            if (self.conflictsWithChosen(c)) continue;
+            try out.append(self.allocator, c);
         }
 
         const items = try out.toOwnedSlice(self.allocator);
         std.mem.sort(packagist.Candidate, items, self.opts, betterFirst);
         return items;
+    }
+
+    /// Is a version of `name` admitted by the stability rules at all?
+    ///
+    /// A `stability-flags` entry for the name replaces `minimum-stability` for
+    /// that name. Otherwise the pool floor applies.
+    fn admitted(self: *State, name: []const u8, v: constraint.Version) bool {
+        for (self.opts.stability_flags) |f| {
+            if (std.ascii.eqlIgnoreCase(f.name, name)) return stabilityRank(v.stability) <= f.number;
+        }
+        return @backingInt(v.stability) >= @backingInt(self.opts.minimum_stability);
+    }
+
+    /// The root aliases that apply to candidate `c` of `name`, each with
+    /// whether the stability rules admit the alias version.
+    fn rootAliasViews(self: *State, name: []const u8, c: packagist.Candidate, pinned: bool) ![]const AliasView {
+        var out: std.ArrayList(AliasView) = .empty;
+        for (self.opts.root_aliases) |ra| {
+            if (!std.ascii.eqlIgnoreCase(ra.name, name)) continue;
+            if (!std.mem.eql(u8, ra.version, c.version_normalized)) continue;
+            const av = constraint.parseVersion(ra.alias_normalized) orelse continue;
+            try out.append(self.allocator, .{ .v = av, .admitted = pinned or self.admitted(name, av) });
+        }
+        return out.toOwnedSlice(self.allocator);
+    }
+
+    /// Can candidate `c` (at source version `v`) meet every demand on `name`?
+    ///
+    /// Composer's pool holds each package's views separately — the package at
+    /// its own version, and each root alias of it — and the solver picks the
+    /// package, so one view need not meet every demand. A demand is met by any
+    /// admitted view, and the candidate is viable when at least one view is
+    /// admitted at all.
+    fn fitsDemands(self: *State, name: []const u8, c: packagist.Candidate, v: constraint.Version, pinned: bool) !bool {
+        const base_ok = pinned or self.admitted(name, v);
+        const aliases = try self.rootAliasViews(name, c, pinned);
+
+        var any_ok = base_ok;
+        for (aliases) |a| {
+            if (a.admitted) any_ok = true;
+        }
+        if (!any_ok) return false;
+
+        for (self.demands.items) |d| {
+            if (!std.mem.eql(u8, d.name, name)) continue;
+            var hit = base_ok and d.parsed.matches(v);
+            // A dev branch's declared branch-alias shares the branch's
+            // admission: it is the same source.
+            if (!hit and base_ok) {
+                if (c.branchAlias()) |alias| {
+                    if (constraint.parseVersion(alias)) |av| hit = d.parsed.matches(av);
+                }
+            }
+            for (aliases) |a| {
+                if (a.admitted and d.parsed.matches(a.v)) hit = true;
+            }
+            if (!hit) return false;
+        }
+        return true;
     }
 
     /// The version `name` is held at, when this is a partial update.
@@ -444,7 +539,7 @@ const State = struct {
                 var i = frame.index + 1;
                 while (i < frame.candidates.len) : (i += 1) {
                     const v = constraint.parseVersion(frame.candidates[i].version) orelse continue;
-                    if (self.acceptable(frame.candidates[i], v)) {
+                    if (try self.acceptable(frame.name, frame.candidates[i], v)) {
                         try self.choose(frame.name, frame.candidates, i);
                         return true;
                     }
@@ -454,11 +549,8 @@ const State = struct {
         return false;
     }
 
-    fn acceptable(self: *State, c: packagist.Candidate, v: constraint.Version) bool {
-        for (self.demands.items) |d| {
-            if (!std.mem.eql(u8, d.name, c.name)) continue;
-            if (!satisfiedBy(c, v, d)) return false;
-        }
+    fn acceptable(self: *State, name: []const u8, c: packagist.Candidate, v: constraint.Version) !bool {
+        if (!try self.fitsDemands(name, c, v, self.pinFor(name) != null)) return false;
         return !self.isForbidden(c, v);
     }
 
@@ -557,6 +649,23 @@ const State = struct {
 fn selfVersion(declared: []const u8, own: []const u8) []const u8 {
     if (std.mem.eql(u8, declared, "self.version")) return own;
     return declared;
+}
+
+/// One view of a candidate: a version, and whether the stability rules admit it.
+const AliasView = struct {
+    v: constraint.Version,
+    admitted: bool,
+};
+
+/// Composer's `BasePackage::STABILITIES` number for a stability.
+fn stabilityRank(s: constraint.Stability) i64 {
+    return switch (s) {
+        .stable, .patch => 0,
+        .rc => 5,
+        .beta => 10,
+        .alpha => 15,
+        .dev => 20,
+    };
 }
 
 /// Does this candidate satisfy one demand — directly, or through its branch
@@ -672,7 +781,7 @@ const FakePool = struct {
                 try out.append(allocator, .{
                     .name = name,
                     .version = version,
-                    .version_normalized = version,
+                    .version_normalized = try lock.normalizeVersion(allocator, version),
                     .raw = .{ .object = obj },
                 });
             }
@@ -864,6 +973,58 @@ test "a dev branch satisfies a numeric range through its declared alias" {
     try testing.expect(!satisfiedBy(c, v, far));
 }
 
+test "a root alias meets a demand on its alias version, and the source is what is chosen" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Root: "acme/lib": "dev-main as 1.0". acme/app needs ^1.0, which only the
+    // alias can meet, while the root itself needs the source.
+    var fake: FakePool = .{ .entries = &.{
+        .{ .name = "acme/lib", .versions = &.{"dev-main"} },
+        .{ .name = "acme/app", .versions = &.{"1.0.0 requires acme/lib:^1.0"} },
+    } };
+    const roots = [_]Requirement{
+        try req(a, "acme/app", "^1.0"),
+        try req(a, "acme/lib", "dev-main"),
+    };
+    const aliases = [_]RootAlias{.{ .name = "acme/lib", .version = "dev-main", .alias_normalized = "1.0.0.0" }};
+    const flags = [_]StabilityFlag{.{ .name = "acme/lib", .number = 20 }};
+
+    const outcome = try solve(a, fake.pool(), &roots, .{ .root_aliases = &aliases, .stability_flags = &flags });
+    try testing.expectEqualStrings("dev-main", try chosenVersion(outcome, "acme/lib"));
+
+    // Without the alias the same graph has no answer: the demand is ^1.0.
+    const bare = try solve(a, fake.pool(), &roots, .{ .stability_flags = &flags });
+    try testing.expect(bare == .unsatisfiable);
+}
+
+test "a stability flag admits a dev source under a stable floor, and only that package" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var fake: FakePool = .{ .entries = &.{
+        .{ .name = "acme/lib", .versions = &.{"dev-main"} },
+    } };
+    const roots = [_]Requirement{try req(a, "acme/lib", "dev-main")};
+
+    const none = try solve(a, fake.pool(), &roots, .{});
+    try testing.expect(none == .unsatisfiable);
+
+    const flags = [_]StabilityFlag{.{ .name = "acme/lib", .number = 20 }};
+    const flagged = try solve(a, fake.pool(), &roots, .{ .stability_flags = &flags });
+    try testing.expectEqualStrings("dev-main", try chosenVersion(flagged, "acme/lib"));
+
+    // The flag names one package; another dev package stays out.
+    var other: FakePool = .{ .entries = &.{
+        .{ .name = "acme/other", .versions = &.{"dev-main"} },
+    } };
+    const roots2 = [_]Requirement{try req(a, "acme/other", "dev-main")};
+    const not_flagged = try solve(a, other.pool(), &roots2, .{ .stability_flags = &flags });
+    try testing.expect(not_flagged == .unsatisfiable);
+}
+
 test "a branch with no declared alias satisfies no numeric range" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -888,6 +1049,8 @@ test "platform requirements are not resolved as packages" {
     try testing.expect(isPlatform("ext-json"));
     try testing.expect(isPlatform("composer-runtime-api"));
     try testing.expect(!isPlatform("psr/log"));
+    // A vendor package whose name begins with a platform word is a package.
+    try testing.expect(!isPlatform("php-http/client-common"));
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

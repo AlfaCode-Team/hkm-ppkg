@@ -63,11 +63,14 @@ pub const config = @import("config.zig");
 pub const repository = @import("repository.zig");
 /// `audit` and `search` — packagist's advisory and index endpoints.
 pub const advisory = @import("advisory.zig");
+pub const policy = @import("policy.zig");
 /// `status`, `bump`, `reinstall`, `exec`, `clear-cache`.
 pub const maintain = @import("maintain.zig");
 /// Where `vendor/` and `vendor/bin/` are, and the generated PHP that reaches
 /// between them — `config.vendor-dir` / `config.bin-dir`.
 pub const layout = @import("layout.zig");
+/// Which file is the root manifest — `$COMPOSER` — and which file is its lock.
+pub const rootfile = @import("rootfile.zig");
 
 // ── deciding what to install ──────────────────────────────────────────────────
 
@@ -79,6 +82,13 @@ pub const packagist = @import("packagist.zig");
 pub const git = @import("git.zig");
 /// Composer plugins: what is installed, and what does not run.
 pub const plugins = @import("plugins.zig");
+
+/// The plugin bridge: the channel a composer plugin's PHP talks over.
+pub const bridge = @import("bridge.zig");
+/// The plugin runtime — host.php and the shim, embedded in the binary.
+pub const pluginfs = @import("pluginfs.zig");
+/// Running the plugin host: the state document, and what came back.
+pub const pluginrun = @import("pluginrun.zig");
 /// `extra.installer-paths` — placing a package outside `vendor/`.
 pub const installers = @import("installers.zig");
 /// `package` and `artifact` repositories — the two that need no server.

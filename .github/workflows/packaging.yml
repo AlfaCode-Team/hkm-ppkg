@@ -1,0 +1,99 @@
+name: Packaging
+
+# Build and INSPECT the OS-native installers.
+#
+# The release builds these too, but a release is the wrong place to find out
+# that a WiX property is unsupported or an NSIS command does not exist — by then
+# a tag is already pushed. So this workflow runs the same scripts on any change
+# that could break them, and asserts what comes out.
+#
+# It is NOT on every pull request. Cross-compiling ten targets at ReleaseSafe
+# takes about as long as the rest of CI put together, and a change to the Zig
+# source cannot break a .deb's control file. The `paths` list is what CAN.
+
+"on":
+  pull_request:
+    paths:
+      - ".github/scripts/package.sh"
+      - ".github/scripts/package-native.sh"
+      - ".github/scripts/inspect-packages.sh"
+      - ".github/scripts/checksums.sh"
+      - ".github/scripts/release-notes.sh"
+      - ".github/targets.txt"
+      - install.sh
+      - install.ps1
+      - .github/workflows/packaging.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packages:
+    name: build and inspect (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # ubuntu builds everything but the .pkg; macOS builds the .pkg, which
+        # `pkgbuild` is the only tool for and which exists nowhere else.
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the pinned Zig version
+        id: zig
+        run: echo "version=$(cat .zig-version)" >> "$GITHUB_OUTPUT"
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ steps.zig.outputs.version }}
+
+      - name: Install the packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dpkg-dev rpm msitools nsis
+
+      # A version that is not a real release, so nothing here can be mistaken
+      # for one, and one carrying a pre-release suffix — which is the case the
+      # `~` translation exists for. dpkg and rpm sort `0.0.0-ci.1` ABOVE
+      # `0.0.0`; `0.0.0~ci.1` sorts below it, as a pre-release should.
+      - name: Build every package
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            # The .pkg is built from the archives, so the archives come first.
+            PPKG_SKIP_NATIVE=1 bash .github/scripts/package.sh 0.0.0-ci.1 dist
+            bash .github/scripts/package-native.sh 0.0.0-ci.1 dist pkg
+          else
+            bash .github/scripts/package.sh 0.0.0-ci.1 dist
+          fi
+
+      - name: Assert what every package contains
+        # The formats THIS runner built — the macOS leg makes only the .pkg.
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            .github/scripts/inspect-packages.sh 0.0.0-ci.1 dist pkg
+          else
+            .github/scripts/inspect-packages.sh 0.0.0-ci.1 dist deb rpm msi exe
+          fi
+
+      - name: The pre-release suffix really sorts below the release
+        if: runner.os == 'Linux'
+        # The reason the packages are named with `~`: SemVer's `-ci.1` makes
+        # everything after the last `-` a packaging revision, which sorts ABOVE
+        # the plain version. Asserted here so the translation cannot be dropped.
+        run: |
+          set -eu
+          ls dist/ppkg_0.0.0~ci.1_amd64.deb >/dev/null
+          dpkg --compare-versions '0.0.0~ci.1' lt '0.0.0'
+          dpkg --compare-versions '0.0.0-ci.1' lt '0.0.0' && {
+            echo "::error::dpkg now sorts 0.0.0-ci.1 below 0.0.0 — re-check why the ~ translation exists"; exit 1; }
+          echo "0.0.0~ci.1 < 0.0.0, and 0.0.0-ci.1 is not — the translation is still needed"
+
+      - name: The release notes render
+        run: .github/scripts/release-notes.sh 0.0.0-ci.1 "$GITHUB_REPOSITORY"

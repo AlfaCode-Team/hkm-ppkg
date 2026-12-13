@@ -1,0 +1,31 @@
+Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-12.
+Regenerate with ./run.sh --record.
+
+A fixture server on 127.0.0.1:8093, a real composer install from zip dists.
+
+outdated -f json (default): rows, keys, values         ok
+outdated -f json (default): exit status                ok
+outdated -f json -a: rows, keys, values                ok
+outdated -f json -a: exit status                       ok
+outdated -f json -M: rows, keys, values                ok
+outdated -f json -M: exit status                       ok
+outdated -f json -m: rows, keys, values                ok
+outdated -f json -m: exit status                       ok
+outdated -f json -p: rows, keys, values                ok
+outdated -f json -p: exit status                       ok
+outdated -f json -D: rows, keys, values                ok
+outdated -f json -D: exit status                       ok
+outdated -f json --ignore acme/lib: rows, keys, values ok
+outdated -f json --ignore acme/lib: exit status        ok
+outdated -f json --no-dev: rows, keys, values          ok
+outdated -f json --no-dev: exit status                 ok
+outdated -f json --locked: rows, keys, values          ok
+outdated -f json --locked: exit status                 ok
+outdated -f json --all -D: rows, keys, values          ok
+outdated -f json --all -D: exit status                 ok
+outdated --strict: exit status                         ok
+outdated --cooldown-period '7 days': rows              ok
+outdated --cooldown-period '7 days': exit status       ok
+outdated --cooldown-period: cooldown keys present      ok
+outdated -A (sort-by-age): exit status                 diverges as recorded: composer=0 ppkg=2
+outdated -M -m: exit status                            ok

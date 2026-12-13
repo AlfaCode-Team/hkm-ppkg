@@ -1,0 +1,1062 @@
+{
+    "composer": "2.11.2",
+    "callers": [
+        {
+            "bin": "/p/vendor/acme/tool/bin/tool",
+            "head": "#!/usr/bin/env php\n<?php\n\necho 1;\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/vendor/acme/bare/bin/bare",
+            "head": "<?php\n\necho 1;\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/vendor/acme/sh/bin/tool.sh",
+            "head": "#!/bin/sh\necho hi\n",
+            "caller": "sh"
+        },
+        {
+            "bin": "/p/vendor/acme/plain/bin/plain",
+            "head": "echo hi\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/vendor/phpunit/phpunit/phpunit",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/vendor/acme/node/bin/cli",
+            "head": "#!/usr/bin/env node\n<?php\n",
+            "caller": "node"
+        },
+        {
+            "bin": "/p/vendor/acme/php81/bin/x",
+            "head": "#!/usr/bin/php8.1\n<?php\n",
+            "caller": "php8.1"
+        },
+        {
+            "bin": "/p/vendor/acme/opts/bin/x",
+            "head": "#!/usr/bin/env php -d memory_limit=-1\n<?php\n",
+            "caller": "php -d memory_limit=-1"
+        },
+        {
+            "bin": "/p/vendor/acme/envs/bin/x",
+            "head": "#!/usr/bin/env -S php -d x=1\n<?php\n",
+            "caller": "php -d x=1"
+        },
+        {
+            "bin": "/p/vendor/acme/unsafe/bin/x",
+            "head": "#!/usr/bin/env ph$p\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/vendor/acme/dashes/bin/x",
+            "head": "#!/usr/bin/env -i\n<?php\n",
+            "caller": "env -i"
+        },
+        {
+            "bin": "/p/vendor/acme/barephp/bin/x",
+            "head": "#!php\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/vendor/acme/win/bin/tool.bat",
+            "head": "@echo off\r\nphp x\r\n",
+            "caller": "call"
+        },
+        {
+            "bin": "/p/vendor/acme/win/bin/tool.exe",
+            "head": "MZ\u0000\u0000binary",
+            "caller": "call"
+        },
+        {
+            "bin": "/p/vendor/acme/shopt/bin/x",
+            "head": "#!/bin/sh -e\necho hi\n",
+            "caller": "sh -e"
+        },
+        {
+            "bin": "/p/vendor/acme/ws/bin/x",
+            "head": "#!/usr/bin/env php\n\n  <?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/vendor/symfony/var-dumper/Resources/bin/var-dump-server",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/vendor/acme/pct%dir/bin/x",
+            "head": "#!/bin/sh\necho hi\n",
+            "caller": "sh"
+        },
+        {
+            "bin": "/p/vendor/acme/pct%php/bin/x",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/tool/bin/tool",
+            "head": "#!/usr/bin/env php\n<?php\n\necho 1;\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/bare/bin/bare",
+            "head": "<?php\n\necho 1;\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/sh/bin/tool.sh",
+            "head": "#!/bin/sh\necho hi\n",
+            "caller": "sh"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/plain/bin/plain",
+            "head": "echo hi\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/lib/vendor/phpunit/phpunit/phpunit",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/node/bin/cli",
+            "head": "#!/usr/bin/env node\n<?php\n",
+            "caller": "node"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/php81/bin/x",
+            "head": "#!/usr/bin/php8.1\n<?php\n",
+            "caller": "php8.1"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/opts/bin/x",
+            "head": "#!/usr/bin/env php -d memory_limit=-1\n<?php\n",
+            "caller": "php -d memory_limit=-1"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/envs/bin/x",
+            "head": "#!/usr/bin/env -S php -d x=1\n<?php\n",
+            "caller": "php -d x=1"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/unsafe/bin/x",
+            "head": "#!/usr/bin/env ph$p\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/dashes/bin/x",
+            "head": "#!/usr/bin/env -i\n<?php\n",
+            "caller": "env -i"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/barephp/bin/x",
+            "head": "#!php\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/win/bin/tool.bat",
+            "head": "@echo off\r\nphp x\r\n",
+            "caller": "call"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/win/bin/tool.exe",
+            "head": "MZ\u0000\u0000binary",
+            "caller": "call"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/shopt/bin/x",
+            "head": "#!/bin/sh -e\necho hi\n",
+            "caller": "sh -e"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/ws/bin/x",
+            "head": "#!/usr/bin/env php\n\n  <?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/lib/vendor/symfony/var-dumper/Resources/bin/var-dump-server",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/pct%dir/bin/x",
+            "head": "#!/bin/sh\necho hi\n",
+            "caller": "sh"
+        },
+        {
+            "bin": "/p/lib/vendor/acme/pct%php/bin/x",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/t/shebangs/t0",
+            "head": "#!/usr/bin/env /opt/php\n<?php\n",
+            "caller": "/opt/php"
+        },
+        {
+            "bin": "/t/shebangs/t1",
+            "head": "#!php\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/t/shebangs/t2",
+            "head": "#!/usr/bin/env\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/t/shebangs/t3",
+            "head": "not a shebang\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/t/shebangs/t4",
+            "head": "#!/usr/bin/env ph$p\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/t/shebangs/t5",
+            "head": "#!/usr/bin/env -i\n<?php\n",
+            "caller": "env -i"
+        },
+        {
+            "bin": "/t/shebangs/t6",
+            "head": "#!/usr/bin/env -S php -d x=1\n<?php\n",
+            "caller": "php -d x=1"
+        },
+        {
+            "bin": "/t/shebangs/t7",
+            "head": "#!/usr/bin/php8.1\n<?php\n",
+            "caller": "php8.1"
+        },
+        {
+            "bin": "/t/shebangs/t8",
+            "head": "#!/usr/bin/env php  \t\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/t/shebangs/t9",
+            "head": "#!/opt/my-php+1.2/bin/php\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/t/shebangs/t10",
+            "head": "#!/usr/bin/env php -d memory_limit=-1\n<?php\n",
+            "caller": "php -d memory_limit=-1"
+        },
+        {
+            "bin": "/t/shebangs/t11",
+            "head": "#!/bin/sh -e\n<?php\n",
+            "caller": "sh -e"
+        },
+        {
+            "bin": "/t/shebangs/t12",
+            "head": "#! /usr/bin/php\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/t/shebangs/t13",
+            "head": "#!/usr/bin//php\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/t/shebangs/t14",
+            "head": "#!/usr/bin/env phpdbg\n<?php\n",
+            "caller": "phpdbg"
+        },
+        {
+            "bin": "/t/shebangs/t15",
+            "head": "#!/usr/bin/env node --harmony\n<?php\n",
+            "caller": "node --harmony"
+        },
+        {
+            "bin": "/t/shebangs/t16",
+            "head": "#!C:/php/php.exe\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/t/shebangs/t17",
+            "head": "#!/usr/bin/env\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/t/shebangs/t18",
+            "head": "#!/\n<?php\n",
+            "caller": "php"
+        },
+        {
+            "bin": "/t/shebangs/t19",
+            "head": "#!\n<?php\n",
+            "caller": "php"
+        }
+    ],
+    "launchers": [
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/tool/bin/tool",
+            "link": "/p/vendor/bin/tool",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n\necho 1;\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../acme/tool/bin/tool)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/acme/tool/bin/tool');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/acme/tool/bin/tool';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/tool/bin/tool",
+            "link": "/p/vendor/bin/tool.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n\necho 1;\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/tool\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/bare/bin/bare",
+            "link": "/p/vendor/bin/bare",
+            "vendor": "/p/vendor",
+            "head": "<?php\n\necho 1;\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../acme/bare/bin/bare)\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n\n\nreturn include __DIR__ . '/..'.'/acme/bare/bin/bare';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/bare/bin/bare",
+            "link": "/p/vendor/bin/bare.bat",
+            "vendor": "/p/vendor",
+            "head": "<?php\n\necho 1;\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/bare\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/sh/bin/tool.sh",
+            "link": "/p/vendor/bin/tool.sh",
+            "vendor": "/p/vendor",
+            "head": "#!/bin/sh\necho hi\n",
+            "out": "#!/usr/bin/env sh\n\n# Support bash to support `source` with fallback on $0 if this does not run with bash\n# https://stackoverflow.com/a/35006505/6512\nselfArg=\"$BASH_SOURCE\"\nif [ -z \"$selfArg\" ]; then\n    selfArg=\"$0\"\nfi\n\nself=$(realpath \"$selfArg\" 2> /dev/null)\nif [ -z \"$self\" ]; then\n    self=\"$selfArg\"\nfi\n\ndir=$(cd \"${self%[/\\\\]*}\" > /dev/null; cd '../acme/sh/bin' && pwd)\n\nif [ -d /proc/cygdrive ]; then\n    case $(which php) in\n        $(readlink -n /proc/cygdrive)/*)\n            # We are in Cygwin using Windows php, so the path must be translated\n            dir=$(cygpath -m \"$dir\");\n            ;;\n    esac\nfi\n\nexport COMPOSER_RUNTIME_BIN_DIR=\"$(cd \"${self%[/\\\\]*}\" > /dev/null; pwd)\"\n\n# If bash is sourcing this file, we have to source the target as well\nbashSource=\"$BASH_SOURCE\"\nif [ -n \"$bashSource\" ]; then\n    if [ \"$bashSource\" != \"$0\" ]; then\n        source \"${dir}/\"'tool.sh' \"$@\"\n        return\n    fi\nfi\n\nexec \"${dir}/\"'tool.sh' \"$@\"\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/sh/bin/tool.sh",
+            "link": "/p/vendor/bin/tool.sh.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/bin/sh\necho hi\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../acme/sh/bin/tool.sh\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nsh \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/plain/bin/plain",
+            "link": "/p/vendor/bin/plain",
+            "vendor": "/p/vendor",
+            "head": "echo hi\n",
+            "out": "#!/usr/bin/env sh\n\n# Support bash to support `source` with fallback on $0 if this does not run with bash\n# https://stackoverflow.com/a/35006505/6512\nselfArg=\"$BASH_SOURCE\"\nif [ -z \"$selfArg\" ]; then\n    selfArg=\"$0\"\nfi\n\nself=$(realpath \"$selfArg\" 2> /dev/null)\nif [ -z \"$self\" ]; then\n    self=\"$selfArg\"\nfi\n\ndir=$(cd \"${self%[/\\\\]*}\" > /dev/null; cd '../acme/plain/bin' && pwd)\n\nif [ -d /proc/cygdrive ]; then\n    case $(which php) in\n        $(readlink -n /proc/cygdrive)/*)\n            # We are in Cygwin using Windows php, so the path must be translated\n            dir=$(cygpath -m \"$dir\");\n            ;;\n    esac\nfi\n\nexport COMPOSER_RUNTIME_BIN_DIR=\"$(cd \"${self%[/\\\\]*}\" > /dev/null; pwd)\"\n\n# If bash is sourcing this file, we have to source the target as well\nbashSource=\"$BASH_SOURCE\"\nif [ -n \"$bashSource\" ]; then\n    if [ \"$bashSource\" != \"$0\" ]; then\n        source \"${dir}/\"'plain' \"$@\"\n        return\n    fi\nfi\n\nexec \"${dir}/\"'plain' \"$@\"\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/plain/bin/plain",
+            "link": "/p/vendor/bin/plain.bat",
+            "vendor": "/p/vendor",
+            "head": "echo hi\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/plain\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/phpunit/phpunit/phpunit",
+            "link": "/p/vendor/bin/phpunit",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../phpunit/phpunit/phpunit)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n$GLOBALS['__PHPUNIT_ISOLATION_EXCLUDE_LIST'] = $GLOBALS['__PHPUNIT_ISOLATION_BLACKLIST'] = array(realpath(__DIR__ . '/..'.'/phpunit/phpunit/phpunit'));\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = 'phpvfscomposer://'.$this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n                $data = str_replace('__DIR__', var_export(dirname($this->realpath), true), $data);\n                $data = str_replace('__FILE__', var_export($this->realpath, true), $data);\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/phpunit/phpunit/phpunit');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/phpunit/phpunit/phpunit';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/phpunit/phpunit/phpunit",
+            "link": "/p/vendor/bin/phpunit.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/phpunit\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/node/bin/cli",
+            "link": "/p/vendor/bin/cli",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env node\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../acme/node/bin/cli)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/acme/node/bin/cli');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/acme/node/bin/cli';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/node/bin/cli",
+            "link": "/p/vendor/bin/cli.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env node\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../acme/node/bin/cli\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nnode \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/php81/bin/x",
+            "link": "/p/vendor/bin/x",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/php8.1\n<?php\n",
+            "out": "#!/usr/bin/php8.1\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../acme/php81/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/acme/php81/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/acme/php81/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/php81/bin/x",
+            "link": "/p/vendor/bin/x.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/php8.1\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp8.1 \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/opts/bin/x",
+            "link": "/p/vendor/bin/x",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env php -d memory_limit=-1\n<?php\n",
+            "out": "#!/usr/bin/env php -d memory_limit=-1\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../acme/opts/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/acme/opts/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/acme/opts/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/opts/bin/x",
+            "link": "/p/vendor/bin/x.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env php -d memory_limit=-1\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp -d memory_limit=-1 \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/envs/bin/x",
+            "link": "/p/vendor/bin/x",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env -S php -d x=1\n<?php\n",
+            "out": "#!/usr/bin/env -S php -d x=1\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../acme/envs/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/acme/envs/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/acme/envs/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/envs/bin/x",
+            "link": "/p/vendor/bin/x.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env -S php -d x=1\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp -d x=1 \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/unsafe/bin/x",
+            "link": "/p/vendor/bin/x",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env ph$p\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../acme/unsafe/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/acme/unsafe/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/acme/unsafe/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/unsafe/bin/x",
+            "link": "/p/vendor/bin/x.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env ph$p\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/dashes/bin/x",
+            "link": "/p/vendor/bin/x",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env -i\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../acme/dashes/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/acme/dashes/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/acme/dashes/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/dashes/bin/x",
+            "link": "/p/vendor/bin/x.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env -i\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../acme/dashes/bin/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nenv -i \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/barephp/bin/x",
+            "link": "/p/vendor/bin/x",
+            "vendor": "/p/vendor",
+            "head": "#!php\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../acme/barephp/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/acme/barephp/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/acme/barephp/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/barephp/bin/x",
+            "link": "/p/vendor/bin/x.bat",
+            "vendor": "/p/vendor",
+            "head": "#!php\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/win/bin/tool.bat",
+            "link": "/p/vendor/bin/tool.bat",
+            "vendor": "/p/vendor",
+            "head": "@echo off\r\nphp x\r\n",
+            "out": "#!/usr/bin/env sh\n\n# Support bash to support `source` with fallback on $0 if this does not run with bash\n# https://stackoverflow.com/a/35006505/6512\nselfArg=\"$BASH_SOURCE\"\nif [ -z \"$selfArg\" ]; then\n    selfArg=\"$0\"\nfi\n\nself=$(realpath \"$selfArg\" 2> /dev/null)\nif [ -z \"$self\" ]; then\n    self=\"$selfArg\"\nfi\n\ndir=$(cd \"${self%[/\\\\]*}\" > /dev/null; cd '../acme/win/bin' && pwd)\n\nif [ -d /proc/cygdrive ]; then\n    case $(which php) in\n        $(readlink -n /proc/cygdrive)/*)\n            # We are in Cygwin using Windows php, so the path must be translated\n            dir=$(cygpath -m \"$dir\");\n            ;;\n    esac\nfi\n\nexport COMPOSER_RUNTIME_BIN_DIR=\"$(cd \"${self%[/\\\\]*}\" > /dev/null; pwd)\"\n\n# If bash is sourcing this file, we have to source the target as well\nbashSource=\"$BASH_SOURCE\"\nif [ -n \"$bashSource\" ]; then\n    if [ \"$bashSource\" != \"$0\" ]; then\n        source \"${dir}/\"'tool.bat' \"$@\"\n        return\n    fi\nfi\n\nexec \"${dir}/\"'tool.bat' \"$@\"\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/win/bin/tool.bat",
+            "link": "/p/vendor/bin/tool.bat",
+            "vendor": "/p/vendor",
+            "head": "@echo off\r\nphp x\r\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../acme/win/bin/tool.bat\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\ncall \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/win/bin/tool.exe",
+            "link": "/p/vendor/bin/tool.exe",
+            "vendor": "/p/vendor",
+            "head": "MZ\u0000\u0000binary",
+            "out": "#!/usr/bin/env sh\n\n# Support bash to support `source` with fallback on $0 if this does not run with bash\n# https://stackoverflow.com/a/35006505/6512\nselfArg=\"$BASH_SOURCE\"\nif [ -z \"$selfArg\" ]; then\n    selfArg=\"$0\"\nfi\n\nself=$(realpath \"$selfArg\" 2> /dev/null)\nif [ -z \"$self\" ]; then\n    self=\"$selfArg\"\nfi\n\ndir=$(cd \"${self%[/\\\\]*}\" > /dev/null; cd '../acme/win/bin' && pwd)\n\nif [ -d /proc/cygdrive ]; then\n    case $(which php) in\n        $(readlink -n /proc/cygdrive)/*)\n            # We are in Cygwin using Windows php, so the path must be translated\n            dir=$(cygpath -m \"$dir\");\n            ;;\n    esac\nfi\n\nexport COMPOSER_RUNTIME_BIN_DIR=\"$(cd \"${self%[/\\\\]*}\" > /dev/null; pwd)\"\n\n# If bash is sourcing this file, we have to source the target as well\nbashSource=\"$BASH_SOURCE\"\nif [ -n \"$bashSource\" ]; then\n    if [ \"$bashSource\" != \"$0\" ]; then\n        source \"${dir}/\"'tool.exe' \"$@\"\n        return\n    fi\nfi\n\nexec \"${dir}/\"'tool.exe' \"$@\"\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/win/bin/tool.exe",
+            "link": "/p/vendor/bin/tool.exe.bat",
+            "vendor": "/p/vendor",
+            "head": "MZ\u0000\u0000binary",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../acme/win/bin/tool.exe\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\ncall \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/shopt/bin/x",
+            "link": "/p/vendor/bin/x",
+            "vendor": "/p/vendor",
+            "head": "#!/bin/sh -e\necho hi\n",
+            "out": "#!/usr/bin/env sh\n\n# Support bash to support `source` with fallback on $0 if this does not run with bash\n# https://stackoverflow.com/a/35006505/6512\nselfArg=\"$BASH_SOURCE\"\nif [ -z \"$selfArg\" ]; then\n    selfArg=\"$0\"\nfi\n\nself=$(realpath \"$selfArg\" 2> /dev/null)\nif [ -z \"$self\" ]; then\n    self=\"$selfArg\"\nfi\n\ndir=$(cd \"${self%[/\\\\]*}\" > /dev/null; cd '../acme/shopt/bin' && pwd)\n\nif [ -d /proc/cygdrive ]; then\n    case $(which php) in\n        $(readlink -n /proc/cygdrive)/*)\n            # We are in Cygwin using Windows php, so the path must be translated\n            dir=$(cygpath -m \"$dir\");\n            ;;\n    esac\nfi\n\nexport COMPOSER_RUNTIME_BIN_DIR=\"$(cd \"${self%[/\\\\]*}\" > /dev/null; pwd)\"\n\n# If bash is sourcing this file, we have to source the target as well\nbashSource=\"$BASH_SOURCE\"\nif [ -n \"$bashSource\" ]; then\n    if [ \"$bashSource\" != \"$0\" ]; then\n        source \"${dir}/\"'x' \"$@\"\n        return\n    fi\nfi\n\nexec \"${dir}/\"'x' \"$@\"\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/shopt/bin/x",
+            "link": "/p/vendor/bin/x.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/bin/sh -e\necho hi\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../acme/shopt/bin/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nsh -e \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/ws/bin/x",
+            "link": "/p/vendor/bin/x",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env php\n\n  <?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../acme/ws/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/acme/ws/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/acme/ws/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/ws/bin/x",
+            "link": "/p/vendor/bin/x.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env php\n\n  <?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/symfony/var-dumper/Resources/bin/var-dump-server",
+            "link": "/p/vendor/bin/var-dump-server",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../symfony/var-dumper/Resources/bin/var-dump-server)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/symfony/var-dumper/Resources/bin/var-dump-server');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/symfony/var-dumper/Resources/bin/var-dump-server';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/symfony/var-dumper/Resources/bin/var-dump-server",
+            "link": "/p/vendor/bin/var-dump-server.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/var-dump-server\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/pct%dir/bin/x",
+            "link": "/p/vendor/bin/x",
+            "vendor": "/p/vendor",
+            "head": "#!/bin/sh\necho hi\n",
+            "out": "#!/usr/bin/env sh\n\n# Support bash to support `source` with fallback on $0 if this does not run with bash\n# https://stackoverflow.com/a/35006505/6512\nselfArg=\"$BASH_SOURCE\"\nif [ -z \"$selfArg\" ]; then\n    selfArg=\"$0\"\nfi\n\nself=$(realpath \"$selfArg\" 2> /dev/null)\nif [ -z \"$self\" ]; then\n    self=\"$selfArg\"\nfi\n\ndir=$(cd \"${self%[/\\\\]*}\" > /dev/null; cd '../acme/pct%dir/bin' && pwd)\n\nif [ -d /proc/cygdrive ]; then\n    case $(which php) in\n        $(readlink -n /proc/cygdrive)/*)\n            # We are in Cygwin using Windows php, so the path must be translated\n            dir=$(cygpath -m \"$dir\");\n            ;;\n    esac\nfi\n\nexport COMPOSER_RUNTIME_BIN_DIR=\"$(cd \"${self%[/\\\\]*}\" > /dev/null; pwd)\"\n\n# If bash is sourcing this file, we have to source the target as well\nbashSource=\"$BASH_SOURCE\"\nif [ -n \"$bashSource\" ]; then\n    if [ \"$bashSource\" != \"$0\" ]; then\n        source \"${dir}/\"'x' \"$@\"\n        return\n    fi\nfi\n\nexec \"${dir}/\"'x' \"$@\"\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/pct%dir/bin/x",
+            "link": "/p/vendor/bin/x.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/bin/sh\necho hi\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../acme/pct%%dir/bin/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nsh \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/vendor/acme/pct%php/bin/x",
+            "link": "/p/vendor/bin/x",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../acme/pct%php/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/acme/pct%php/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/acme/pct%php/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/vendor/acme/pct%php/bin/x",
+            "link": "/p/vendor/bin/x.bat",
+            "vendor": "/p/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/tool/bin/tool",
+            "link": "/p/bin/tool",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n\necho 1;\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/acme/tool/bin/tool)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/lib/vendor/acme/tool/bin/tool');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/lib/vendor/acme/tool/bin/tool';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/tool/bin/tool",
+            "link": "/p/bin/tool.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n\necho 1;\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/tool\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/bare/bin/bare",
+            "link": "/p/bin/bare",
+            "vendor": "/p/lib/vendor",
+            "head": "<?php\n\necho 1;\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/acme/bare/bin/bare)\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n\n\nreturn include __DIR__ . '/..'.'/lib/vendor/acme/bare/bin/bare';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/bare/bin/bare",
+            "link": "/p/bin/bare.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "<?php\n\necho 1;\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/bare\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/sh/bin/tool.sh",
+            "link": "/p/bin/tool.sh",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/bin/sh\necho hi\n",
+            "out": "#!/usr/bin/env sh\n\n# Support bash to support `source` with fallback on $0 if this does not run with bash\n# https://stackoverflow.com/a/35006505/6512\nselfArg=\"$BASH_SOURCE\"\nif [ -z \"$selfArg\" ]; then\n    selfArg=\"$0\"\nfi\n\nself=$(realpath \"$selfArg\" 2> /dev/null)\nif [ -z \"$self\" ]; then\n    self=\"$selfArg\"\nfi\n\ndir=$(cd \"${self%[/\\\\]*}\" > /dev/null; cd '../lib/vendor/acme/sh/bin' && pwd)\n\nif [ -d /proc/cygdrive ]; then\n    case $(which php) in\n        $(readlink -n /proc/cygdrive)/*)\n            # We are in Cygwin using Windows php, so the path must be translated\n            dir=$(cygpath -m \"$dir\");\n            ;;\n    esac\nfi\n\nexport COMPOSER_RUNTIME_BIN_DIR=\"$(cd \"${self%[/\\\\]*}\" > /dev/null; pwd)\"\n\n# If bash is sourcing this file, we have to source the target as well\nbashSource=\"$BASH_SOURCE\"\nif [ -n \"$bashSource\" ]; then\n    if [ \"$bashSource\" != \"$0\" ]; then\n        source \"${dir}/\"'tool.sh' \"$@\"\n        return\n    fi\nfi\n\nexec \"${dir}/\"'tool.sh' \"$@\"\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/sh/bin/tool.sh",
+            "link": "/p/bin/tool.sh.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/bin/sh\necho hi\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../lib/vendor/acme/sh/bin/tool.sh\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nsh \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/plain/bin/plain",
+            "link": "/p/bin/plain",
+            "vendor": "/p/lib/vendor",
+            "head": "echo hi\n",
+            "out": "#!/usr/bin/env sh\n\n# Support bash to support `source` with fallback on $0 if this does not run with bash\n# https://stackoverflow.com/a/35006505/6512\nselfArg=\"$BASH_SOURCE\"\nif [ -z \"$selfArg\" ]; then\n    selfArg=\"$0\"\nfi\n\nself=$(realpath \"$selfArg\" 2> /dev/null)\nif [ -z \"$self\" ]; then\n    self=\"$selfArg\"\nfi\n\ndir=$(cd \"${self%[/\\\\]*}\" > /dev/null; cd '../lib/vendor/acme/plain/bin' && pwd)\n\nif [ -d /proc/cygdrive ]; then\n    case $(which php) in\n        $(readlink -n /proc/cygdrive)/*)\n            # We are in Cygwin using Windows php, so the path must be translated\n            dir=$(cygpath -m \"$dir\");\n            ;;\n    esac\nfi\n\nexport COMPOSER_RUNTIME_BIN_DIR=\"$(cd \"${self%[/\\\\]*}\" > /dev/null; pwd)\"\n\n# If bash is sourcing this file, we have to source the target as well\nbashSource=\"$BASH_SOURCE\"\nif [ -n \"$bashSource\" ]; then\n    if [ \"$bashSource\" != \"$0\" ]; then\n        source \"${dir}/\"'plain' \"$@\"\n        return\n    fi\nfi\n\nexec \"${dir}/\"'plain' \"$@\"\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/plain/bin/plain",
+            "link": "/p/bin/plain.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "echo hi\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/plain\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/phpunit/phpunit/phpunit",
+            "link": "/p/bin/phpunit",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/phpunit/phpunit/phpunit)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n$GLOBALS['__PHPUNIT_ISOLATION_EXCLUDE_LIST'] = $GLOBALS['__PHPUNIT_ISOLATION_BLACKLIST'] = array(realpath(__DIR__ . '/..'.'/lib/vendor/phpunit/phpunit/phpunit'));\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = 'phpvfscomposer://'.$this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n                $data = str_replace('__DIR__', var_export(dirname($this->realpath), true), $data);\n                $data = str_replace('__FILE__', var_export($this->realpath, true), $data);\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/lib/vendor/phpunit/phpunit/phpunit');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/lib/vendor/phpunit/phpunit/phpunit';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/phpunit/phpunit/phpunit",
+            "link": "/p/bin/phpunit.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/phpunit\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/node/bin/cli",
+            "link": "/p/bin/cli",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env node\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/acme/node/bin/cli)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/lib/vendor/acme/node/bin/cli');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/lib/vendor/acme/node/bin/cli';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/node/bin/cli",
+            "link": "/p/bin/cli.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env node\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../lib/vendor/acme/node/bin/cli\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nnode \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/php81/bin/x",
+            "link": "/p/bin/x",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/php8.1\n<?php\n",
+            "out": "#!/usr/bin/php8.1\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/acme/php81/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/lib/vendor/acme/php81/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/lib/vendor/acme/php81/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/php81/bin/x",
+            "link": "/p/bin/x.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/php8.1\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp8.1 \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/opts/bin/x",
+            "link": "/p/bin/x",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env php -d memory_limit=-1\n<?php\n",
+            "out": "#!/usr/bin/env php -d memory_limit=-1\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/acme/opts/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/lib/vendor/acme/opts/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/lib/vendor/acme/opts/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/opts/bin/x",
+            "link": "/p/bin/x.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env php -d memory_limit=-1\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp -d memory_limit=-1 \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/envs/bin/x",
+            "link": "/p/bin/x",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env -S php -d x=1\n<?php\n",
+            "out": "#!/usr/bin/env -S php -d x=1\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/acme/envs/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/lib/vendor/acme/envs/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/lib/vendor/acme/envs/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/envs/bin/x",
+            "link": "/p/bin/x.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env -S php -d x=1\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp -d x=1 \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/unsafe/bin/x",
+            "link": "/p/bin/x",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env ph$p\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/acme/unsafe/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/lib/vendor/acme/unsafe/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/lib/vendor/acme/unsafe/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/unsafe/bin/x",
+            "link": "/p/bin/x.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env ph$p\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/dashes/bin/x",
+            "link": "/p/bin/x",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env -i\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/acme/dashes/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/lib/vendor/acme/dashes/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/lib/vendor/acme/dashes/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/dashes/bin/x",
+            "link": "/p/bin/x.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env -i\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../lib/vendor/acme/dashes/bin/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nenv -i \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/barephp/bin/x",
+            "link": "/p/bin/x",
+            "vendor": "/p/lib/vendor",
+            "head": "#!php\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/acme/barephp/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/lib/vendor/acme/barephp/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/lib/vendor/acme/barephp/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/barephp/bin/x",
+            "link": "/p/bin/x.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!php\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/win/bin/tool.bat",
+            "link": "/p/bin/tool.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "@echo off\r\nphp x\r\n",
+            "out": "#!/usr/bin/env sh\n\n# Support bash to support `source` with fallback on $0 if this does not run with bash\n# https://stackoverflow.com/a/35006505/6512\nselfArg=\"$BASH_SOURCE\"\nif [ -z \"$selfArg\" ]; then\n    selfArg=\"$0\"\nfi\n\nself=$(realpath \"$selfArg\" 2> /dev/null)\nif [ -z \"$self\" ]; then\n    self=\"$selfArg\"\nfi\n\ndir=$(cd \"${self%[/\\\\]*}\" > /dev/null; cd '../lib/vendor/acme/win/bin' && pwd)\n\nif [ -d /proc/cygdrive ]; then\n    case $(which php) in\n        $(readlink -n /proc/cygdrive)/*)\n            # We are in Cygwin using Windows php, so the path must be translated\n            dir=$(cygpath -m \"$dir\");\n            ;;\n    esac\nfi\n\nexport COMPOSER_RUNTIME_BIN_DIR=\"$(cd \"${self%[/\\\\]*}\" > /dev/null; pwd)\"\n\n# If bash is sourcing this file, we have to source the target as well\nbashSource=\"$BASH_SOURCE\"\nif [ -n \"$bashSource\" ]; then\n    if [ \"$bashSource\" != \"$0\" ]; then\n        source \"${dir}/\"'tool.bat' \"$@\"\n        return\n    fi\nfi\n\nexec \"${dir}/\"'tool.bat' \"$@\"\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/win/bin/tool.bat",
+            "link": "/p/bin/tool.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "@echo off\r\nphp x\r\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../lib/vendor/acme/win/bin/tool.bat\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\ncall \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/win/bin/tool.exe",
+            "link": "/p/bin/tool.exe",
+            "vendor": "/p/lib/vendor",
+            "head": "MZ\u0000\u0000binary",
+            "out": "#!/usr/bin/env sh\n\n# Support bash to support `source` with fallback on $0 if this does not run with bash\n# https://stackoverflow.com/a/35006505/6512\nselfArg=\"$BASH_SOURCE\"\nif [ -z \"$selfArg\" ]; then\n    selfArg=\"$0\"\nfi\n\nself=$(realpath \"$selfArg\" 2> /dev/null)\nif [ -z \"$self\" ]; then\n    self=\"$selfArg\"\nfi\n\ndir=$(cd \"${self%[/\\\\]*}\" > /dev/null; cd '../lib/vendor/acme/win/bin' && pwd)\n\nif [ -d /proc/cygdrive ]; then\n    case $(which php) in\n        $(readlink -n /proc/cygdrive)/*)\n            # We are in Cygwin using Windows php, so the path must be translated\n            dir=$(cygpath -m \"$dir\");\n            ;;\n    esac\nfi\n\nexport COMPOSER_RUNTIME_BIN_DIR=\"$(cd \"${self%[/\\\\]*}\" > /dev/null; pwd)\"\n\n# If bash is sourcing this file, we have to source the target as well\nbashSource=\"$BASH_SOURCE\"\nif [ -n \"$bashSource\" ]; then\n    if [ \"$bashSource\" != \"$0\" ]; then\n        source \"${dir}/\"'tool.exe' \"$@\"\n        return\n    fi\nfi\n\nexec \"${dir}/\"'tool.exe' \"$@\"\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/win/bin/tool.exe",
+            "link": "/p/bin/tool.exe.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "MZ\u0000\u0000binary",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../lib/vendor/acme/win/bin/tool.exe\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\ncall \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/shopt/bin/x",
+            "link": "/p/bin/x",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/bin/sh -e\necho hi\n",
+            "out": "#!/usr/bin/env sh\n\n# Support bash to support `source` with fallback on $0 if this does not run with bash\n# https://stackoverflow.com/a/35006505/6512\nselfArg=\"$BASH_SOURCE\"\nif [ -z \"$selfArg\" ]; then\n    selfArg=\"$0\"\nfi\n\nself=$(realpath \"$selfArg\" 2> /dev/null)\nif [ -z \"$self\" ]; then\n    self=\"$selfArg\"\nfi\n\ndir=$(cd \"${self%[/\\\\]*}\" > /dev/null; cd '../lib/vendor/acme/shopt/bin' && pwd)\n\nif [ -d /proc/cygdrive ]; then\n    case $(which php) in\n        $(readlink -n /proc/cygdrive)/*)\n            # We are in Cygwin using Windows php, so the path must be translated\n            dir=$(cygpath -m \"$dir\");\n            ;;\n    esac\nfi\n\nexport COMPOSER_RUNTIME_BIN_DIR=\"$(cd \"${self%[/\\\\]*}\" > /dev/null; pwd)\"\n\n# If bash is sourcing this file, we have to source the target as well\nbashSource=\"$BASH_SOURCE\"\nif [ -n \"$bashSource\" ]; then\n    if [ \"$bashSource\" != \"$0\" ]; then\n        source \"${dir}/\"'x' \"$@\"\n        return\n    fi\nfi\n\nexec \"${dir}/\"'x' \"$@\"\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/shopt/bin/x",
+            "link": "/p/bin/x.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/bin/sh -e\necho hi\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../lib/vendor/acme/shopt/bin/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nsh -e \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/ws/bin/x",
+            "link": "/p/bin/x",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env php\n\n  <?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/acme/ws/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/lib/vendor/acme/ws/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/lib/vendor/acme/ws/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/ws/bin/x",
+            "link": "/p/bin/x.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env php\n\n  <?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/symfony/var-dumper/Resources/bin/var-dump-server",
+            "link": "/p/bin/var-dump-server",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/symfony/var-dumper/Resources/bin/var-dump-server)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/lib/vendor/symfony/var-dumper/Resources/bin/var-dump-server');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/lib/vendor/symfony/var-dumper/Resources/bin/var-dump-server';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/symfony/var-dumper/Resources/bin/var-dump-server",
+            "link": "/p/bin/var-dump-server.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/var-dump-server\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/pct%dir/bin/x",
+            "link": "/p/bin/x",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/bin/sh\necho hi\n",
+            "out": "#!/usr/bin/env sh\n\n# Support bash to support `source` with fallback on $0 if this does not run with bash\n# https://stackoverflow.com/a/35006505/6512\nselfArg=\"$BASH_SOURCE\"\nif [ -z \"$selfArg\" ]; then\n    selfArg=\"$0\"\nfi\n\nself=$(realpath \"$selfArg\" 2> /dev/null)\nif [ -z \"$self\" ]; then\n    self=\"$selfArg\"\nfi\n\ndir=$(cd \"${self%[/\\\\]*}\" > /dev/null; cd '../lib/vendor/acme/pct%dir/bin' && pwd)\n\nif [ -d /proc/cygdrive ]; then\n    case $(which php) in\n        $(readlink -n /proc/cygdrive)/*)\n            # We are in Cygwin using Windows php, so the path must be translated\n            dir=$(cygpath -m \"$dir\");\n            ;;\n    esac\nfi\n\nexport COMPOSER_RUNTIME_BIN_DIR=\"$(cd \"${self%[/\\\\]*}\" > /dev/null; pwd)\"\n\n# If bash is sourcing this file, we have to source the target as well\nbashSource=\"$BASH_SOURCE\"\nif [ -n \"$bashSource\" ]; then\n    if [ \"$bashSource\" != \"$0\" ]; then\n        source \"${dir}/\"'x' \"$@\"\n        return\n    fi\nfi\n\nexec \"${dir}/\"'x' \"$@\"\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/pct%dir/bin/x",
+            "link": "/p/bin/x.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/bin/sh\necho hi\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/../lib/vendor/acme/pct%%dir/bin/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nsh \"%BIN_TARGET%\" %*\r\n"
+        },
+        {
+            "kind": "unixy",
+            "bin": "/p/lib/vendor/acme/pct%php/bin/x",
+            "link": "/p/bin/x",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "out": "#!/usr/bin/env php\n<?php\n\n/**\n * Proxy PHP file generated by Composer\n *\n * This file includes the referenced bin path (../lib/vendor/acme/pct%php/bin/x)\n * using a stream wrapper to prevent the shebang from being output on PHP<8\n *\n * @generated\n */\n\nnamespace Composer;\n\n$GLOBALS['_composer_bin_dir'] = __DIR__;\n$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..'.'/lib/vendor/autoload.php';\n\nif (PHP_VERSION_ID < 80000) {\n    if (!class_exists('Composer\\BinProxyWrapper')) {\n        /**\n         * @internal\n         */\n        final class BinProxyWrapper\n        {\n            private $handle;\n            private $position;\n            private $realpath;\n\n            public function stream_open($path, $mode, $options, &$opened_path)\n            {\n                // get rid of phpvfscomposer:// prefix for __FILE__ & __DIR__ resolution\n                $opened_path = substr($path, 17);\n                $this->realpath = realpath($opened_path) ?: $opened_path;\n                $opened_path = $this->realpath;\n                $this->handle = fopen($this->realpath, $mode);\n                $this->position = 0;\n\n                return (bool) $this->handle;\n            }\n\n            public function stream_read($count)\n            {\n                $data = fread($this->handle, $count);\n\n                if ($this->position === 0) {\n                    $data = preg_replace('{^#!.*\\r?\\n}', '', $data);\n                }\n\n                $this->position += strlen($data);\n\n                return $data;\n            }\n\n            public function stream_cast($castAs)\n            {\n                return $this->handle;\n            }\n\n            public function stream_close()\n            {\n                fclose($this->handle);\n            }\n\n            public function stream_lock($operation)\n            {\n                return $operation ? flock($this->handle, $operation) : true;\n            }\n\n            public function stream_seek($offset, $whence)\n            {\n                if (0 === fseek($this->handle, $offset, $whence)) {\n                    $this->position = ftell($this->handle);\n                    return true;\n                }\n\n                return false;\n            }\n\n            public function stream_tell()\n            {\n                return $this->position;\n            }\n\n            public function stream_eof()\n            {\n                return feof($this->handle);\n            }\n\n            public function stream_stat()\n            {\n                return array();\n            }\n\n            public function stream_set_option($option, $arg1, $arg2)\n            {\n                return true;\n            }\n\n            public function url_stat($path, $flags)\n            {\n                $path = substr($path, 17);\n                if (file_exists($path)) {\n                    return stat($path);\n                }\n\n                return false;\n            }\n        }\n    }\n\n    if (\n        (function_exists('stream_get_wrappers') && in_array('phpvfscomposer', stream_get_wrappers(), true))\n        || (function_exists('stream_wrapper_register') && stream_wrapper_register('phpvfscomposer', 'Composer\\BinProxyWrapper'))\n    ) {\n        return include(\"phpvfscomposer://\" . __DIR__ . '/..'.'/lib/vendor/acme/pct%php/bin/x');\n    }\n}\n\nreturn include __DIR__ . '/..'.'/lib/vendor/acme/pct%php/bin/x';\n"
+        },
+        {
+            "kind": "bat",
+            "bin": "/p/lib/vendor/acme/pct%php/bin/x",
+            "link": "/p/bin/x.bat",
+            "vendor": "/p/lib/vendor",
+            "head": "#!/usr/bin/env php\n<?php\n",
+            "out": "@ECHO OFF\r\nsetlocal DISABLEDELAYEDEXPANSION\r\nSET \"BIN_TARGET=%~dp0/x\"\r\nSET \"COMPOSER_RUNTIME_BIN_DIR=%~dp0\"\r\nphp \"%BIN_TARGET%\" %*\r\n"
+        }
+    ],
+    "modes": [
+        {
+            "bin_compat": "auto",
+            "bin": "acme/tool/bin/tool",
+            "files": [
+                "tool"
+            ],
+            "symlinks": [],
+            "io": ""
+        },
+        {
+            "bin_compat": "auto",
+            "bin": "acme/win/bin/tool.bat",
+            "files": [
+                "tool.bat"
+            ],
+            "symlinks": [],
+            "io": ""
+        },
+        {
+            "bin_compat": "full",
+            "bin": "acme/tool/bin/tool",
+            "files": [
+                "tool",
+                "tool.bat"
+            ],
+            "symlinks": [],
+            "io": ""
+        },
+        {
+            "bin_compat": "full",
+            "bin": "acme/win/bin/tool.bat",
+            "files": [
+                "tool.bat"
+            ],
+            "symlinks": [],
+            "io": ""
+        },
+        {
+            "bin_compat": "proxy",
+            "bin": "acme/tool/bin/tool",
+            "files": [
+                "tool"
+            ],
+            "symlinks": [],
+            "io": ""
+        },
+        {
+            "bin_compat": "proxy",
+            "bin": "acme/win/bin/tool.bat",
+            "files": [
+                "tool.bat"
+            ],
+            "symlinks": [],
+            "io": ""
+        },
+        {
+            "bin_compat": "symlink",
+            "bin": "acme/tool/bin/tool",
+            "files": [
+                "tool"
+            ],
+            "symlinks": [],
+            "io": ""
+        },
+        {
+            "bin_compat": "symlink",
+            "bin": "acme/win/bin/tool.bat",
+            "files": [
+                "tool.bat"
+            ],
+            "symlinks": [],
+            "io": ""
+        }
+    ],
+    "safe": [
+        {
+            "bin": "bin/ok",
+            "safe": true
+        },
+        {
+            "bin": "bin/o k",
+            "safe": true
+        },
+        {
+            "bin": "bin/x*",
+            "safe": false
+        },
+        {
+            "bin": "bin/x$y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x`y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x\"y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x&y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x^y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x|y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x<y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x>y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x(y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x)y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x%y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x!y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x;y",
+            "safe": false
+        },
+        {
+            "bin": "bin/x\ty",
+            "safe": false
+        },
+        {
+            "bin": "bin/x\ny",
+            "safe": false
+        },
+        {
+            "bin": "bin/xy",
+            "safe": false
+        },
+        {
+            "bin": "bin/x-y_z.1+2",
+            "safe": true
+        }
+    ]
+}
