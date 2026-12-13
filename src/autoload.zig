@@ -705,7 +705,15 @@ fn classmapScan(
         if (st.kind == .directory) {
             // An unreadable directory is stat-able, so Composer's failure is the
             // directory read, and it is reported as that.
-            var d = Dir.cwd().openDir(io, abs, .{}) catch |e| return .{
+            //
+            // `.iterate = true` is what makes this a test of READABILITY. Opened
+            // without it, a mode-000 directory still opens on Linux and only
+            // fails on macOS, so the same permission error surfaced here on one
+            // platform — naming the declared `locked/` — and from scanTree below
+            // on the other, naming the resolved absolute path. One condition,
+            // two messages, decided by the host. Measured 2026-12-13 on
+            // ubuntu-26.04 against macOS.
+            var d = Dir.cwd().openDir(io, abs, .{ .iterate = true }) catch |e| return .{
                 .entries = &.{},
                 .refusal = try std.fmt.allocPrint(
                     allocator,

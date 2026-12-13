@@ -16,6 +16,24 @@ because that is the change that matters to a consumer.
 
 ### Fixed
 
+- **The release could not have built its `.msi`.** Both build jobs installed
+  `msitools` and called `wixl`, but in Debian and Ubuntu these are two different
+  binary packages from one source: `wixl` builds the installer, `msitools`
+  provides the `msiinfo` that reads it back. So `wixl` was never on PATH and
+  `package-native.sh` stopped at the `.msi` — after building ten archives, four
+  `.deb`s and four `.rpm`s. `ubuntu-latest` now resolves to **ubuntu-26.04**,
+  which is where this was measured. Both jobs install `wixl` as well; the
+  "Assemble dist" job, which only queries packages, keeps `msitools` alone.
+
+- **One unreadable directory, two different messages, decided by the host.** The
+  classmap read check opened the directory without `.iterate`, which does not
+  test readability: a mode-000 directory still opens on Linux and fails only on
+  macOS. So the same permission error was reported from one place on macOS,
+  naming the declared `locked/`, and from `scanTree` on Linux, naming the
+  resolved absolute path. The open now asks to iterate, which is what the check
+  is about, so both platforms report it from the same place with the path the
+  project declared.
+
 - **Every pre-release package was named after `$HOME`.** The `~` that dpkg and
   rpm need in `0.2.0~rc.1` was written literally in a bash replacement,
   `${VERSION/-/~}`, in four places: both native version strings, the names
