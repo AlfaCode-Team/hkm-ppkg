@@ -66,8 +66,15 @@ need() {                      # need <tool> <how to get it>
 # so `${VERSION/-/\~}` yields `0.2.0\~rc.1` — which dpkg rejects outright
 # ("invalid character in version number") and rpm would have accepted silently.
 # A plain release has no `-`, so this was invisible until the first pre-release.
-DEB_VERSION="${VERSION/-/~}"
-RPM_VERSION="${VERSION/-/~}"
+# `~` through a VARIABLE, never written literally in the replacement. Bash 5.2+
+# tilde-expands the replacement of `${v/pat/repl}`, so a literal `${VERSION/-/~}`
+# yields `0.2.0/home/runnerci.1` and dpkg rejects it — measured on bash 5.3 and
+# on both CI runners, while bash 3.2 (stock macOS) got it right, so it passed
+# every local run. Quoting it as `"~"` is NOT the fix: 3.2 then embeds the quote
+# characters themselves. A parameter expansion's result is never tilde-expanded.
+tilde='~'
+DEB_VERSION="${VERSION/-/$tilde}"
+RPM_VERSION="${VERSION/-/$tilde}"
 # MSI ProductVersion is three numbers (major ≤ 255, minor ≤ 255, build ≤ 65535)
 # and Windows compares only those; a suffix is not representable, so it is cut.
 # The full version stays in the product name and in `ppkg --version`.

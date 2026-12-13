@@ -396,10 +396,23 @@ SVNPY
             ;;
     esac
 }
-expect_both "svn:// with the host unlisted" "refused by config" \
-    "$(svn_case composer refuse)" "$(svn_case ppkg refuse)"
-expect_both "svn:// with the host in secure-svn-domains" "attempted the connection" \
-    "$(svn_case composer allow)" "$(svn_case ppkg allow)"
+# Composer checks for the svn BINARY before it checks the config: with no `svn`
+# on PATH it stops in SvnDownloader.php line 38 — "svn was not found in your
+# PATH, skipping source download" — and never reaches `secure-svn-domains`.
+# ppkg refuses from config either way, so without svn the two rows compare a
+# tool that answered against one that never looked. Measured 2026-12-13: both
+# CI runners ship no svn and both rows failed there while passing on two
+# developer machines. Skipped LOUDLY rather than silently, so a green run that
+# dropped this coverage still says so.
+if command -v svn >/dev/null 2>&1; then
+    expect_both "svn:// with the host unlisted" "refused by config" \
+        "$(svn_case composer refuse)" "$(svn_case ppkg refuse)"
+    expect_both "svn:// with the host in secure-svn-domains" "attempted the connection" \
+        "$(svn_case composer allow)" "$(svn_case ppkg allow)"
+else
+    note "svn:// with the host unlisted" "skipped: no svn on PATH, so composer stops before its config check"
+    note "svn:// with the host in secure-svn-domains" "skipped: no svn on PATH"
+fi
 
 cd "$here" || exit 2
 if [ "$record" = 1 ]; then

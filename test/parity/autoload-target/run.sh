@@ -381,6 +381,15 @@ if [ "$(id -u)" = 0 ]; then
     note "classmap unreadable dir" "skipped: running as root, which reads a 000 directory"
 else
     expect_both "classmap unreadable dir: dump exit status" 1 "$cm_c" "$cm_p"
+    # On 2026-12-13 ppkg exited 1 here on ubuntu — so it DID refuse — while this
+    # row said its message was absent, and the same row passed on macOS. The
+    # grep is for one exact spelling, `locked/` with its trailing slash, so a
+    # path spelled differently on another platform reads as silence. Show what
+    # it actually wrote; stderr, so no verdict moves.
+    if [ "$(hit "$work/cm-unreadable/p.out" 'Could not read "locked/" for the classmap')" != yes ]; then
+        printf '      [ppkg] no `Could not read "locked/"` in its output; it said:\n' >&2
+        sed -e 's/^/        | /' -e '20,$d' "$work/cm-unreadable/p.out" >&2
+    fi
     expect_pair "classmap unreadable dir: the message (Composer's read error, ppkg's own)" yes yes \
         "$(hit "$work/cm-unreadable/c.out" 'Failed to open directory')" \
         "$(hit "$work/cm-unreadable/p.out" 'Could not read "locked/" for the classmap')"

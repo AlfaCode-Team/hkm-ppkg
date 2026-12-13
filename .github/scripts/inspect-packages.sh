@@ -28,7 +28,14 @@ DIST="${2:?usage: inspect-packages.sh VERSION DIST [format...]}"
 case "$DIST" in /*) ;; *) DIST="$PWD/$DIST" ;; esac
 shift 2
 FORMATS="$*"
-PKGVER="${VERSION/-/~}"
+# `~` through a VARIABLE, never written literally in the replacement. Bash 5.2+
+# tilde-expands the replacement of `${v/pat/repl}`, so a literal `${VERSION/-/~}`
+# yields `0.2.0/home/runnerci.1` and dpkg rejects it — measured on bash 5.3 and
+# on both CI runners, while bash 3.2 (stock macOS) got it right, so it passed
+# every local run. Quoting it as `"~"` is NOT the fix: 3.2 then embeds the quote
+# characters themselves. A parameter expansion's result is never tilde-expanded.
+tilde='~'
+PKGVER="${VERSION/-/$tilde}"
 
 # want <format> — named on the command line, or nothing was named at all.
 want() {

@@ -21,7 +21,14 @@ cd "$(dirname "$0")/../.."
 
 # SemVer spells a pre-release `0.2.0-rc.1`; dpkg and rpm both sort that ABOVE
 # `0.2.0`, so the packages are named `0.2.0~rc.1` and so are these commands.
-PKGVER="${VERSION/-/~}"
+# `~` through a VARIABLE, never written literally in the replacement. Bash 5.2+
+# tilde-expands the replacement of `${v/pat/repl}`, so a literal `${VERSION/-/~}`
+# yields `0.2.0/home/runnerci.1` and dpkg rejects it — measured on bash 5.3 and
+# on both CI runners, while bash 3.2 (stock macOS) got it right, so it passed
+# every local run. Quoting it as `"~"` is NOT the fix: 3.2 then embeds the quote
+# characters themselves. A parameter expansion's result is never tilde-expanded.
+tilde='~'
+PKGVER="${VERSION/-/$tilde}"
 
 # The block between "## [VERSION]" and the next "## [" heading. index()==1 so a
 # version quoted in prose cannot start it.

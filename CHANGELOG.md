@@ -16,6 +16,23 @@ because that is the change that matters to a consumer.
 
 ### Fixed
 
+- **Every pre-release package was named after `$HOME`.** The `~` that dpkg and
+  rpm need in `0.2.0~rc.1` was written literally in a bash replacement,
+  `${VERSION/-/~}`, in four places: both native version strings, the names
+  `inspect-packages.sh` looks for, and the `apt`/`dnf` commands
+  `release-notes.sh` prints into the release notes. **Bash 5.2+ tilde-expands
+  the replacement of `${v/pat/repl}`**, so each produced
+  `0.2.0/home/runnerci.1`, and `dpkg-deb` refused it: "invalid character in
+  version number". Bash 3.2 — stock macOS, and what every local rehearsal ran —
+  gets it right, so this was invisible until `packaging.yml` ran it on a runner.
+
+  Quoting it as `"~"` is NOT the fix, and that is the trap worth recording: 3.2
+  then embeds the quote characters, giving `0.2.0"~"rc.1`. The `~` now arrives
+  through a variable, whose expansion is never tilde-expanded, and all four
+  sites are verified under both 3.2 and 5.3. A version with no `-` never
+  matched, so plain `0.2.0` was unaffected — only a `-rc` release would have
+  shipped wrongly named packages with install commands to match.
+
 - **`ppkg autoload` SEGFAULTED on a classmap glob — in the optimised build
   only, which is the one a release ships.** `expandBraces` returned
   `&.{pattern}` on both of its early-return paths: a pointer to an anonymous

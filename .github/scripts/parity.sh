@@ -21,6 +21,16 @@
 set -uo pipefail
 
 cd "$(dirname "$0")/../.." || exit 1
+
+# Composer writes a DIFFERENT error format inside GitHub Actions, and writes it
+# to a different stream: `GithubActionError::emit` is gated on `GITHUB_ACTIONS`
+# and calls `io->write` — stdout — where the ordinary path calls `writeError`.
+# So `composer audit .` is refused on stderr locally and on STDOUT here, as
+# `::error ::No arguments expected for "audit" command, got "."`. Two harnesses
+# classify composer by what reached stdout, and both read that prefix line as a
+# report: they failed on CI and passed on every developer machine. These
+# recordings are of composer's ordinary behaviour, so ask for it.
+unset GITHUB_ACTIONS
 root="$PWD"
 export PPKG="${PPKG:-$root/zig-out/bin/ppkg}"
 

@@ -172,6 +172,17 @@ jobs:
           coverage: none
           tools: composer:${{ steps.composer.outputs.version }}
 
+      # `tree/` compares what each tool does with a plaintext `svn://` source.
+      # Composer checks for the svn BINARY before it checks
+      # `config.secure-svn-domains`, so with no svn it stops in
+      # SvnDownloader.php and the row compares a tool that answered against one
+      # that never looked — it skips itself there. Neither runner image ships
+      # svn, so install it where that is one apt line; the macOS job skips the
+      # two rows and says so.
+      - name: Install subversion
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends subversion
+
       - name: Build ppkg
         # ReleaseSafe, as a release ships it: these harnesses compare generated
         # bytes, and a Debug build is the same bytes more slowly.
