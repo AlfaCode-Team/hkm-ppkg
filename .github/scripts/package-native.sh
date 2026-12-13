@@ -151,6 +151,10 @@ build_deb() {
   echo "── .deb"
   local plat arch root size
   for pair in "linux-x86_64 amd64" "linux-aarch64 arm64" "linux-armv7 armhf" "linux-riscv64 riscv64"; do
+    # Unquoted ON PURPOSE: $pair is "<plat> <arch>" and the split is how it
+    # becomes $1 and $2. Quoting makes it one argument and leaves $arch empty,
+    # which names every package after the first architecture.
+    # shellcheck disable=SC2086
     set -- $pair; plat=$1; arch=$2
     root="$stage/deb/$arch"
     install -d "$root/usr/bin" "$root/usr/share/doc/ppkg" "$root/DEBIAN"
@@ -205,6 +209,10 @@ build_rpm() {
   top="$stage/rpmbuild"
   mkdir -p "$top"/{BUILD,RPMS,SOURCES,SPECS,BUILDROOT}
   for pair in "linux-x86_64 x86_64" "linux-aarch64 aarch64" "linux-armv7 armv7hl" "linux-riscv64 riscv64"; do
+    # Unquoted ON PURPOSE: $pair is "<plat> <arch>" and the split is how it
+    # becomes $1 and $2. Quoting makes it one argument and leaves $arch empty,
+    # which names every package after the first architecture.
+    # shellcheck disable=SC2086
     set -- $pair; plat=$1; arch=$2
     install -d "$stage/rpmroot/$arch"
     install -m 0755 "$(binary_for "$plat")" "$stage/rpmroot/$arch/ppkg"
@@ -377,6 +385,10 @@ build_exe() {
   echo "── .exe"
   local plat arch dir
   for pair in "windows-x86_64 x64" "windows-aarch64 arm64"; do
+    # Unquoted ON PURPOSE: $pair is "<plat> <arch>" and the split is how it
+    # becomes $1 and $2. Quoting makes it one argument and leaves $arch empty,
+    # which names every package after the first architecture.
+    # shellcheck disable=SC2086
     set -- $pair; plat=$1; arch=$2
     dir="$stage/nsis/$arch"
     mkdir -p "$dir"
@@ -502,6 +514,10 @@ build_pkg() {
   echo "── .pkg"
   local plat arch dir
   for pair in "macos-x86_64 x86_64" "macos-aarch64 arm64"; do
+    # Unquoted ON PURPOSE: $pair is "<plat> <arch>" and the split is how it
+    # becomes $1 and $2. Quoting makes it one argument and leaves $arch empty,
+    # which names every package after the first architecture.
+    # shellcheck disable=SC2086
     set -- $pair; plat=$1; arch=$2
     dir="$stage/pkg/$arch/usr/local/bin"
     mkdir -p "$dir" "$stage/pkg/$arch/usr/local/share/doc/ppkg"

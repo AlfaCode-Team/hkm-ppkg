@@ -109,7 +109,12 @@ for spec in "deb linux $deb_plats" "rpm linux $rpm_plats" \
   wantp="$(printf '%s\n' "$built" | grep "^$os-" | sort -u)"
   gotp="$(printf '%s\n' "$got" | tr ' ' '\n' | sort -u)"
   if [ "$wantp" != "$gotp" ]; then
+    # Unquoted ON PURPOSE: both hold a NEWLINE-separated list, and the split
+    # is what reflows it onto one line for the message. Quoting prints the
+    # newlines and makes the two lists unreadable side by side.
+    # shellcheck disable=SC2086
     echo "  the .$fmt is built for: $(printf '%s ' $gotp)" >&2
+    # shellcheck disable=SC2086
     echo "  but a release ships $os binaries for: $(printf '%s ' $wantp)" >&2
     bad=1
   fi

@@ -41,8 +41,11 @@ skipped=()
 ok()   { printf '  %-58s ok\n' "$1"; }
 bad()  { printf '  %-58s FAILED: %s\n' "$1" "$2"; fails=$((fails + 1)); }
 is()   { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected '$3', got '$2'"; fi; }
-has()  { if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1"; else bad "$1" "'$3' not in: $2"; fi; }
-hasnt(){ if printf '%s' "$2" | grep -qF -- "$3"; then bad "$1" "'$3' should NOT be there"; else ok "$1"; fi; }
+# A herestring, not a pipe: under `pipefail` the exit status of `grep -q` racing
+# a `printf` it SIGPIPEs is not reliable (SC2337), and these two decide whether a
+# release ships. With `<<<` grep reads a file and its status is its own.
+has()  { if grep -qF -- "$3" <<<"$2"; then ok "$1"; else bad "$1" "'$3' not in: $2"; fi; }
+hasnt(){ if grep -qF -- "$3" <<<"$2"; then bad "$1" "'$3' should NOT be there"; else ok "$1"; fi; }
 
 # must_exist <file...> — the asset is there at all, asked BEFORE the tool probe.
 # Reading a package's metadata needs a query tool; seeing that it was built does

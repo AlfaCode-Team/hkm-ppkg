@@ -241,6 +241,14 @@ check "audit --no-fail: exit status" "$c_rc" "$p_rc"
 # Composer refuses a positional argument; ppkg audits the named directory instead.
 # (Compared on stdout: both exit 1 here, because this project really has advisories.)
 run_both positional .
+# The row is a yes/no on "did composer write anything", which cannot say WHICH
+# message arrived. On 2026-12-13 composer wrote to stdout here on both CI
+# runners and nothing on two local machines, and the record could not explain
+# it. Show the bytes whenever they exist; stderr, so no verdict moves.
+if [ -s "$work/positional.c.out" ]; then
+    printf '      [composer] stdout for a positional argument:\n' >&2
+    sed -e 's/^/        | /' -e '12,$d' "$work/positional.c.out" >&2
+fi
 declared "audit with a positional path: stdout" \
     "$([ -s "$work/positional.c.out" ] && echo report || echo none)" \
     "$([ -s "$work/positional.p.out" ] && echo report || echo none)"

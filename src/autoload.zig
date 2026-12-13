@@ -803,7 +803,15 @@ fn hasGlobChars(seg: []const u8) bool {
 /// Brace expansion as `GLOB_BRACE` does it: `{a,b}` becomes two patterns,
 /// nested braces expand recursively. An unmatched `{` is literal.
 fn expandBraces(allocator: std.mem.Allocator, pattern: []const u8) ![]const []const u8 {
-    const open = std.mem.indexOfScalar(u8, pattern, '{') orelse return &.{pattern};
+    // `&.{pattern}` would be a pointer to a TEMPORARY: the anonymous array
+    // lives in this frame, so returning it hands the caller a dangling slice.
+    // Debug leaves the bytes behind and the bug is invisible; ReleaseSafe —
+    // which is what a release ships — reuses the frame, and the caller's
+    // `splitScalar` then walks off the end of garbage and segfaults. Measured:
+    // a classmap glob with no braces at all, `sr*/`, crashed `ppkg autoload`
+    // in ReleaseSafe and passed in Debug. Allocate instead.
+    const open = std.mem.indexOfScalar(u8, pattern, '{') orelse
+        return allocator.dupe([]const u8, &.{pattern});
     var depth: usize = 0;
     var close: ?usize = null;
     for (pattern[open..], open..) |c, i| {
@@ -816,7 +824,7 @@ fn expandBraces(allocator: std.mem.Allocator, pattern: []const u8) ![]const []co
             }
         }
     }
-    const end = close orelse return &.{pattern};
+    const end = close orelse return allocator.dupe([]const u8, &.{pattern});
 
     var out: std.ArrayList([]const u8) = .empty;
     var start = open + 1;

@@ -383,7 +383,17 @@ SVNPY
     fi
     case "$out" in
         *secure-svn-domains*) echo "refused by config" ;;
-        *) echo "attempted the connection" ;;
+        *)
+            # The classification turns on one marker, so "attempted the
+            # connection" is also what a tool that fell over EARLIER looks
+            # like. On 2026-12-13 this row failed on both CI runners and
+            # passed on two local machines, and the table could not say why
+            # because the output was discarded. Print it to stderr — the
+            # comparison reads stdout, so this changes no verdict.
+            printf '      [%s %s] no secure-svn-domains marker; it said:\n' "$1" "$2" >&2
+            printf '%s\n' "$out" | sed -e 's/^/        | /' -e '12,$d' >&2
+            echo "attempted the connection"
+            ;;
     esac
 }
 expect_both "svn:// with the host unlisted" "refused by config" \

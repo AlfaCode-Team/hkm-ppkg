@@ -20,7 +20,7 @@
 # ---------------------------------------------------------------------------
 set -uo pipefail
 
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.." || exit 1
 root="$PWD"
 export PPKG="${PPKG:-$root/zig-out/bin/ppkg}"
 

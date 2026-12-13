@@ -16,6 +16,20 @@ because that is the change that matters to a consumer.
 
 ### Fixed
 
+- **`ppkg autoload` SEGFAULTED on a classmap glob — in the optimised build
+  only, which is the one a release ships.** `expandBraces` returned
+  `&.{pattern}` on both of its early-return paths: a pointer to an anonymous
+  array in its OWN stack frame, so the caller got a dangling slice. Debug leaves
+  those bytes undisturbed and every test passed; ReleaseSafe reuses the frame,
+  and `splitScalar` then walked off the end of whatever replaced it. A classmap
+  entry with a glob but no braces — `sr*/`, the common case — was enough.
+
+  It was invisible to `zig build test` in both build modes, because no unit test
+  calls `expandBraces` through a frame that is later reused. What found it was
+  `test/parity/autoload-target`, which builds ReleaseSafe as a release does, the
+  first time it ran anywhere but a developer's machine. `return &.{x}` now
+  appears nowhere in `src/`; the two sites allocate.
+
 - **One subsystem, two readers, opposite answers — the filter and advisory
   divergences the key audit turned up.** Auditing what `compat` claimed about
   eight repository keys (below) meant reading what the code actually does with
