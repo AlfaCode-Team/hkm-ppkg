@@ -1,0 +1,6 @@
+{
+    "name": "acme/esc",
+    "version": "1.0.0",
+    "type": "library",
+    "bin": ["../esc/real"]
+}

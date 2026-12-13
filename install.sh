@@ -75,6 +75,21 @@ if [ "$OS" = macos ] && [ "$ARCH" = x86_64 ] \
   ARCH=aarch64
 fi
 
+# The OS and the architecture are checked SEPARATELY above, which accepts pairs
+# that do not exist: Apple never shipped an armv7 or riscv64 Mac, and no FreeBSD
+# build is published for either. Left unguarded those became a 404 from the
+# download step — the least useful way to learn a platform is not supported.
+#
+# This list mirrors `.github/targets.txt`, which is the authority;
+# `.github/scripts/check-targets.sh` fails CI on any difference between the two,
+# so adding a target without adding it here is caught before a release.
+case "$OS-$ARCH" in
+  linux-x86_64|linux-aarch64|linux-armv7|linux-riscv64) ;;
+  macos-x86_64|macos-aarch64) ;;
+  freebsd-x86_64|freebsd-aarch64) ;;
+  *) die "no ppkg build for $OS-$ARCH — build from source: zig build -Doptimize=ReleaseSafe" ;;
+esac
+
 ASSET="ppkg-$OS-$ARCH.tar.gz"
 
 TMP="$(mktemp -d 2>/dev/null || mktemp -d -t ppkg)"

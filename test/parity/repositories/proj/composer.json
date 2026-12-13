@@ -1,0 +1,18 @@
+{
+    "name": "acme/app",
+    "require": {
+        "acme/lib": "^1.0"
+    },
+    "repositories": [
+        {
+            "type": "composer",
+            "url": "http://127.0.0.1:8099"
+        },
+        {
+            "packagist.org": false
+        }
+    ],
+    "config": {
+        "secure-http": false
+    }
+}

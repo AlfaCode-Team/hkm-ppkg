@@ -14,9 +14,11 @@
 //! silently dropping them from the installed metadata.
 
 const std = @import("std");
+const rootfile = @import("rootfile.zig");
 
 const Io = std.Io;
 const Dir = std.Io.Dir;
+const EnvMap = std.process.Environ.Map;
 
 pub const DistType = enum { zip, tar, path, none };
 
@@ -115,9 +117,14 @@ pub const Lock = struct {
 
 pub const Error = error{ NoLockFile, MalformedLock };
 
-/// Read `<dir>/composer.lock`.
-pub fn read(allocator: std.mem.Allocator, io: Io, dir: []const u8) !Lock {
-    const path = try std.fs.path.join(allocator, &.{ dir, "composer.lock" });
+/// Read the ROOT project's lock.
+///
+/// Named after the root manifest, not fixed: `$COMPOSER=composer-ci.json`
+/// locks to `composer-ci.lock`. There is no reader for a dependency's lock
+/// because a dependency's lock is not consulted — Composer ignores it, and so
+/// does this. See `rootfile`.
+pub fn read(allocator: std.mem.Allocator, io: Io, env: ?*EnvMap, dir: []const u8) !Lock {
+    const path = try rootfile.lockPath(allocator, env, dir);
     const source = Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024 * 1024)) catch {
         return Error.NoLockFile;
     };
@@ -230,70 +237,382 @@ fn strField(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
 
 // ── version normalisation ─────────────────────────────────────────────────────
 
-/// Composer's `VersionParser::normalize`, for the subset that appears in a lock.
+/// Why a version string could not be normalised.
+pub const VersionError = error{
+    /// Composer's `VersionParser::normalize` throws `UnexpectedValueException`
+    /// for this input. The refusal is a behaviour: `normalizeStrict` reports it,
+    /// and `normalizeVersion` keeps the historical untouched fallback for callers.
+    InvalidVersion,
+    /// The output buffer was too small.
+    NoSpaceLeft,
+} || std.mem.Allocator.Error;
+
+/// Composer's `Composer\Semver\VersionParser::normalize`, ported rule by rule.
 ///
-/// `installed.json` carries `version_normalized` while `composer.lock` does not,
-/// so it has to be derived. It is not cosmetic: `InstalledVersions::satisfies()`
-/// compares against this string at runtime, so a package asking "is X at least
-/// 2.1?" gets its answer from here.
+/// Source: `vendor/composer/semver/src/VersionParser.php` in Composer 2.11.2.
+/// The rules, in the order Composer applies them:
 ///
-///     1.2.3        → 1.2.3.0
-///     v1.2         → 1.2.0.0
-///     1.0.0-beta1  → 1.0.0.0-beta1
-///     13.2.x-dev   → 13.2.9999999.9999999-dev
-///     dev-master   → dev-master        (unchanged)
-pub fn normalizeVersion(allocator: std.mem.Allocator, version: []const u8) ![]const u8 {
-    const v = std.mem.trim(u8, version, " \t");
-    if (v.len == 0) return allocator.dupe(u8, v);
-
-    // A branch name is its own normal form.
-    if (std.mem.startsWith(u8, v, "dev-")) return allocator.dupe(u8, v);
-
-    var body = v;
-    if (body.len > 0 and (body[0] == 'v' or body[0] == 'V')) body = body[1..];
-
-    // `1.2.x-dev` / `1.2.*-dev` — a branch alias, padded to the maximum so it
-    // sorts above every real release on that branch.
-    if (std.mem.endsWith(u8, body, "-dev")) {
-        const stem = body[0 .. body.len - 4];
-        if (std.mem.endsWith(u8, stem, ".x") or std.mem.endsWith(u8, stem, ".*")) {
-            const numeric = stem[0 .. stem.len - 2];
-            return std.fmt.allocPrint(allocator, "{s}.9999999.9999999-dev", .{numeric});
-        }
-    }
-
-    // Split a stability/pre-release suffix off the numeric part.
-    var numeric = body;
-    var suffix: []const u8 = "";
-    if (std.mem.indexOfScalar(u8, body, '-')) |at| {
-        numeric = body[0..at];
-        suffix = body[at..];
-    }
-
-    var parts: usize = 0;
-    var it = std.mem.splitScalar(u8, numeric, '.');
-    while (it.next()) |_| parts += 1;
-
-    // Not a dotted numeric version at all — hand it back untouched rather than
-    // invent a normal form for something unrecognised.
-    if (!isNumericVersion(numeric)) return allocator.dupe(u8, v);
-
-    var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(allocator, numeric);
-    // Composer normalises to exactly four numeric components.
-    var pad = parts;
-    while (pad < 4) : (pad += 1) try out.appendSlice(allocator, ".0");
-    try out.appendSlice(allocator, suffix);
-    return out.toOwnedSlice(allocator);
+///   1. `<source> as <alias>` keeps `<source>`                   (line 133)
+///   2. a trailing `@stable|@RC|@beta|@alpha|@dev` is removed    (line 138)
+///   3. bare `master|trunk|default` becomes `dev-<name>`         (line 143)
+///   4. `dev-` in any case becomes `dev-` + the rest, case kept  (line 148)
+///   5. `+build` metadata is removed                             (line 153)
+///   6. `v?N[.N[.N[.N]]]` + stability + dev, padded to four        (line 158)
+///   7. `YYYY[.:-]MM…` date form: separators become `.`, no pad   (line 165)
+///   8. `<numeric>.x-dev` becomes `N.9999999.…-dev`                (line 187)
+///   9. anything else is refused                                  (line 207)
+///
+/// Stability suffixes are expanded (`a`→alpha, `b`→beta, `p`/`pl`→patch,
+/// `rc`→RC) and the separator BEFORE the stability digits is dropped, so
+/// `1.0.0-beta.2` is `1.0.0.0-beta2`. A separator between the stability word and
+/// its digits is NOT accepted: `1.0.0-beta_2` is refused, as Composer refuses it.
+///
+/// Writes into `out` and returns the written slice.
+pub fn normalizeInto(out: []u8, input: []const u8) VersionError![]const u8 {
+    var w: Writer = .{ .out = out };
+    try normalizeWrite(&w, input);
+    return w.out[0..w.len];
 }
 
-fn isNumericVersion(s: []const u8) bool {
-    if (s.len == 0) return false;
-    var it = std.mem.splitScalar(u8, s, '.');
-    while (it.next()) |part| {
-        if (part.len == 0) return false;
-        for (part) |c| if (!std.ascii.isDigit(c)) return false;
+/// Like `normalizeInto`, but allocates. A refusal is `error.InvalidVersion`.
+pub fn normalizeStrict(allocator: std.mem.Allocator, version: []const u8) ![]const u8 {
+    // Composer's longest expansion is a few bytes per input byte (`p` → `patch`,
+    // `x` → `9999999`, four `.0` pads); eight times plus a constant is a bound.
+    const buf = try allocator.alloc(u8, 8 * version.len + 64);
+    defer allocator.free(buf);
+    const n = try normalizeInto(buf, version);
+    return allocator.dupe(u8, n);
+}
+
+/// The lock writer's form. A version Composer refuses is returned trimmed and
+/// untouched, which is what every caller in the tree has always received. Code
+/// that must match Composer's refusal (skip the version, as Composer's
+/// repository loader does) calls `normalizeStrict` instead.
+pub fn normalizeVersion(allocator: std.mem.Allocator, version: []const u8) ![]const u8 {
+    const n = normalizeStrict(allocator, version) catch |e| switch (e) {
+        error.InvalidVersion => return allocator.dupe(u8, phpTrim(version)),
+        else => return e,
+    };
+    return n;
+}
+
+const Writer = struct {
+    out: []u8,
+    len: usize = 0,
+
+    fn put(self: *Writer, s: []const u8) VersionError!void {
+        if (self.len + s.len > self.out.len) return error.NoSpaceLeft;
+        @memcpy(self.out[self.len..][0..s.len], s);
+        self.len += s.len;
     }
+};
+
+/// PHP's `trim()` default character set.
+fn phpTrim(s: []const u8) []const u8 {
+    return std.mem.trim(u8, s, " \t\n\r\x00\x0B");
+}
+
+/// PCRE's `\s` in the default (non-UTF) tables.
+fn isPcreSpace(c: u8) bool {
+    return c == ' ' or (c >= '\t' and c <= '\r');
+}
+
+fn isDigit(c: u8) bool {
+    return c >= '0' and c <= '9';
+}
+
+fn normalizeWrite(w: *Writer, input: []const u8) VersionError!void {
+    var v = phpTrim(input);
+
+    if (aliasSource(v)) |source| v = source;
+    if (stripAtStability(v)) |head| v = head;
+
+    if (std.mem.eql(u8, v, "master") or std.mem.eql(u8, v, "trunk") or std.mem.eql(u8, v, "default")) {
+        try w.put("dev-");
+        return w.put(v);
+    }
+    if (v.len >= 4 and std.ascii.eqlIgnoreCase(v[0..4], "dev-")) {
+        try w.put("dev-");
+        return w.put(v[4..]);
+    }
+    if (stripBuildMetadata(v)) |head| v = head;
+
+    if (matchNumeric(v)) |n| return writeNumeric(w, n);
+    if (matchDate(v)) |d| return writeDate(w, d);
+    if (branchAliasName(v)) |name| {
+        if (try writeBranchAlias(w, name)) return;
+    }
+    return error.InvalidVersion;
+}
+
+/// `^([^,\s]++) ++as ++([^,\s]++)$` — the source half, or null.
+fn aliasSource(v: []const u8) ?[]const u8 {
+    var i: usize = 0;
+    while (i < v.len and v[i] != ',' and !isPcreSpace(v[i])) i += 1;
+    if (i == 0 or i >= v.len or v[i] != ' ') return null;
+    var j = i;
+    while (j < v.len and v[j] == ' ') j += 1;
+    if (!std.mem.startsWith(u8, v[j..], "as")) return null;
+    var k = j + 2;
+    if (k >= v.len or v[k] != ' ') return null;
+    while (k < v.len and v[k] == ' ') k += 1;
+    if (k >= v.len) return null;
+    var m = k;
+    while (m < v.len and v[m] != ',' and !isPcreSpace(v[m])) m += 1;
+    if (m != v.len) return null;
+    return v[0..i];
+}
+
+/// `@(?:stable|RC|beta|alpha|dev)$`, case-insensitive. Only the LAST `@` can
+/// match, because the word after it contains no `@`.
+fn stripAtStability(v: []const u8) ?[]const u8 {
+    const at = std.mem.lastIndexOfScalar(u8, v, '@') orelse return null;
+    const tail = v[at + 1 ..];
+    for ([_][]const u8{ "stable", "RC", "beta", "alpha", "dev" }) |word| {
+        if (std.ascii.eqlIgnoreCase(tail, word)) return v[0..at];
+    }
+    return null;
+}
+
+/// `^([^,\s+]++)\+[^\s]++$` — build metadata, which Composer discards.
+fn stripBuildMetadata(v: []const u8) ?[]const u8 {
+    for (v) |c| if (isPcreSpace(c)) return null;
+    const at = std.mem.indexOfScalar(u8, v, '+') orelse return null;
+    if (at == 0 or at + 1 >= v.len) return null;
+    if (std.mem.indexOfScalar(u8, v[0..at], ',') != null) return null;
+    return v[0..at];
+}
+
+/// A stability/dev modifier: `[._-]?(stable|beta|b|RC|alpha|a|patch|pl|p)(digits)?([.-]?dev)?`.
+const Mod = struct {
+    stab: []const u8 = "",
+    digits: []const u8 = "",
+    dev: bool = false,
+};
+
+/// The first numeric form, `^v?(\d{1,5}+)(\.\d++)?(\.\d++)?(\.\d++)?MOD$`.
+const Numeric = struct {
+    lead: []const u8,
+    /// Each dotted group keeps its leading `.`, as the PCRE capture does.
+    dotted: [3][]const u8,
+    mod: Mod,
+};
+
+fn matchNumeric(v: []const u8) ?Numeric {
+    var i: usize = 0;
+    if (i < v.len and (v[i] == 'v' or v[i] == 'V')) i += 1;
+    const d0 = i;
+    while (i < v.len and isDigit(v[i])) i += 1;
+    // `\d{1,5}+` is possessive: a sixth leading digit can match nothing.
+    if (i == d0 or i - d0 > 5) return null;
+
+    var out: Numeric = .{ .lead = v[d0..i], .dotted = .{ "", "", "" }, .mod = .{} };
+    for (&out.dotted) |*seg| {
+        if (i + 1 < v.len and v[i] == '.' and isDigit(v[i + 1])) {
+            const st = i;
+            i += 1;
+            while (i < v.len and isDigit(v[i])) i += 1;
+            seg.* = v[st..i];
+        } else break;
+    }
+    out.mod = parseMod(v[i..]) orelse return null;
+    return out;
+}
+
+fn writeNumeric(w: *Writer, n: Numeric) VersionError!void {
+    try w.put(n.lead);
+    for (n.dotted) |seg| try w.put(if (seg.len > 0) seg else ".0");
+    return writeModifier(w, n.mod);
+}
+
+/// The date form, `^v?(\d{4}(?:[.:-]?\d{2}){1,6}(?:[.:-]?\d{1,3}){0,2})MOD$`.
+const DateForm = struct { text: []const u8, mod: Mod };
+
+fn matchDate(v: []const u8) ?DateForm {
+    var i: usize = 0;
+    if (i < v.len and (v[i] == 'v' or v[i] == 'V')) i += 1;
+    const d0 = i;
+    if (i + 4 > v.len) return null;
+    for (v[i .. i + 4]) |c| if (!isDigit(c)) return null;
+    i += 4;
+
+    var pairs: usize = 0;
+    while (pairs < 6) : (pairs += 1) {
+        var j = i;
+        if (j < v.len and isDateSep(v[j])) j += 1;
+        if (j + 2 <= v.len and isDigit(v[j]) and isDigit(v[j + 1])) {
+            i = j + 2;
+        } else break;
+    }
+    if (pairs == 0) return null;
+
+    var groups: usize = 0;
+    while (groups < 2) : (groups += 1) {
+        var j = i;
+        if (j < v.len and isDateSep(v[j])) j += 1;
+        var k = j;
+        while (k < v.len and k - j < 3 and isDigit(v[k])) k += 1;
+        if (k == j) break;
+        i = k;
+    }
+
+    const mod = parseMod(v[i..]) orelse return null;
+    return .{ .text = v[d0..i], .mod = mod };
+}
+
+fn isDateSep(c: u8) bool {
+    return c == '.' or c == ':' or c == '-';
+}
+
+fn writeDate(w: *Writer, d: DateForm) VersionError!void {
+    // `preg_replace('{\D}', '.', …)`: every separator becomes a dot. No padding.
+    for (d.text) |c| {
+        if (isDigit(c)) try w.put(&[_]u8{c}) else try w.put(".");
+    }
+    return writeModifier(w, d.mod);
+}
+
+/// The stability word, in Composer's alternation order.
+const stab_words = [_][]const u8{ "stable", "beta", "b", "rc", "alpha", "a", "patch", "pl", "p" };
+
+fn stabAt(r: []const u8, i: usize) ?usize {
+    for (stab_words) |word| {
+        if (i + word.len <= r.len and std.ascii.eqlIgnoreCase(r[i..][0..word.len], word)) return word.len;
+    }
+    return null;
+}
+
+/// `[.-]?dev` at `i`, case-insensitive: the number of bytes it spans, or null.
+fn devAt(r: []const u8, i: usize) ?usize {
+    if (i + 3 <= r.len and std.ascii.eqlIgnoreCase(r[i..][0..3], "dev")) return 3;
+    if (i + 4 <= r.len and (r[i] == '.' or r[i] == '-') and std.ascii.eqlIgnoreCase(r[i + 1 ..][0..3], "dev")) return 4;
+    return null;
+}
+
+/// Parses a whole modifier tail, or null when anything is left over.
+fn parseMod(r: []const u8) ?Mod {
+    var i: usize = 0;
+    var m: Mod = .{};
+    if (i < r.len and (r[i] == '.' or r[i] == '_' or r[i] == '-')) i += 1;
+
+    if (stabAt(r, i)) |n| {
+        m.stab = r[i .. i + n];
+        i += n;
+        // `((?:[.-]?\d+)*+)?` — the stability digits, possessive.
+        const ds = i;
+        while (true) {
+            var j = i;
+            if (j < r.len and (r[j] == '.' or r[j] == '-')) j += 1;
+            const dg = j;
+            while (j < r.len and isDigit(r[j])) j += 1;
+            if (j == dg) break;
+            i = j;
+        }
+        m.digits = r[ds..i];
+    }
+    if (devAt(r, i)) |n| {
+        m.dev = true;
+        i += n;
+    }
+    if (i != r.len) return null;
+    return m;
+}
+
+/// Appends the stability expansion and `-dev`. Shared by both numeric forms.
+fn writeModifier(w: *Writer, m: Mod) VersionError!void {
+    if (m.stab.len > 0) {
+        // Composer compares the word case-sensitively here, so `stable` with an
+        // exact lower-case spelling drops everything after it, `STABLE` does not.
+        if (std.mem.eql(u8, m.stab, "stable")) return;
+        try w.put("-");
+        try writeStability(w, m.stab);
+        try w.put(trimLeadingDotDash(m.digits));
+    }
+    if (m.dev) try w.put("-dev");
+}
+
+/// `expandStability`: lower-case, then a→alpha, b→beta, p/pl→patch, rc→RC.
+fn writeStability(w: *Writer, stab: []const u8) VersionError!void {
+    var low: [8]u8 = undefined;
+    for (stab, 0..) |c, i| low[i] = std.ascii.toLower(c);
+    const word = low[0..stab.len];
+    if (std.mem.eql(u8, word, "a")) return w.put("alpha");
+    if (std.mem.eql(u8, word, "b")) return w.put("beta");
+    if (std.mem.eql(u8, word, "p") or std.mem.eql(u8, word, "pl")) return w.put("patch");
+    if (std.mem.eql(u8, word, "rc")) return w.put("RC");
+    return w.put(word);
+}
+
+/// `/-MOD$/i` — does `s` end in a dash followed by a stability and/or dev
+/// modifier? Composer asks this of a `<` or `>=` operand: when it is false, the
+/// bound gets an implicit `-dev`, so `>=1.0` means `>=1.0.0.0-dev`.
+pub fn endsWithModifier(s: []const u8) bool {
+    for (s, 0..) |c, k| {
+        if (c == '-' and parseMod(s[k + 1 ..]) != null) return true;
+    }
+    return false;
+}
+
+fn trimLeadingDotDash(s: []const u8) []const u8 {
+    return std.mem.trimStart(u8, s, ".-");
+}
+
+/// `(.*?)[.-]?dev$`, case-insensitive. Returns the branch-ish prefix.
+fn branchAliasName(v: []const u8) ?[]const u8 {
+    if (v.len < 3 or !std.ascii.eqlIgnoreCase(v[v.len - 3 ..], "dev")) return null;
+    var end = v.len - 3;
+    if (end >= 1 and (v[end - 1] == '.' or v[end - 1] == '-')) end -= 1;
+    return v[0..end];
+}
+
+/// `VersionParser::normalizeBranch` in full: the numeric alias when the name is
+/// numeric, and `dev-<name>` when it is not.
+///
+/// Composer's own method is two branches and this is the second one; it exists
+/// because the shim calls it over the bridge and had nothing to call.
+pub fn normalizeBranch(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    var buf: [256]u8 = undefined;
+    var w: Writer = .{ .out = &buf };
+    if (try writeBranchAlias(&w, name)) return allocator.dupe(u8, buf[0..w.len]);
+    return std.fmt.allocPrint(allocator, "dev-{s}", .{phpTrim(name)});
+}
+
+/// `normalizeBranch` for a numeric name: `1`, `1.x`, `v1.2.*`, `1.2.3.X`.
+/// Writes `N.9999999…-dev` and returns true, or returns false (writing nothing)
+/// when the name is not numeric. Composer pads to FOUR segments, so `1.x` is
+/// `1.9999999.9999999.9999999-dev`.
+fn writeBranchAlias(w: *Writer, raw: []const u8) VersionError!bool {
+    const s = phpTrim(raw);
+    var i: usize = 0;
+    if (i < s.len and (s[i] == 'v' or s[i] == 'V')) i += 1;
+    const d0 = i;
+    while (i < s.len and isDigit(s[i])) i += 1;
+    if (i == d0) return false;
+    const lead = s[d0..i];
+
+    // Up to three `.N` / `.x` / `.*` segments. A wildcard and an absent segment
+    // both pad to 9999999, so the list records only the numeric ones.
+    var segs: [3]?[]const u8 = .{ null, null, null };
+    for (&segs) |*seg| {
+        if (i + 1 < s.len and s[i] == '.' and isDigit(s[i + 1])) {
+            const st = i + 1;
+            i += 1;
+            while (i < s.len and isDigit(s[i])) i += 1;
+            seg.* = s[st..i];
+        } else if (i + 1 < s.len and s[i] == '.' and (s[i + 1] == 'x' or s[i + 1] == 'X' or s[i + 1] == '*')) {
+            i += 2;
+        } else break;
+    }
+    if (i != s.len) return false;
+
+    try w.put(lead);
+    for (segs) |seg| {
+        if (seg) |digits| {
+            try w.put(".");
+            try w.put(digits);
+        } else try w.put(".9999999");
+    }
+    try w.put("-dev");
     return true;
 }
 
@@ -461,4 +780,54 @@ test "every version in the kernel's own vendor tree normalises as composer wrote
             return e;
         };
     }
+}
+
+test "normalisation agrees with composer's VersionParser::normalize on every corpus row" {
+    // A differential test. src/testdata/version_parse.json is written by
+    // tools/parity/version_parse.php from VersionParser::normalize itself. A row
+    // with "ok" must normalise to exactly that string; a row with "refused" must
+    // be refused, because a refusal is a behaviour ppkg must reproduce.
+    const corpus = @embedFile("testdata/version_parse.json");
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const root = try std.json.parseFromSliceLeaky(std.json.Value, a, corpus, .{});
+    const rows = root.object.get("normalize").?.array.items;
+
+    var checked: usize = 0;
+    var disagreements: usize = 0;
+    for (rows) |row| {
+        const input = row.object.get("in").?.string;
+        const got = normalizeStrict(a, input);
+        checked += 1;
+
+        const ok = false;
+        _ = ok;
+        if (row.object.get("ok")) |want| {
+            const g = got catch |e| {
+                disagreements += 1;
+                if (disagreements <= 10) std.debug.print("'{s}': composer says '{s}', we refuse ({s})\n", .{ input, want.string, @errorName(e) });
+                continue;
+            };
+            if (!std.mem.eql(u8, g, want.string)) {
+                disagreements += 1;
+                if (disagreements <= 10) std.debug.print("'{s}': composer says '{s}', we say '{s}'\n", .{ input, want.string, g });
+            }
+        } else {
+            if (got) |g| {
+                disagreements += 1;
+                if (disagreements <= 10) std.debug.print("'{s}': composer refuses, we say '{s}'\n", .{ input, g });
+            } else |e| {
+                if (e != error.InvalidVersion) {
+                    disagreements += 1;
+                    if (disagreements <= 10) std.debug.print("'{s}': composer refuses, we fail with {s}\n", .{ input, @errorName(e) });
+                }
+            }
+        }
+    }
+
+    try testing.expect(checked > 3000);
+    try testing.expectEqual(@as(usize, 0), disagreements);
 }

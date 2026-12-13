@@ -1,0 +1,55 @@
+Recorded side-by-side: composer 2.11.2 install vs ppkg install, 2026-12-12.
+Regenerate with ./run.sh --record. Each row: installed, blocked (refused,
+naming a filter list), refused (this tool refused for a reason Composer
+does not share) or unresolved (failed for another reason).
+
+install of a lock                                        composer    ppkg
+malware lists acme/bad 1.1.0, default policy             blocked     blocked
+malware lists acme/bad 1.1.0, lock holds 1.0.0 (the version it does not name) installed   installed
+  + malware block-scope update                           installed   installed
+  + malware block false                                  installed   installed
+  + COMPOSER_NO_BLOCKING=1                               installed   installed
+  + malware.ignore names acme/bad                        installed   installed
+summary served by a dead port, default ignore-unreachable installed   installed
+  + ignore-unreachable without install                   unresolved  refused
+malware advertised with no summary-url                   blocked     refused
+filter metadata absent (hasFilter false)                 installed   installed
+filter advertises an api-url                             installed   refused
+repository filter: false (whole repository off)          installed   installed
+repository filter: {"malware": false}                    installed   installed
+custom list, block true, block-scope update (malware off, to isolate it) installed   installed
+custom list, block-scope install, no sources (malware off) installed   installed
+advisory on locked acme/lib 1.1.0                        installed   installed
+abandoned locked acme/old, policy.abandoned.block true   installed   installed
+cooldown 7 days, locked acme/fresh 1.1.0 two hours old   installed   installed
+summary names 1.1.0, its package document carries no malware entry installed   installed
+config.policy false, malware listed                      installed   installed
+
+Three rows are documented divergences. Each is a place this tool refuses where
+Composer does not refuse in the same way, and each is left refusing because the
+branch is not implemented, not because it was measured to be wrong:
+
+  * "malware advertised with no summary-url": Composer blocks anyway, from the
+    malware entries in each package's own metadata document. This tool reads
+    the summary, which is absent here, and refuses rather than read that as "no
+    list". The outcome is a refusal in both; the reason text differs.
+  * "filter advertises an api-url": Composer asks the api-url (a POST) and
+    never the summary. Composer installed the lock here, because the api-url
+    failed and ignore-unreachable tolerates that. This tool refuses rather than
+    query an API it does not implement.
+  * "ignore-unreachable without install": with the summary unreachable and
+    install not in ignore-unreachable, Composer fails with an uncaught transport
+    error (exit 100). This tool refuses with its own message. Both stop the
+    install.
+
+The row "summary served by a dead port, default ignore-unreachable" is the
+other side of the same rule: Composer warns and installs, and so does this tool.
+
+A summary hit is confirmed against the package's own document, as Composer does.
+The row "summary names 1.1.0, its package document carries no malware entry"
+installs in both tools, so the summary alone does not block.
+
+Custom lists: the rows that isolate a custom list turn malware OFF, because
+malware blocks every install by default and would hide the effect. A custom
+list with `sources` that blocks is refused by this tool and is not in the table:
+Composer evaluates such sources with a POST this harness does not serve.

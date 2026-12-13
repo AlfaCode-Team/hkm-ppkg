@@ -1,0 +1,96 @@
+Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-13.
+Regenerate with ./run.sh --record.
+
+audit -f json (default): output, key order included  ok
+audit -f json (default): exit status  ok
+audit -f json (no-dev): output, key order included  ok
+audit -f json (no-dev): exit status  ok
+audit -f json (direct): output, key order included  ok
+audit -f json (direct): exit status  ok
+audit -f json (direct-no-dev): output, key order included  ok
+audit -f json (direct-no-dev): exit status  ok
+audit -f json (locked): output, key order included  ok
+audit -f json (locked): exit status  ok
+audit -f json (locked-no-dev): output, key order included  ok
+audit -f json (locked-no-dev): exit status  ok
+audit -f json (sev-high): output, key order included  ok
+audit -f json (sev-high): exit status  ok
+audit -f json (sev-all): output, key order included  ok
+audit -f json (sev-all): exit status  ok
+audit -f json (sev-bogus): output, key order included  ok
+audit -f json (sev-bogus): exit status  ok
+audit -f json (abandoned-ignore): output, key order included  ok
+audit -f json (abandoned-ignore): exit status  ok
+audit -f json (abandoned-report): output, key order included  ok
+audit -f json (abandoned-report): exit status  ok
+audit -f json (abandoned-fail): output, key order included  ok
+audit -f json (abandoned-fail): exit status  ok
+audit (table, default): exit status  ok
+audit -f plain (default): stdout  ok
+audit -f plain (default): exit status  ok
+audit -f plain (sev-all): stdout  ok
+audit -f plain (sev-all): exit status  ok
+audit -f plain (abandoned-report): stdout  ok
+audit -f plain (abandoned-report): exit status  ok
+audit -f summary (default): stdout  ok
+audit -f summary (default): exit status  ok
+audit -f summary (sev-all): stdout  ok
+audit -f summary (sev-all): exit status  ok
+audit -f summary (abandoned-report): stdout  ok
+audit -f summary (abandoned-report): exit status  ok
+audit in an empty project (json): output  ok
+audit in an empty project: exit status  ok
+audit -f xml: exit status  ok
+audit --abandoned bogus: exit status  ok
+audit --no-fail: exit status  ok
+audit with a positional path: stdout  declared divergence: composer=none ppkg=report
+audit -f json (lock out of step, installed): output  ok
+audit -f json (lock out of step, installed): exit status  ok
+audit -f json (lock out of step, --locked): output  ok
+audit -f json (lock out of step, --locked): exit status  ok
+audit --locked with no composer.lock: exit status  ok
+audit -f json (config.policy ignore lists): output  ok
+audit -f json (config.policy ignore lists): exit status  ok
+audit -f json (partial advisory, CVE/remoteId/severity ignores): output  ok
+audit -f json (partial advisory, CVE/remoteId/severity ignores): exit status  ok
+audit -f json (unreachable repository): exit status  ok
+audit -f json (unreachable repository, --ignore-unreachable): output, unreachable list excluded  ok
+audit -f json (unreachable repository, --ignore-unreachable): exit status  ok
+audit -f json (unreachable repository, --ignore-unreachable): unreachable entries, by count  ok
+audit with no vendor/: exit status  ok
+audit -f json --locked (606 packages): output, key order included  ok
+audit -f json --locked (606 packages): exit status  ok
+audit --locked (606 packages): advisory requests made  ok
+audit --locked (606 packages): names asked about, over all requests  ok
+audit --locked (606 packages): request method  ok
+audit --locked (606 packages): ppkg POSTs in two batches, not one GET  ok
+audit --locked (606 packages): the advisory on the last name is reported  ok
+advisory API request method: POST, on both sides, every request  ok
+malware: audit -f json (default fail): output, key order included  ok
+malware: audit -f json (default fail): filter entries  ok
+malware: audit -f json (default fail): exit status  ok
+malware: audit -f plain (default fail): stdout  ok
+malware: audit -f plain (default fail): exit status  ok
+malware: audit -f summary (default fail): stdout  ok
+malware: audit -f summary (default fail): exit status  ok
+malware: audit (table, default fail): exit status  ok
+malware: audit -f json --locked (default fail): output, key order included  ok
+malware: audit -f json --locked (default fail): exit status  ok
+malware: audit -f json (audit report): output, key order included  ok
+malware: audit -f json (audit report): exit status, a report does not fail  ok
+malware: audit -f json (audit ignore): output, key order included  ok
+malware: audit -f json (audit ignore): exit status  ok
+malware: audit -f json (ignore rule on the package): output, key order included  ok
+malware: audit -f json (ignore rule on the package): exit status  ok
+malware: audit -f json (ignore rule, constraint misses 1.0.0): output, key order included  ok
+malware: audit -f json (ignore rule, constraint misses 1.0.0): exit status  ok
+malware: audit -f json (ignore-source alpha): output, key order included  ok
+malware: audit -f json (ignore-source alpha): filter entries  ok
+malware: audit -f json (ignore-source alpha): exit status  ok
+malware: audit -f json (unreachable summary): exit status  ok
+malware: audit -f json (unreachable summary, --ignore-unreachable): output, unreachable list excluded  ok
+malware: audit -f json (unreachable summary, --ignore-unreachable): unreachable entries, by count  ok
+malware: audit -f json (unreachable summary, --ignore-unreachable): exit status  ok
+malware: custom list with sources (unreachable source): exit status  declared divergence: composer=100 ppkg=1
+malware: custom list with sources, audit ignore: output, key order included  ok
+malware: custom list with sources, audit ignore: exit status  ok

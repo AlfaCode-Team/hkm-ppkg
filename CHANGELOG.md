@@ -12,6 +12,730 @@ because that is the change that matters to a consumer.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
+### Fixed
+
+- **The release could not have built its `.msi`.** Both build jobs installed
+  `msitools` and called `wixl`, but in Debian and Ubuntu these are two different
+  binary packages from one source: `wixl` builds the installer, `msitools`
+  provides the `msiinfo` that reads it back. So `wixl` was never on PATH and
+  `package-native.sh` stopped at the `.msi` — after building ten archives, four
+  `.deb`s and four `.rpm`s. `ubuntu-latest` now resolves to **ubuntu-26.04**,
+  which is where this was measured. Both jobs install `wixl` as well; the
+  "Assemble dist" job, which only queries packages, keeps `msitools` alone.
+
+- **One unreadable directory, two different messages, decided by the host.** The
+  classmap read check opened the directory without `.iterate`, which does not
+  test readability: a mode-000 directory still opens on Linux and fails only on
+  macOS. So the same permission error was reported from one place on macOS,
+  naming the declared `locked/`, and from `scanTree` on Linux, naming the
+  resolved absolute path. The open now asks to iterate, which is what the check
+  is about, so both platforms report it from the same place with the path the
+  project declared.
+
+- **Every pre-release package was named after `$HOME`.** The `~` that dpkg and
+  rpm need in `0.2.0~rc.1` was written literally in a bash replacement,
+  `${VERSION/-/~}`, in four places: both native version strings, the names
+  `inspect-packages.sh` looks for, and the `apt`/`dnf` commands
+  `release-notes.sh` prints into the release notes. **Bash 5.2+ tilde-expands
+  the replacement of `${v/pat/repl}`**, so each produced
+  `0.2.0/home/runnerci.1`, and `dpkg-deb` refused it: "invalid character in
+  version number". Bash 3.2 — stock macOS, and what every local rehearsal ran —
+  gets it right, so this was invisible until `packaging.yml` ran it on a runner.
+
+  Quoting it as `"~"` is NOT the fix, and that is the trap worth recording: 3.2
+  then embeds the quote characters, giving `0.2.0"~"rc.1`. The `~` now arrives
+  through a variable, whose expansion is never tilde-expanded, and all four
+  sites are verified under both 3.2 and 5.3. A version with no `-` never
+  matched, so plain `0.2.0` was unaffected — only a `-rc` release would have
+  shipped wrongly named packages with install commands to match.
+
+- **`ppkg autoload` SEGFAULTED on a classmap glob — in the optimised build
+  only, which is the one a release ships.** `expandBraces` returned
+  `&.{pattern}` on both of its early-return paths: a pointer to an anonymous
+  array in its OWN stack frame, so the caller got a dangling slice. Debug leaves
+  those bytes undisturbed and every test passed; ReleaseSafe reuses the frame,
+  and `splitScalar` then walked off the end of whatever replaced it. A classmap
+  entry with a glob but no braces — `sr*/`, the common case — was enough.
+
+  It was invisible to `zig build test` in both build modes, because no unit test
+  calls `expandBraces` through a frame that is later reused. What found it was
+  `test/parity/autoload-target`, which builds ReleaseSafe as a release does, the
+  first time it ran anywhere but a developer's machine. `return &.{x}` now
+  appears nowhere in `src/`; the two sites allocate.
+
+- **One subsystem, two readers, opposite answers — the filter and advisory
+  divergences the key audit turned up.** Auditing what `compat` claimed about
+  eight repository keys (below) meant reading what the code actually does with
+  each, and that found six divergences from Composer 2.11.2 in the code itself.
+  Five were one cause: the same document parsed by two different functions.
+
+  - **`filter` was read twice with opposite defaults.** `policy.filterDocOf`
+    (install, audit) applied Composer's rules. `policy.repoPolicy` (update) had
+    its own copy that defaulted a list's `enabled` to **true**, never looked at
+    `metadata` or `api-url`, ignored the project's own
+    `repositories[].filter` switch, and took `summary-url: ""` for a url.
+    Composer is `ComposerRepositoryFilterInformation`: a list is dropped without
+    `(bool) ($config['enabled'] ?? false)` (line 64), the urls count only when
+    non-empty (89, 94), and `metadata` is `?? false` (99). So `ppkg update`
+    enforced lists that `ppkg audit` ignored on the same project, and an
+    operator who switched a list off was obeyed by two surfaces out of three.
+    There is now ONE reader, `policy.filterInfoOf`, and both call it.
+  - **The advisory gate skipped a precondition `audit` applies.** Composer reads
+    the whole `security-advisories` block only inside the `metadata-url` branch
+    of the root document. `audit` applied that; the resolve gate did not, so a
+    repository publishing advisories without a `metadata-url` was ignored by
+    `ppkg audit` and blocking on `ppkg install`.
+  - **The advisory path had its own, weaker url builder.** `packagist.substitute`
+    replaces every `%package%` — its comment says why: the placeholder "appears
+    twice in some hand-written `metadata-url` values, and once is not enough" —
+    but `advisory.MetaCtx.urlFor` was a second copy that replaced only the
+    first, and returned the template unchanged when there was no placeholder at
+    all. Both paths now go through `packagist.urlFromTemplate`, which also
+    lowercases the name as Composer does; a repository serving documents off a
+    case-sensitive filesystem answers only the lowercase path, and nothing
+    upstream was lowercasing anything.
+  - **That path was fail-open.** Each advisory document was fetched with
+    `catch continue`, so a wrong url, a 5xx or a refused connection all came back
+    as "this package has no advisories" and were never reported as unreachable.
+    It is the same shape as the 414 fixed above, in the branch that fix did not
+    touch. Only an authoritative 404/410 is now read as "no such document".
+  - **`package` repositories were screened by `install` alone.** It refuses one
+    that declares `filter`; `update` did not look and `audit` did not consult
+    them, so the same project was screened by one command and not the others.
+    Composer treats a package repository as a filter provider like any other.
+  - **The solver skipped a lookup Composer always makes.** `answeredFor` treated
+    a demand as settled when an already-chosen package `provide`s or `replace`s
+    that name, and never fetched the real package of that name. Composer calls
+    `markPackageNameForLoading` for every require target
+    (`PoolBuilder.php:554-555`; the one exception, `skippedLoad`, is about a
+    partial update), so the real package goes into its pool beside the provider
+    and the solver chooses. This produced a different tree whenever a package
+    provides a name that really exists — a fork providing what it forked. The
+    lookup now happens; the provider still answers for a name no repository has
+    heard of, which is what makes a polyfill work, and for a name whose real
+    versions cannot satisfy the demands in force.
+
+  Four of the six could change which version a project installs, so all 14
+  parity suites were re-run rather than the three obviously affected ones.
+
+- **`compat` told operators their security data was ignored, while the code
+  enforced it.** `hkm ppkg compat` raised ONE finding naming every repository key
+  it does not act on, explained by one sentence covering all of them. Eight keys
+  went through that sentence, and it was audited key by key against Composer
+  2.11.2's source on 2026-12-13: **five of the eight were wrong.**
+
+  - `security-advisories` — "advisories from this repository are not consulted".
+    They are: `policy.advisoriesFor` fetches them, the resolve gate blocks on
+    them, `audit` reports them.
+  - `filter` — "read and not acted on". The malware list is enforced on
+    `install`, `update` and `audit`, and `install` **refuses** a repository that
+    declares `api-url`, one with no `summary-url`, and a `package`-type
+    repository that declares `filter` at all. That is a `warning`, so it read as
+    "install proceeds" about conditions that stop it.
+  - `metadata-changes-url` — warned as a divergence, but Composer 2.11.2 does not
+    read the key either: it appears in that version's
+    `res/composer-repository-schema.json` and in no PHP file.
+  - `list` and `search` — true that they are unused, and inconsequential:
+    resolution never enumerates a repository, `show --available` is refused, and
+    Composer uses `search` for discovery UI only.
+  - `mirrors` — the one specific claim, "so the lock's dist urls differ from
+    composer's", is **false**. Composer's lock `dist.url` is the origin url too
+    (`ArrayDumper`); what differs is the `dist.mirrors` array beside it, and that
+    Composer puts a `preferred` mirror first and falls back to the next url when a
+    download fails.
+
+  Every one of the five removed keys is declared by **packagist's own root
+  document** (`list`, `search`, `providers-api`, `filter`,
+  `metadata-changes-url`, `security-advisories`, fetched 2026-12-13). So any
+  project declaring packagist explicitly got a six-key warning about the
+  repository this tool is measured against — and `compat` is the single authority
+  on whether a project can move to ppkg. An operator told their advisory and
+  malware data is ignored has every reason to switch the gate off.
+
+  `Protocol.ignored` now carries only `mirrors`, `providers-api` and `includes`,
+  and `compat` emits **one finding per key**, each saying what that key costs.
+  The lumping was the root cause, not the wording: one sentence cannot describe
+  eight keys whose consequences differ, and the only way it could was by being
+  wrong about most of them. The v1 block no longer calls `includes` a "composer
+  v1 layout" — nothing in Composer 2.11.2 does — and the stale "understood but
+  not acted on" comment above `policy.repoPolicy` is gone.
+
+  Reading each key against Composer also turned up six behavioural divergences in
+  the same subsystem — the entry above fixes all six, and
+  `docs/COMPOSER-PARITY.md` §2.13 keeps a record of what each one was.
+
+- **The advisory gate stopped applying to any project big enough to need it.**
+  The security-advisory API was asked with a GET carrying one `packages[]`
+  parameter per package name, all of them in one request. Packagist answers that
+  up to a point and then stops: measured against the live endpoint, 150 names is
+  6,646 bytes of URL and comes back `200`, while 220 names is 9,726 bytes and
+  comes back **414 URI Too Long**. Resolving `laravel/framework ^11` asks about
+  **335**.
+
+  What made it a security defect rather than a failed request is the default
+  either side of it. An advisory list that cannot be fetched is *tolerated* —
+  `policy.ignore-unreachable` is on for `install` and `update`, which is
+  Composer's own default (`IgnoreUnreachable::default()` is
+  `audit:false, install:true, update:true`, read off the 2.11.2 phar). So the
+  414 did not fail the run. It printed one warning and resolved as though the
+  project had no advisories at all. On `laravel/framework ^11` that wrote a lock
+  pinning `v11.57.2`; `ppkg audit --locked` on that very lock then exits 1 with
+  40 advisories, one of them `high`, and Composer refuses to resolve it at all.
+
+  The request is now a **POST with a form body, in batches of 500** — the same
+  shape and the same batch size as Composer
+  (`ComposerRepository::requestAdvisories`, `ADVISORY_API_BATCH_SIZE`). A body
+  also keeps the project's dependency list out of every proxy and access log on
+  the path, which a query string cannot. `fetch.post` applies `secure-http`, the
+  credential lookup, client certificates, the CA settings and `process-timeout`
+  exactly as the GET path does; neither path follows a redirect on a POST,
+  because curl and `std.http.Client` would both reissue a 301/302/303 as a
+  bodyless GET and answer a question about no packages.
+
+  **No test could have caught it.** Every fixture in `test/parity/` was a handful
+  of packages, comfortably under the limit, so a one-package graph was gated
+  correctly while a real one was not. `test/parity/audit/run.sh` now audits a
+  lock of **606** packages: both tools make exactly two requests, both POST, both
+  ask about all 605 versioned names (500 + 105 each, from the fixture server's
+  own log), and both report the advisory that only the second request can carry.
+
+- **The release pipeline could not publish, and CI was red on both hosts.**
+  Three steps ran `ppkg init --name x` and then `ppkg validate`, under a shell
+  with `set -e`. `validate` reports a manifest with no `description` as a
+  **publish error and exits 2** — so each of those steps asserted a failure.
+  Composer behaves identically (`composer init --name x -n` then
+  `composer validate` also exits 2), so ppkg was right and the steps were wrong;
+  they now pass `--description`. Because `smoke` gates `release`, this blocked
+  every release, not just the check.
+
+- **`install.sh` could ask for an archive no release ships.** It validated the
+  operating system and the architecture SEPARATELY and then joined them, which
+  accepts pairs that do not exist — `macos-riscv64`, `macos-armv7`,
+  `freebsd-armv7`, `freebsd-riscv64` — and `freebsd-aarch64`, which does exist
+  and simply was not built. All five ended as a 404 from the download step: the
+  least useful way to learn a platform is unsupported, and nothing in CI would
+  have noticed. There is now a `case "$OS-$ARCH"` guard that refuses an
+  unsupported pair BY NAME, `freebsd-aarch64` is built and shipped (ten
+  platforms), and `.github/scripts/check-targets.sh` fails CI when `install.sh`,
+  `install.ps1` and `.github/targets.txt` disagree in EITHER direction — an
+  installer asking for something unbuilt, or a target built that no installer
+  will ever request.
+
+- **`test/parity/p7-rootversion/` could not run on a fresh machine.** Its fixture
+  repositories ran `git commit` with whatever identity the machine had, and a CI
+  runner has none — so `git` refused with "Please tell me who you are" and the
+  harness reported a setup failure as a parity failure. The identity is now set
+  per fixture repository, never globally, because a test must not edit the
+  user's own git configuration.
+
+- **`^` and `~` on a branch-alias operand computed the wrong upper bound.**
+  `^1.x-dev` and `~2.0.x-dev` resolved to a range Composer does not agree with,
+  which is a wrong VERSION rather than a wrong source but still a tree neither
+  Composer nor a lock file would produce. 121 disagreements against real
+  `composer/semver`, now 0. The shape appears whenever a package requires a
+  development branch of a sibling, and neither older corpus reached it:
+  `src/testdata/semver_corpus.json` and `src/testdata/version_parse.json`
+  contain zero rows of that form, so six thousand green rows said nothing about
+  it. Found by the new interval corpus (see **Added**), which is the argument
+  for adding corpora rather than for adding cases to the ones you have.
+
+- **`audit` reported a malware-listed package as clean.** On a lock naming a
+  package Packagist's malware list flags, `ppkg audit` exited **0** where
+  `composer audit --locked` exits **1**. Exit 0 is a positive assertion of
+  safety, so this was a false negative on a security question. The malware list
+  is now evaluated as Composer evaluates it, and `config.policy` is enforced by
+  the gate on `install` and `update` rather than merely recorded. `audit` also
+  now reads the INSTALLED set by default and the lock only with `--locked`,
+  which is Composer's default and was previously documented the other way round.
+
+- **`--advisory-only` and `--no-fail` are gone.** Neither is a Composer option,
+  and both turned a failed security audit into exit 0. Composer refuses them
+  with "The \"--no-fail\" option does not exist."; so does this.
+
+- **`exclude-from-classmap` matched on a bare prefix, so it excluded files it
+  should have kept.** `"exclude-from-classmap": ["src/Skip"]` also excluded
+  `src/SkipMe`, and an entry containing `*` was dropped entirely — so classes
+  were silently missing from the autoloader, or silently present in it, with
+  exit 0 either way. The key is a REGEX in Composer, not a glob: `*` becomes
+  `[^/]+?`, `**` becomes `.+?`, and the match is anchored at end-of-path or `/`.
+
+- **A `classmap` entry containing a glob was refused; Composer expands it.**
+  `"classmap": ["src/*/"]` now resolves (exit 1 → **0**, with the classes
+  included), following Composer's `GLOB_BRACE|GLOB_ONLYDIR` rules. A glob that
+  matches nothing still exits 1, now with Composer's own message — `The "…"
+  directory does not exist.` — while a pattern with no `*` (`[ab]`, `?rc`) keeps
+  the different "does not appear to be a file nor a folder" wording, as Composer
+  does.
+
+- **An unreadable directory or PHP file under a classmap root was skipped in
+  silence.** Both now refuse (exit 0 → **1**), as Composer does. The walk records
+  the first failure and keeps going rather than abandoning the root, so one bad
+  subfolder no longer hides what is wrong with the rest — which also means
+  `--strict-psr` reports the path that could not be read instead of quietly
+  returning nothing.
+
+- **`config.bin-compat` was parsed and discarded.** `settings.zig` read
+  `auto`/`full`/`proxy`/`symlink` and `bin.zig` never looked at it. It is now
+  honoured, and all four values are compared against real Composer across seven
+  launcher shapes.
+
+- **Compatibility findings that need the checkout never reached `install` or
+  `update`.** The gate called the manifest-only audit, so the root-version guess,
+  a `forgejo-token` shape, an unwired script event and the cache keys were
+  computed and then read by nobody. `ppkg compat` reaches them too now.
+
+- **`pre-`/`post-status-cmd` and `pre-`/`post-archive-cmd` were declared and
+  never raised.** `ppkg status` and `ppkg archive` now run them, in Composer's
+  order; a failing `pre-archive-cmd` aborts with exit 1 and writes no archive,
+  which was measured rather than assumed. `--no-scripts` is accepted on both
+  commands — it is one of Composer's application-wide options, and both used to
+  answer "Unknown option" and exit 2.
+
+- **`run-script` with no script argument listed the scripts and exited 0.**
+  Composer treats it as an error — exit 1, `Missing required argument "script"` —
+  and the listing belongs behind `--list`. The old behaviour meant a CI step
+  whose script name went missing passed silently. `run-script --list` now also
+  shows `scripts-descriptions`, with Composer's own fallback sentence for a
+  script that declares none.
+
+- **`config -g` failed on a machine where `$COMPOSER_HOME` did not exist yet** —
+  which is every fresh machine. The parent is created recursively, as Composer's
+  `JsonFile::write` does, and the two failure modes are still told apart: a path
+  that exists and is not a directory is a different mistake from one that could
+  not be created.
+
+- **`$COMPOSER` is honoured: the root manifest's name, and the lock's name
+  derived from it.** `COMPOSER=composer-ci.json` is read, written and reported
+  everywhere — the lock becomes `composer-ci.lock` by Composer's own derivation
+  in `Factory::getLockFile` (a `.json` extension replaced, anything else
+  appended to), and `src/rootfile.zig` is the one place either rule lives.
+  Previously `"composer.json"` was hardcoded in more than a dozen places, so a
+  project driven by the variable was reported as a project with no manifest —
+  and worse, the autoloader's static class-name suffix comes from the LOCK's
+  `content-hash`, so looking for `composer.lock` and not finding it fell through
+  to an invented value, emitting a class under a name `autoload_real.php` does
+  not call.
+
+  The ROOT manifest only. A dependency's manifest is `composer.json` wherever it
+  came from, because that is the name its author wrote, so
+  `manifest.readRoot` takes an environment and `manifest.read` does not — which
+  of the two a call site means is now visible at the call site. `create-project`
+  clears the variable once the created directory has a `composer.json` of its
+  own, as `CreateProjectCommand` does. `$COMPOSER` naming a directory is
+  refused, with Composer's own wording, before any command acts.
+
+- **`published-time` is kept in the lock and in `installed.json`.** It was
+  dropped, on the recorded ground that `ArrayLoader` had no property for it —
+  true when it was recorded, and Composer 2.11 added one
+  (`setPublishedDateString`), with `Locker::lockPackages` placing the field
+  immediately after `time`. So every lock Composer 2.11 wrote carried a field
+  this dropped: `ppkg lock --check` reported a difference on every package of
+  every current lock, and `installed.json` was no longer byte-identical. A value
+  `ArrayLoader` would reject — an empty string — is still dropped.
+
+- **A declared `composer` repository is now queried.** Satis, Private Packagist,
+  `packages.drupal.org` — repositories are searched in declaration order with
+  packagist LAST, so a declared repository outranks it. `packages.json` is
+  fetched and cached per repository and its `metadata-url` honoured (with
+  Composer's `canonicalizeUrl` rule, where a leading `/` is relative to
+  scheme+host and not to the repository's path); `/p2/%package%.json` is only
+  the default. `available-packages` and `available-package-patterns` skip a
+  lookup that cannot succeed, and an inline root `packages` map is read.
+
+  Previously `packagist.Options.repo` was never assigned anywhere in the
+  codebase, so only `repo.packagist.org` was ever asked and a private package
+  resolved to whatever packagist served under the same name — while `compat`
+  reported the repository as fully supported.
+
+- **`{"packagist.org": false}` removes packagist from the resolver's pool**, in
+  both declaration shapes, plus the Composer 1 spelling `{"packagist": false}`
+  that `Config::disableRepoByName` maps. A package that then has no source
+  FAILS and the failure names the repository that was switched off. It was
+  being dropped during parsing, so packagist stayed in the pool.
+
+- **`only`, `exclude` and `canonical` are applied, for every repository kind.**
+  A canonical repository holding a package ends the search for that name;
+  `canonical: false` adds its versions and lets lower-priority repositories
+  answer too. Declaring both `only` and `exclude` is refused, as Composer
+  refuses it, and a wrongly typed value is refused rather than read as absent.
+
+- **`require` and `outdated` asked packagist and nothing else** — the resolver's
+  own defect one command over. `require acme/private-lib` on a project served by
+  a private repository either failed on a package the project can see perfectly
+  well, or derived a constraint from a PUBLIC package of the same name. Both now
+  go through the declared-repository pool.
+
+- **A 5xx from a repository is no longer indistinguishable from a 404.** Every
+  non-200 collapsed into one error, so a broken private repository looked like
+  an honest "no such package" and the search fell through to the next
+  repository. 404 and 410 are now their own error and everything else fails
+  closed, naming the repository. The old path also cached the wrong conclusion:
+  a failure was recorded as an empty miss file under the metadata TTL, so one
+  500 answered "this package does not exist" for the next hour.
+
+- **GitHub's static endpoints are only ever used for github.com.** With
+  `github-domains` making GitHub Enterprise hosts classifiable, the
+  `raw.githubusercontent.com` / `api.github.com` fast path became reachable for
+  a GHE repository — which would have fetched a private package's manifest, and
+  then its code, from whatever PUBLIC repository shares its owner and name. A
+  listed GHE host is read over its own git remote, guarded by assertions and a
+  test that no URL built for such a repository contains `github.com`.
+
+- **A lock entry's `notification-url` comes from the repository that served the
+  package**, so a private repository with no `notify-batch` no longer has
+  packagist's URL stamped on its packages.
+
+- **A clone that failed over a credential is no longer reported as a clone that
+  merely failed.** "No credential is configured for this host", "the host
+  refused the credential" and "not found, with nothing configured for that host"
+  are three different results, and each names its host.
+
+### Added
+
+- **Every release carries OS-native installers, not just tarballs.** Thirteen of
+  them: a `.deb` and an `.rpm` for each of four Linux architectures (amd64 /
+  x86_64, arm64 / aarch64, armhf / armv7hl, riscv64), a per-user `.exe` and a
+  per-machine `.msi` for Windows, and a `.pkg` for each macOS architecture —
+  twenty-three assets per release once the ten archives are counted. A package
+  manager that can only be installed by piping a shell script is asking for more
+  trust than the thing it installs, and on a managed fleet `curl | sh` is simply
+  not allowed.
+
+  Each one is built **from the published archive**, not from a second compile,
+  so the binary inside a package is byte-identical to the one in its tarball.
+  Then it is read back: `.github/scripts/inspect-packages.sh` makes sixty
+  assertions about what the finished files declare and contain — architecture
+  headers, versions, install paths, root ownership, the stable MSI
+  `UpgradeCode`, that each payload really is the ELF or Mach-O for the
+  architecture it claims — and it runs BEFORE `checksums.sh`, so a release that
+  would have shipped a wrong package never gets a checksum file at all. Building
+  a package and reading its metadata are different claims, and every packaging
+  defect found so far was found by the second: a `%{_bindir}` that resolved to
+  `/opt/homebrew/bin`, an rpm header carrying the build machine's hostname.
+
+  `check-targets.sh` grew to ask the same question of the packages that it
+  already asked of the installers: a platform added to `.github/targets.txt`
+  that no `.deb` or `.rpm` architecture maps to would ship a tarball and no
+  package, and nothing would fail. It now reads the architecture maps out of
+  `package-native.sh` itself and compares them against the target list in both
+  directions, with the ARM64 `.msi` recorded as the one declared exception.
+
+  Pre-release versions are translated: dpkg and rpm both sort `0.2.0-rc.1`
+  **above** `0.2.0`, because everything after the last hyphen is a packaging
+  revision to them, so the packages are named `0.2.0~rc.1`, which both sort
+  below the release. `packaging.yml` asserts that ordering on every pull request
+  that touches a packaging script, builds the whole set at `0.0.0-ci.1`, and
+  inspects it — the version with a suffix precisely because that is the path a
+  plain `0.1.0` build never exercises.
+
+  **Nothing is signed**, and the release notes say so on the page itself: no
+  Authenticode certificate, no Apple Developer ID, no GPG key on the `.deb` or
+  `.rpm`. `SHA256SUMS` is what can be verified today. No package has been
+  installed on the OS it targets either — `dpkg -i`, `dnf install`, `msiexec`
+  and `installer` are not run anywhere in the pipeline. There is also no ARM64
+  `.msi`: `wixl` targets only x86 and x64, so Windows-on-ARM gets the
+  `-setup.exe`, which NSIS builds for both.
+
+- **CI runs the recorded side-by-sides, so a difference from Composer turns a
+  build red.** `zig build test` replays the committed corpora with no PHP
+  present; the fourteen harnesses under `test/parity/` drive the REAL `composer`
+  beside the REAL `ppkg` and were, until now, run only when somebody remembered
+  to. A regression in plugin execution left the unit suite green.
+  `.github/scripts/parity.sh` runs them all (~6 minutes), and a new `parity` job
+  runs it on Linux AND macOS — both, because the last real defect these caught
+  was one only macOS could see: it resolves `/var` to `/private/var`, so every
+  absolute path handed to a plugin had two spellings, and on Linux the row
+  passes either way.
+
+  Composer is pinned there to `.composer-baseline`, the version the
+  `RECORDED.txt` files were recorded against, so a pull request is judged on its
+  own change rather than on a Composer release that landed that morning.
+  Catching that is `parity-latest.yml`, which runs the same script weekly
+  against whatever Composer is current; its failure means one thing, and the
+  fix is to re-record and bump the baseline. R7 is untouched — `composer` is
+  needed to VERIFY this package, never to build it or to run it, and nothing
+  under `src/` knows it exists.
+
+- **Composer plugins RUN during `install` and `update`.** A
+  plugin is a PHP class handed Composer's own object graph, so running one has
+  always meant either depending on `composer/composer` (which makes a Composer
+  replacement require Composer) or shimming that graph. This is the shim, and it
+  is built to fail CLOSED:
+
+  - `src/res/plugin/host.php` loads a shim of the object graph in-process and
+    activates each plugin exactly as Composer does — `new $class()`, then
+    `activate()`, then the subscribed events.
+  - Every question only ppkg can answer — a config value, an install path, and
+    the whole of `Composer\Semver\Intervals` and the constraint object model —
+    travels back to the Zig side over a line-delimited JSON bridge
+    (`src/bridge.zig`) instead of being answered by PHP. `PpkgParsedConstraint`
+    holds a handle and a pretty string and contains no comparison code at all.
+  - Any member the shim does not implement throws `Ppkg\UnsupportedApi` **naming
+    itself**, deliberately not recoverable, so the run stops before the plugin
+    can write part of its output. A test asserts both halves of that: the
+    refusal names `getLocker`, and the line after it never executed.
+  - A preflight pass tokenises each installed plugin and refuses it UP FRONT
+    with the list of classes and methods it would have needed, rather than
+    discovering the gap half-way through.
+  - The shim's surface is generated from its own source
+    (`src/res/plugin/manifest.php`) and a test regenerates it and fails the
+    suite on any difference: **42 classes, 403 methods, 71 constants, 37 members
+    refused by name**, against the 37 `Composer\*` classes the five plugins in
+    this workspace reach for (a floor — two more are reachable only as return
+    values and appear in no import). `phpstan/extension-installer` and
+    `dealerdirect/phpcodesniffer-composer-installer` come out runnable;
+    `cweagans/composer-patches`, `php-http/discovery` and `composer/installers`
+    come out refused with their missing members named.
+
+  `install` and `update` run it, and ONE host process spans the autoload dump:
+  the host pauses after the `pre-autoload-dump` listeners and asks ppkg to dump,
+  then carries on into `post-autoload-dump` with the same plugin objects. Two
+  processes would call `activate()` twice and discard whatever the plugin put in
+  `$this`. A plugin's `setAutoload`, `setDevAutoload` and `setExtra` are read
+  back off the bridge and applied to the root package before the dump, so a rule
+  a plugin adds reaches the generated files.
+
+  The evidence is `test/parity/plugins/`: the real `composer` beside the real
+  `ppkg` over one fixture, **53 rows, no difference** — `diff -r` of both vendor
+  trees, each generated autoload file, a fixture plugin's added `psr-4` rule
+  reaching `autoload_psr4.php` and a class loading through it, the event order
+  under `install` and under `update`, all five states of `config.allow-plugins`,
+  `--no-plugins`, a shim-refused plugin as a recorded divergence, and
+  `phpstan/extension-installer` off packagist writing a byte-identical
+  `GeneratedConfig.php`.
+
+  Seven defects surfaced only when plugins were actually run, having passed
+  every unit test: the whole plugin runtime was unembedded, so a shipped binary had no host
+  to run; the shim declared five methods on `Composer` that Composer declares on
+  `PartialComposer`, and because the preflight reports the DECLARING class, no
+  plugin calling `getPackage()` could ever have run; the judge refused on any
+  unresolved reference, which was all 22 of `phpstan/extension-installer`'s; five
+  bridge methods the shim called were never answered while the PHP-side manifest
+  counted them as supported; `MultiConstraint` read its handle as `(int)` of a
+  JSON object; and `update` fired four script events where Composer fires two.
+  And the seventh, which the parity harness itself caught: every absolute path a
+  plugin was handed carried the spelling the user typed, where Composer's carry
+  the symlink-RESOLVED one, because PHP's `getcwd()` resolves and Composer bases
+  every derived path on it. The same directory, a different string — and
+  observable twice over: a plugin stripping `getcwd()` off an install path to
+  make it relative kept the whole absolute path, and
+  `phpstan/extension-installer`, which writes install paths into a generated PHP
+  file, emitted different bytes from Composer's. On macOS, where `/tmp` and
+  `/var` are symlinks, that is the normal case rather than an edge one.
+
+  A plugin the shim cannot serve is still refused before the install starts, with
+  `--ignore-unsupported` as the documented way past it.
+
+- **`config.allow-plugins` has three outcomes, not two**, matching Composer:
+  allowed, silently denied (`false`), and **blocked** (no rule matched at all,
+  which Composer exits 1 on). Treating "no rule" as "denied" is why a project
+  with no `allow-plugins` block used to look fine here and fail under Composer.
+  A key is a case-insensitive pattern in which every `*` is a wildcard, and the
+  rules are first-match in DECLARATION order — which is also why
+  `composer/package-versions-deprecated`'s hardcoded denial only applies when no
+  rule matched: `"*": true` really does allow it (measured, exit 0).
+
+- **The interval algebra — `Composer\Semver\Intervals`.** `get`, `compact`,
+  `isSubsetOf`, `haveIntersections` and the `Bound` sentinels as a Zig ENGINE,
+  behind a 37,533-row
+  corpus at `test/parity/intervals/intervals_corpus.json` generated by `gen.php`
+  from the real `composer/semver` and checked in, so the suite re-verifies every
+  row with no PHP and no `composer`. Two things it settled that an API's shape
+  would have got wrong: `Semver::satisfies` and `Intervals::haveIntersections`
+  are different questions — they disagree on 292 of 11,307 pairs, so they are
+  separate code paths here — and `Bound::zero()` is `'0.0.0.0-dev'` INCLUSIVE
+  while `Bound::positiveInfinity()` is `PHP_INT_MAX . '.0.0.0'` EXCLUSIVE.
+
+- **`config.strict-psr-autoloader` is honoured**, in the one place Composer
+  applies it: `install`, `update` and `dump-autoload` read it as `--strict-psr`,
+  and a PSR violation makes `dump-autoload` exit 1 and `install`/`update` exit 6.
+  `require` and `remove` leave it alone, as Composer does. Verified side by side:
+  ppkg `dump-autoload` exit 1 against Composer's exit 1.
+
+- **Fifteen more `config` keys are declared rather than ignored**, each with what
+  Composer does with it and what happens here instead, because a key read by
+  nobody and reported by nobody is the state this project calls the worst there
+  is. `github-protocols`, `allow-missing-requirements`, `bump-after-update`,
+  `update-with-minimal-changes`, `store-auths`, `use-parent-dir`,
+  `github-expose-hostname`, `bitbucket-expose-hostname`, `source-fallback`, and
+  the six cache keys. Three of those carry a measurement that contradicts the
+  obvious reading: `source-fallback` is read NOWHERE in Composer 2.11.2, so it
+  changes nothing in either tool; `bitbucket-expose-hostname` likewise has no
+  reader; and `github-protocols`' effective default is `['https','ssh']`, not the
+  raw `['https','ssh','git']`, because `secure-http` strips `git`.
+
+  One of the fifteen, **`cache-ttl`, was found by reconciling the parity document
+  against the code rather than by a test.** It was in that document's *honoured*
+  list, no accessor read it (`settings.zig:448` records that the accessor was
+  deleted for having no caller), and no finding named it — silence on both
+  sides. It now says what ppkg uses instead: fixed freshness windows of one hour
+  for a metadata document and five minutes for a git mirror, both SHORTER than
+  Composer's six-month default, so the cost is extra requests rather than a
+  staler answer.
+
+- **Host classification from config.** `github-domains`, `gitlab-domains` and
+  `forgejo-domains` decide what a host is, so a GitHub Enterprise instance, a
+  self-hosted GitLab and a Forgejo other than Codeberg are each read as that
+  kind of host and authenticated with that kind of credential. The first two
+  union across config layers and `forgejo-domains` replaces, as Composer does. A
+  token in `github-oauth`, `gitlab-oauth`, `gitlab-token` or `forgejo-token`
+  also classifies its host.
+
+- **`forgejo-token`** (Composer 2.11), the ninth credential scheme: a
+  `{username, token}` pair sent as basic auth, from all four credential sources.
+  Its bare-string form is dropped rather than guessed, because
+  `BaseIO::loadConfiguration` indexes `$cred['username']` and Composer cannot
+  read it either.
+
+- **`use-github-api: false` is honoured** — github.com is read over the git
+  protocol instead of its static endpoints, and the lock records the source only.
+
+- **`gitlab-protocol` is honoured** — it decides the `source.url` a GitLab
+  package records in `composer.lock`. Unset keeps the declared URL, because
+  Composer's choice there depends on project visibility, which only the GitLab
+  API reports; `compat` says so rather than letting a guess write the lock.
+
+- **`forgejo` and `git-bitbucket` are accepted as repository types**, now that a
+  host's kind comes from config rather than from its hostname.
+
+- **`compat` refuses** a composer-v1-only repository (`providers`,
+  `provider-includes`, `providers-url`, `providers-lazy-url`, `includes` with no
+  `metadata-url` and no inline `packages`), a `pear` repository, an entry
+  declaring both `only` and `exclude`, a wrongly typed `only`/`exclude`/
+  `canonical`, a `gitlab-protocol` outside the enum Composer throws on, and
+  **installing a project on Windows**. It warns, per repository and by key,
+  about `mirrors`, `providers-api` and `includes` alongside a v2 layout — the
+  three keys that are genuinely unacted-on, per the audit under **Fixed** — and
+  blocks a `config.bin-compat` value outside Composer's enum, which Composer
+  throws on. A repository's own `warnings` / `infos` messages are printed, and a
+  declared repository whose `packages.json` cannot be read fails the resolve,
+  naming it.
+
+- **`docs/COMPOSER-PARITY.md`** — every command, flag, `composer.json` key,
+  `config` key, repository type, event and `COMPOSER_*` variable Composer 2.11.2
+  has, each with a status, enumerated from `res/composer-schema.json` and
+  `composer list --format=json` rather than from Composer's documentation. It
+  carries the rules a change has to satisfy, the order the remaining gaps close
+  in, and the commands that regenerate its own counts. Written because the
+  counts in this file and in the README had already drifted from the code — the
+  README claimed 5,881 differential semver rows against an actual 6,046.
+
+- **`test/parity/` — recorded side-by-sides against the real `composer`.** Each
+  is a fixture, a `run.sh` that drives both tools over it, and a `RECORDED.txt`
+  that `run.sh --record` rewrites; `run.sh` exits non-zero on any difference it
+  was not told to expect, so it can be run in CI. They are not part of
+  `zig build test`, because they need the real `composer`. (`zig build test`
+  itself needs Zig and a PHP interpreter — see **Changed** — but never
+  `composer`.)
+
+  `repositories/` serves two local `composer` repositories from `php -S` and
+  pins which version each tool resolves for every shape of the `repositories`
+  list — declaration order, `canonical`, `only`, `exclude`,
+  `available-packages`, an inline `packages` map and the Composer 1 `providers`
+  layout — and checks the access logs, because a tool that FETCHES a
+  filtered-out package has told the repository what the project depends on even
+  if it then discards the answer. `composer-env/` pins `$COMPOSER`: the derived
+  lock name, all eight generated files, the static autoloader's class name
+  against the lock's `content-hash`, `require`'s write-back, and the refusal.
+
+  One row is a recorded DIVERGENCE rather than a match — a v1 `providers`
+  repository, which Composer reads and this refuses — and the check asserts both
+  tools still behave as recorded, so a deliberate divergence cannot quietly
+  become a different one.
+
+### Changed
+
+- **`zig build test` now needs a PHP interpreter, and fails without one.** Three
+  tests spawn the real plugin host over the real bridge, and one regenerates the
+  shim's surface manifest from the shim's own source. They FAIL rather than skip
+  when no interpreter is found, because a green suite that quietly dropped its
+  only end-to-end coverage is worse than a red one. This is PHP the language
+  only — never `composer`, at build time or at run time. The probe looks at
+  `/opt/homebrew/bin/php`, `/usr/local/bin/php` and `/usr/bin/php`, and `HKM_PHP`
+  overrides it with an absolute path; CI installs PHP and makes sure it is at one
+  of those paths.
+
+- **The five cache-layout `config` findings are now `config.`-prefixed**, like
+  every other config finding `compat` emits. They were the only bare ones, which
+  made a report filtered on `config.` quietly shorter than the report itself.
+
+- **`run-script --timeout` is refused rather than reported as an unknown
+  option.** It is a real Composer option, so "Unknown option" was a lie about
+  the spelling instead of about the capability: nothing here stops a script that
+  overruns. Exit 2, with that reason.
+
+- **`--strict-psr` without `-o` now warns.** Composer REFUSES the combination
+  (exit 1, "--strict-psr mode only works with optimized autoloader") unless
+  `--optimize`, `--classmap-authoritative`, `config.optimize-autoloader` or
+  `config.classmap-authoritative` is in play — all four measured. ppkg's scan
+  does not need the optimized pass, so it runs and answers, and says that the
+  same command fails under Composer. Accepted rather than refused, because
+  refusing would delete a check that works.
+
+- **`clear-cache --gc` states the real reason it is refused.** Composer's GC
+  expires three cache directories by their own rules; this keeps those roles in
+  one cache root, with the install record in it, so a GC needs a per-role policy
+  that has not been written.
+
+- **Zig 0.17.1 is now the pinned and minimum toolchain**, replacing 0.16.0.
+  `.zig-version` and `build.zig.zon`'s `minimum_zig_version` both moved, and CI
+  follows `.zig-version` so it needed no edit. The whole library already
+  compiled and tested green on 0.17.1; the migration was three mechanical
+  things: `b.args` was removed from `std.Build`, so `zig build run --` forwards
+  through `Step.Run.addPassthruArgs()`; `@typeInfo(T).@"struct"` exposes
+  `field_names` / `field_types` instead of `fields`, which the sink-coverage
+  test in `app/term.zig` reflects over; and `@intFromEnum` / `@enumFromInt` are
+  spelled `@backingInt` / `@fromBackingInt`, which `zig fmt` migrates.
+  `zig fmt --check` is clean and the whole library passes under it — 330 tests
+  at the time of the bump, 454 by the end of the parity work that followed.
+
+  This also settles a split that was costing more than it looked: this package
+  pinned a RELEASE while the kernel that consumes it pinned a 0.17 DEV build, so
+  the same source was compiled by two toolchains and `autoload.zig` already
+  carried a workaround for one of them. A dev pin is also the reason
+  `tools/ci/setup-zig.sh` exists in that repository — upstream purges dev builds
+  after a few months. One released pin, for both.
+
+### Documented
+
+- **Installing a project on Windows is blocked for want of EVIDENCE, not of
+  code**, and the README says so beside the download link. The path is
+  implemented — `.bat` launchers beside `vendor/bin/*`, `config.bin-compat`
+  honoured for all four values, `scripts` through `cmd.exe`, `;` in `PATH`, the
+  project root through ntdll — and the launcher bodies are checked against
+  Composer's own `BinaryInstaller` output in a committed corpus. None of it has
+  ever been EXECUTED on Windows, and cross-compiling for two Windows targets is
+  not a run, so `compat` blocks `install` and `update` there. The asymmetry
+  decides the severity: an unnecessary block costs one message telling an
+  operator to use Composer, while a wrong permit writes a `vendor/` whose every
+  path is wrong. The byte-identical-tree claim is stated as a claim about Linux,
+  macOS and FreeBSD, which is what was actually diffed. Whoever first runs this
+  on a real Windows machine gets to downgrade the block.
+
+- **A Composer 1 repository is refused, and `compat` does not predict it.** A
+  `composer` entry serving the `providers` / `providers-url` layout is read by
+  Composer and refused here, because reading it as empty would send every one of
+  its packages to packagist instead. The refusal happens at `resolve`, not at
+  `compat`: the layout is only visible in the served `packages.json`, and
+  `compat` answers from the manifest without touching the network. So such a
+  project passes `compat` and is then refused — now stated in the README and in
+  `test/parity/repositories/RECORDED.txt` rather than left to be met.
+
+- **`config.policy` — what Composer 2.11 changed, and what is enforced here.**
+  2.11 deprecated `config.audit`, introduced `config.policy` defaulting to
+  `true`, and blocks `update` / `require` / `remove` on an active advisory, an
+  abandoned package, a malware report or a release inside the cooldown window.
+  The gate now runs on `install` and `update` here, and `audit` evaluates the
+  malware list too — see **Fixed** for what it took to get there, and
+  `docs/COMPOSER-PARITY.md` §2.13 for the one thing still owed: on the block
+  path, `Advisories.ignores` appears to apply the severity, CVE and remote-id
+  ignore rules to PARTIAL advisories, which Composer's `processAdvisories` does
+  not. That reading is from Composer's source with no harness row behind it, so
+  it is recorded as a suspicion rather than a finding. The audit path is
+  measured and does not have the problem.
+
 ## [0.1.0] - 2026-09-14
 
 ### Added

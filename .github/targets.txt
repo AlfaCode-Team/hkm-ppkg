@@ -9,6 +9,14 @@
 # Linux is musl and static: one binary for every distribution, whatever its
 # libc. The asset name is what install.sh derives from `uname -s`/`uname -m`;
 # changing one without the other breaks `curl | sh` for that platform.
+#
+# The list must cover every combination the two installers can DERIVE, not just
+# the popular ones. install.sh crosses {linux, macos, freebsd} with {x86_64,
+# aarch64, armv7, riscv64} and install.ps1 maps AMD64/ARM64 for Windows; a
+# derivable name with no asset behind it is a 404 at the download step rather
+# than the clear "no ppkg build for …" the script prints for a platform it does
+# not know. `freebsd-aarch64` was exactly that gap. A test asserts the two
+# agree — see `install.sh` in ci.yml's `installers` job.
 
 x86_64-linux-musl       linux-x86_64
 aarch64-linux-musl      linux-aarch64
@@ -19,3 +27,4 @@ aarch64-macos           macos-aarch64
 x86_64-windows-gnu      windows-x86_64
 aarch64-windows-gnu     windows-aarch64
 x86_64-freebsd          freebsd-x86_64
+aarch64-freebsd         freebsd-aarch64

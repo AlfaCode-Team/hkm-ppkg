@@ -35,6 +35,23 @@
 //! the resolve and then silently fail to authenticate the download of the very
 //! package it resolved.
 //!
+//! ## A credential also CLASSIFIES its host
+//!
+//! Composer's `BaseIO::loadConfiguration` does something easy to miss: a
+//! `github-oauth`, `gitlab-oauth`, `gitlab-token` or `forgejo-token` entry for a
+//! host that is not in the matching `*-domains` list ADDS it to that list, and
+//! says so in its debug output (`implicit-due-to-auth`). Verified against
+//! Composer 2.11.2: with `auth.json` naming `ghe.auth`, `composer config
+//! --source github-domains` prints `ghe.auth` among the domains and attributes
+//! it to `implicit-due-to-auth`.
+//!
+//! That is why `Credential.implies` exists. Configuring a token for a
+//! self-hosted instance is how an operator says "this host is a GitHub/GitLab/
+//! Forgejo instance", and `vcs.zig` reads it when it classifies a repository
+//! URL. Without it, the one declaration that proves the host's identity would
+//! be the one thing ignored when deciding where to read the package from — band
+//! 1 of R9.
+//!
 //! `GITHUB_TOKEN` / `GH_TOKEN` are also read, at the LOWEST precedence, which
 //! Composer does not do. It is an addition rather than a compatibility claim,
 //! and it is documented as one: in CI those variables are present for free, and
@@ -48,6 +65,7 @@
 //! credential was used cannot become reporting the credential.
 
 const std = @import("std");
+const rootfile = @import("rootfile.zig");
 const util = @import("util.zig");
 
 const Io = std.Io;
@@ -77,10 +95,20 @@ pub const Scheme = enum {
     client_certificate,
 };
 
+/// The kind of host a credential block says its host is.
+///
+/// Composer's `implicit-due-to-auth`: a token in `github-oauth` is also a
+/// statement that the host runs GitHub. `vcs.zig` classifies with it.
+pub const HostKind = enum { github, gitlab, forgejo };
+
 pub const Credential = struct {
     /// The origin this applies to, without scheme or port: `github.com`.
     host: []const u8,
     scheme: Scheme,
+    /// The kind of host the block this came from implies, when it implies one.
+    /// `http-basic`, `bearer`, `custom-headers` and a client certificate say
+    /// nothing about what software answers on the host, so they leave it null.
+    implies: ?HostKind = null,
     username: []const u8 = "",
     password: []const u8 = "",
     /// `custom-headers` — complete `Name: value` lines, as written.
@@ -208,6 +236,31 @@ pub const Store = struct {
         return self.credentials.len > 0;
     }
 
+    /// Is there a credential for this host at all?
+    ///
+    /// Exact origin only, deliberately: the question this answers is "was
+    /// anything configured for the host that just refused us", and a
+    /// `github.com` token is not a configuration for `ghe.acme.example`. The
+    /// canonical-origin fallback in `forHost` is about one service's several
+    /// hostnames, which is a different question.
+    pub fn hasHost(self: Store, host: []const u8) bool {
+        for (self.credentials) |c| {
+            if (std.ascii.eqlIgnoreCase(c.host, host)) return true;
+        }
+        return false;
+    }
+
+    /// The kind of host a credential block declares this host to be, if any.
+    ///
+    /// Composer's `implicit-due-to-auth` — see the file header. Exact origin
+    /// only, because this mirrors a config key whose keys are origins.
+    pub fn impliedKind(self: Store, host: []const u8) ?HostKind {
+        for (self.credentials) |c| {
+            if (std.ascii.eqlIgnoreCase(c.host, host)) return c.implies;
+        }
+        return null;
+    }
+
     /// The client certificate for `url`, when there is one.
     pub fn clientCertificate(self: Store, url: []const u8) ?Credential {
         const cred = self.forUrl(url) orelse return null;
@@ -314,7 +367,7 @@ pub fn load(
         for ([_][]const u8{ "GH_TOKEN", "GITHUB_TOKEN" }) |name| {
             const v = e.get(name) orelse continue;
             if (v.len == 0) continue;
-            acc.put(.{ .host = "github.com", .scheme = .github_token, .username = v });
+            acc.put(.{ .host = "github.com", .scheme = .github_token, .username = v, .implies = .github });
         }
     }
 
@@ -324,9 +377,9 @@ pub fn load(
         acc.mergeFile(io, path);
     }
 
-    // 2. composer.json → config
+    // 2. the root manifest → config
     {
-        const path = std.fs.path.join(allocator, &.{ root_dir, "composer.json" }) catch return acc.finish();
+        const path = rootfile.manifestPath(allocator, env, root_dir) catch return acc.finish();
         if (readJson(allocator, io, path)) |root| {
             if (root == .object) {
                 if (root.object.get("config")) |cfg| {
@@ -354,6 +407,65 @@ pub fn load(
     }
 
     return acc.finish();
+}
+
+/// The hosts whose `forgejo-token` entry is a BARE STRING, in any source Composer
+/// merges: `$COMPOSER_HOME/auth.json`, the root manifest's `config`, the
+/// project's `auth.json`, and `COMPOSER_AUTH`.
+///
+/// Composer refuses the project before any command runs. An auth.json entry
+/// reaches `IO/BaseIO.php` line 170, which reads `$cred['username']` from a
+/// string and throws a TypeError (exit 255, verified against 2.11.2). A
+/// composer.json `config` entry fails the schema first (exit 1). Other non-object
+/// shapes are not listed: they are not string offsets, so Composer makes no
+/// refusal this function would need to name.
+pub fn malformedForgejoTokens(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: ?*EnvMap,
+    root_dir: []const u8,
+) ![]const []const u8 {
+    var objects: std.ArrayList(std.json.ObjectMap) = .empty;
+
+    if (composerHome(allocator, env)) |home| {
+        const path = try std.fs.path.join(allocator, &.{ home, "auth.json" });
+        if (readJson(allocator, io, path)) |v| if (v == .object) try objects.append(allocator, v.object);
+    }
+    if (rootfile.manifestPath(allocator, env, root_dir)) |path| {
+        if (readJson(allocator, io, path)) |root| {
+            if (root == .object) {
+                if (objectAt(root.object, "config")) |cfg| try objects.append(allocator, cfg);
+            }
+        }
+    } else |_| {}
+    {
+        const path = try std.fs.path.join(allocator, &.{ root_dir, "auth.json" });
+        if (readJson(allocator, io, path)) |v| if (v == .object) try objects.append(allocator, v.object);
+    }
+    if (env) |e| {
+        if (e.get("COMPOSER_AUTH")) |raw| {
+            if (raw.len > 0) {
+                if (std.json.parseFromSliceLeaky(std.json.Value, allocator, raw, .{}) catch null) |v| {
+                    if (v == .object) try objects.append(allocator, v.object);
+                }
+            }
+        }
+    }
+
+    var out: std.ArrayList([]const u8) = .empty;
+    for (objects.items) |obj| {
+        const block = objectAt(obj, "forgejo-token") orelse continue;
+        var it = block.iterator();
+        while (it.next()) |entry| {
+            if (entry.value_ptr.* != .string) continue;
+            const host = entry.key_ptr.*;
+            // One host named in two sources is one declaration, not two.
+            for (out.items) |seen| {
+                if (std.mem.eql(u8, seen, host)) break;
+            } else try out.append(allocator, host);
+        }
+    }
+    return out.toOwnedSlice(allocator);
 }
 
 /// `$COMPOSER_HOME`, else the platform default Composer itself uses.
@@ -401,9 +513,14 @@ const Accumulator = struct {
         // Order within one source matters only when a host appears twice, which
         // means the file contradicts itself. Composer's own order is kept so
         // that it resolves the same way.
-        self.simpleTokens(obj, "github-oauth", .github_token);
+        self.simpleTokens(obj, "github-oauth", .github_token, .github);
         self.gitlabOauth(obj);
         self.gitlabTokens(obj);
+        // Composer reads `forgejo-token` here — after `gitlab-token`, before
+        // `http-basic` — and this keeps that position so a file that names one
+        // host in two blocks resolves the same way. (`bitbucket-oauth` sits
+        // later than Composer puts it; that predates this and is left alone.)
+        self.forgejoTokens(obj);
         self.pairs(obj, "bitbucket-oauth", "consumer-key", "consumer-secret");
         self.pairs(obj, "http-basic", "username", "password");
         self.bearer(obj);
@@ -411,12 +528,18 @@ const Accumulator = struct {
         self.clientCertificates(obj);
     }
 
-    fn simpleTokens(self: *Accumulator, obj: std.json.ObjectMap, key: []const u8, scheme: Scheme) void {
+    fn simpleTokens(
+        self: *Accumulator,
+        obj: std.json.ObjectMap,
+        key: []const u8,
+        scheme: Scheme,
+        implies: ?HostKind,
+    ) void {
         const block = objectAt(obj, key) orelse return;
         var it = block.iterator();
         while (it.next()) |e| {
             const token = stringOf(e.value_ptr.*) orelse continue;
-            self.put(.{ .host = e.key_ptr.*, .scheme = scheme, .username = token });
+            self.put(.{ .host = e.key_ptr.*, .scheme = scheme, .username = token, .implies = implies });
         }
     }
 
@@ -430,7 +553,7 @@ const Accumulator = struct {
                 .object => |o| stringOf(o.get("token") orelse continue) orelse continue,
                 else => continue,
             };
-            self.put(.{ .host = e.key_ptr.*, .scheme = .bearer, .password = token });
+            self.put(.{ .host = e.key_ptr.*, .scheme = .bearer, .password = token, .implies = .gitlab });
         }
     }
 
@@ -442,14 +565,53 @@ const Accumulator = struct {
                 // A bare string is a PRIVATE-TOKEN, not basic auth: Composer
                 // sets the password to the literal `private-token`, which
                 // `addAuthenticationOptions` then recognises.
-                .string => |s| self.put(.{ .host = e.key_ptr.*, .scheme = .gitlab_private, .username = s }),
+                .string => |s| self.put(.{
+                    .host = e.key_ptr.*,
+                    .scheme = .gitlab_private,
+                    .username = s,
+                    .implies = .gitlab,
+                }),
                 .object => |o| {
                     const user = stringOf(o.get("username") orelse continue) orelse continue;
                     const token = stringOf(o.get("token") orelse continue) orelse continue;
-                    self.put(.{ .host = e.key_ptr.*, .scheme = .basic, .username = user, .password = token });
+                    self.put(.{
+                        .host = e.key_ptr.*,
+                        .scheme = .basic,
+                        .username = user,
+                        .password = token,
+                        .implies = .gitlab,
+                    });
                 },
                 else => continue,
             }
+        }
+    }
+
+    /// `forgejo-token` — new in Composer 2.11, for Codeberg and every other
+    /// Forgejo instance.
+    ///
+    /// Always `{"username": …, "token": …}`: Composer reads `$cred['username']`
+    /// and `$cred['token']` unconditionally in `BaseIO::loadConfiguration`, so
+    /// the bare-string spelling the other token blocks accept is not a shape
+    /// Composer can read at all, and it is dropped here rather than guessed at.
+    /// The pair becomes BASIC auth, which is what `checkAndSetAuthentication`
+    /// with a real username does — not GitHub's `token …` spelling and not a
+    /// `PRIVATE-TOKEN`.
+    fn forgejoTokens(self: *Accumulator, obj: std.json.ObjectMap) void {
+        const block = objectAt(obj, "forgejo-token") orelse return;
+        var it = block.iterator();
+        while (it.next()) |e| {
+            if (e.value_ptr.* != .object) continue;
+            const o = e.value_ptr.*.object;
+            const user = stringOf(o.get("username") orelse continue) orelse continue;
+            const token = stringOf(o.get("token") orelse continue) orelse continue;
+            self.put(.{
+                .host = e.key_ptr.*,
+                .scheme = .basic,
+                .username = user,
+                .password = token,
+                .implies = .forgejo,
+            });
         }
     }
 
@@ -718,6 +880,66 @@ test "a client certificate is not a header, and never reaches a git url" {
     try testing.expect(std.mem.indexOf(u8, cert.redacted(a), "s3cret") == null);
 }
 
+test "a forgejo-token is a username/token pair, sent as basic auth" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const store = storeFrom(a,
+        \\{"forgejo-token": {"codeberg.org": {"username": "u", "token": "t"}}}
+    );
+
+    // Not `token …` (GitHub's spelling) and not `PRIVATE-TOKEN` (GitLab's):
+    // Composer hands the pair to `checkAndSetAuthentication`, which is basic.
+    const h = store.header(a, "https://codeberg.org/api/v1/repos/o/r").?;
+    try testing.expectEqualStrings("authorization", h.name);
+    try testing.expectEqualStrings("Basic dTp0", h.value); // base64("u:t")
+
+    // And it reaches `git`, which has no header to set.
+    try testing.expectEqualStrings(
+        "https://u:t@codeberg.org/o/r.git",
+        store.gitUrl(a, "https://codeberg.org/o/r.git").?,
+    );
+
+    // The bare-string spelling is not a shape Composer can read, so it is
+    // dropped rather than guessed at — and dropping it means the fetch fails
+    // and names the host instead of succeeding anonymously.
+    const bare = storeFrom(a, "{\"forgejo-token\": {\"codeberg.org\": \"t\"}}");
+    try testing.expect(bare.forUrl("https://codeberg.org/o/r") == null);
+}
+
+test "a token block also says what kind of host it is" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Composer's `implicit-due-to-auth`, verified against 2.11.2. Configuring
+    // a token for a self-hosted instance is the declaration that the host IS
+    // that kind of instance, and `vcs.zig` classifies with it.
+    const store = storeFrom(a,
+        \\{"github-oauth": {"ghe.acme.example": "ghp_x"},
+        \\ "gitlab-token": {"gl.acme.example": "glpat-x"},
+        \\ "gitlab-oauth": {"gl2.acme.example": "oauth-x"},
+        \\ "forgejo-token": {"forge.acme.example": {"username": "u", "token": "t"}},
+        \\ "http-basic": {"repo.acme.example": {"username": "u", "password": "p"}}}
+    );
+
+    try testing.expectEqual(HostKind.github, store.impliedKind("ghe.acme.example").?);
+    try testing.expectEqual(HostKind.gitlab, store.impliedKind("gl.acme.example").?);
+    try testing.expectEqual(HostKind.gitlab, store.impliedKind("gl2.acme.example").?);
+    try testing.expectEqual(HostKind.forgejo, store.impliedKind("forge.acme.example").?);
+
+    // A username and a password say nothing about what software answers.
+    try testing.expect(store.impliedKind("repo.acme.example") == null);
+    try testing.expect(store.impliedKind("unknown.example") == null);
+
+    // `hasHost` is the "was anything configured for this host" question, which
+    // is not the same as "is there a credential that covers this URL": a
+    // github.com token does not cover a self-hosted instance.
+    try testing.expect(store.hasHost("REPO.acme.example"));
+    try testing.expect(!store.hasHost("unknown.example"));
+}
+
 test "a certificate with no separate key file is accepted" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -733,4 +955,34 @@ test "a certificate with no separate key file is accepted" {
     // And one with no `local_cert` is not a certificate at all.
     const bad = storeFrom(a, "{\"client-certificate\": {\"h.example\": {\"local_pk\": \"/k.pem\"}}}");
     try testing.expect(bad.clientCertificate("https://h.example/x") == null);
+}
+
+test "a bare-string forgejo-token is listed in every source Composer merges, and an object is not" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // `tmpDir` roots itself under the local cache; the sub-path is the only
+    // handle on it that the Io.Dir API exposes.
+    const base = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+
+    // The project's composer.json carries one bad entry in `config`; its
+    // auth.json carries another bad one, and a good object form.
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ base, "composer.json" }), .data =
+        \\{"name": "acme/app", "config": {"forgejo-token": {"codeberg.org": "t"}}}
+    });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ base, "auth.json" }), .data =
+        \\{"forgejo-token": {"forge.acme.example": "bare", "codeberg.org": {"username": "u", "token": "t"}}}
+    });
+
+    const hosts = try malformedForgejoTokens(a, io, null, base);
+    try testing.expectEqual(@as(usize, 2), hosts.len);
+    try testing.expectEqualStrings("codeberg.org", hosts[0]);
+    try testing.expectEqualStrings("forge.acme.example", hosts[1]);
 }

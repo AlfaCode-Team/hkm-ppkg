@@ -26,7 +26,10 @@ pub fn writeFileAtomic(io: Io, path: []const u8, data: []const u8) !void {
     // cannot land on one another's staging file — one would otherwise rename a
     // half-written copy over the target the other was still filling.
     const pid: u32 = switch (@import("builtin").os.tag) {
-        .windows => 0,
+        // A constant here would have made the comment above FALSE on Windows:
+        // every process would stage through `<path>.pkg-tmp.0`, which is
+        // precisely the collision the pid is in the name to prevent.
+        .windows => std.os.windows.GetCurrentProcessId(),
         .linux => @bitCast(std.os.linux.getpid()),
         else => @bitCast(std.c.getpid()),
     };
@@ -70,7 +73,7 @@ pub fn chmodExec(io: Io, path: []const u8) void {
     if (@import("builtin").os.tag == .windows) return;
     const f = Dir.cwd().openFile(io, path, .{}) catch return;
     defer f.close(io);
-    f.setPermissions(io, @enumFromInt(0o755)) catch {};
+    f.setPermissions(io, @fromBackingInt(@intCast(0o755))) catch {};
 }
 
 // ── paths ─────────────────────────────────────────────────────────────────────

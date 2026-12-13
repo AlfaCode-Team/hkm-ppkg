@@ -1,0 +1,6 @@
+{
+    "name": "acme/dev",
+    "version": "1.0.0",
+    "description": "Dev-only package",
+    "require": { "acme/b": "^2.0" }
+}

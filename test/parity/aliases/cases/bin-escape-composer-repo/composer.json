@@ -1,0 +1,19 @@
+{
+    "name": "acme/root",
+    "type": "project",
+    "require": {
+        "acme/esc": "*"
+    },
+    "config": {
+        "secure-http": false
+    },
+    "repositories": [
+        {
+            "type": "composer",
+            "url": "http://127.0.0.1:8113"
+        },
+        {
+            "packagist.org": false
+        }
+    ]
+}

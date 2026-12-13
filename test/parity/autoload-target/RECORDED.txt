@@ -1,0 +1,298 @@
+Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-12.
+Regenerate with ./run.sh --record.
+
+install: diff -r of the two vendor trees                       ok
+install: autoload_namespaces.php                               ok
+install: autoload_classmap.php                                 ok
+install: autoload_files.php                                    ok
+install: autoload_psr4.php                                     ok
+install: the psr-0 root is the package dir, not the files      ok (/acme/legacy)
+install: the prepended file is the one that loads              ok (Acme/Legacy/bootstrap.php)
+install: what PHP loads from the installed tree                ok
+standalone target-dir: exit status of the dump                 ok (0)
+standalone target-dir: autoload_namespaces.php                 ok
+standalone target-dir: autoload_classmap.php                   ok
+standalone target-dir: autoload_files.php                      ok
+standalone target-dir: autoload_psr4.php                       ok
+standalone target-dir: what PHP loads                          ok
+standalone: psr-0 root, composer                               /acme/legacy
+standalone target-dir "": exit status of the dump              ok (0)
+standalone target-dir "": autoload_namespaces.php              ok
+standalone target-dir "": autoload_classmap.php                ok
+standalone target-dir "": autoload_files.php                   ok
+standalone target-dir "": autoload_psr4.php                    ok
+standalone target-dir "": what PHP loads                       ok
+standalone target-dir "": psr-0 root, composer                 /acme/legac
+standalone target-dir "0": exit status of the dump             ok (0)
+standalone target-dir "0": autoload_namespaces.php             ok
+standalone target-dir "0": autoload_classmap.php               ok
+standalone target-dir "0": autoload_files.php                  ok
+standalone target-dir "0": autoload_psr4.php                   ok
+standalone target-dir "0": what PHP loads                      ok
+standalone target-dir "0": psr-0 root, composer                /acme/lega
+target-dir "" + classmap: dump exit status                     ok (1)
+psr-4 + target-dir: refused (exit status)                      ok (1)
+psr-4 + target-dir: the message names the package              ok (1)
+psr-4 + target-dir through install: refused (exit status)      ok (1)
+bin with '..' in the lock: refused (exit status)               ok (1)
+bin with '..' in the lock: the refusal names the bin           ok (1)
+bin with '..' in the lock: nothing was placed                  ok
+COMPOSER_ROOT_VERSION='1.2-dev': root pretty_version           ok
+COMPOSER_ROOT_VERSION='1.2-dev': the value both wrote          'pretty_version' => '1.2.x-dev'
+COMPOSER_ROOT_VERSION='1.2.3': root pretty_version             ok
+COMPOSER_ROOT_VERSION='1.2.3': the value both wrote            'pretty_version' => '1.2.3'
+COMPOSER_ROOT_VERSION='0': root pretty_version                 ok
+COMPOSER_ROOT_VERSION='0': the value both wrote                'pretty_version' => '1.0.0+no-version-set'
+COMPOSER_ROOT_VERSION='': root pretty_version                  ok
+COMPOSER_ROOT_VERSION='': the value both wrote                 'pretty_version' => '1.0.0+no-version-set'
+root loader [slash]: dump exit status                          ok (0)
+root loader [slash]: autoload_namespaces.php                   ok
+root loader [slash]: autoload_psr4.php                         ok
+root loader [slash]: autoload_classmap.php                     ok
+root loader [slash]: autoload_files.php                        ok
+root loader [slash]: autoload_static.php                       ok
+root loader [slash]: autoload_real.php                         ok
+root loader [slash]: Acme\Legacy\Thing loads                   ok (true)
+root loader [slash-end]: dump exit status                      ok (0)
+root loader [slash-end]: autoload_namespaces.php               ok
+root loader [slash-end]: autoload_psr4.php                     ok
+root loader [slash-end]: autoload_classmap.php                 ok
+root loader [slash-end]: autoload_files.php                    ok
+root loader [slash-end]: autoload_static.php                   ok
+root loader [slash-end]: autoload_real.php                     ok
+root loader [slash-end]: Acme\Legacy\Thing loads               ok (true)
+root loader [leading]: dump exit status                        ok (0)
+root loader [leading]: autoload_namespaces.php                 ok
+root loader [leading]: autoload_psr4.php                       ok
+root loader [leading]: autoload_classmap.php                   ok
+root loader [leading]: autoload_files.php                      ok
+root loader [leading]: autoload_static.php                     ok
+root loader [leading]: autoload_real.php                       ok
+root loader [leading]: Acme\Legacy\Thing loads                 ok (true)
+root loader [backslash]: dump exit status                      ok (0)
+root loader [backslash]: autoload_namespaces.php               ok
+root loader [backslash]: autoload_psr4.php                     ok
+root loader [backslash]: autoload_classmap.php                 ok
+root loader [backslash]: autoload_files.php                    ok
+root loader [backslash]: autoload_static.php                   ok
+root loader [backslash]: autoload_real.php                     ok
+root loader [backslash]: Acme\Legacy\Thing loads               ok (true)
+root loader [dotted]: dump exit status                         ok (0)
+root loader [dotted]: autoload_namespaces.php                  ok
+root loader [dotted]: autoload_psr4.php                        ok
+root loader [dotted]: autoload_classmap.php                    ok
+root loader [dotted]: autoload_files.php                       ok
+root loader [dotted]: autoload_static.php                      ok
+root loader [dotted]: autoload_real.php                        ok
+root loader [dotted]: Acme\Legacy\Thing loads                  ok (true)
+root loader [depth-3]: dump exit status                        ok (0)
+root loader [depth-3]: autoload_namespaces.php                 ok
+root loader [depth-3]: autoload_psr4.php                       ok
+root loader [depth-3]: autoload_classmap.php                   ok
+root loader [depth-3]: autoload_files.php                      ok
+root loader [depth-3]: autoload_static.php                     ok
+root loader [depth-3]: autoload_real.php                       ok
+root loader [depth-3]: Acme\Legacy\Thing loads                 ok (false)
+root loader [zero]: dump exit status                           ok (0)
+root loader [zero]: autoload_namespaces.php                    ok
+root loader [zero]: autoload_psr4.php                          ok
+root loader [zero]: autoload_classmap.php                      ok
+root loader [zero]: autoload_files.php                         ok
+root loader [zero]: autoload_static.php                        ok
+root loader [zero]: autoload_real.php                          ok
+root loader [zero]: Acme\Legacy\Thing loads                    ok (false)
+root loader [empty]: dump exit status                          ok (0)
+root loader [empty]: autoload_namespaces.php                   ok
+root loader [empty]: autoload_psr4.php                         ok
+root loader [empty]: autoload_classmap.php                     ok
+root loader [empty]: autoload_files.php                        ok
+root loader [empty]: autoload_static.php                       ok
+root loader [empty]: autoload_real.php                         ok
+root loader [empty]: Acme\Legacy\Thing loads                   ok (false)
+root loader [two-prefix]: dump exit status                     ok (0)
+root loader [two-prefix]: autoload_namespaces.php              ok
+root loader [two-prefix]: autoload_psr4.php                    ok
+root loader [two-prefix]: autoload_classmap.php                ok
+root loader [two-prefix]: autoload_files.php                   ok
+root loader [two-prefix]: autoload_static.php                  ok
+root loader [two-prefix]: autoload_real.php                    ok
+root loader [two-prefix]: Acme\Legacy\Thing loads              ok (true)
+root loader [empty-key]: dump exit status                      ok (0)
+root loader [empty-key]: autoload_namespaces.php               ok
+root loader [empty-key]: autoload_psr4.php                     ok
+root loader [empty-key]: autoload_classmap.php                 ok
+root loader [empty-key]: autoload_files.php                    ok
+root loader [empty-key]: autoload_static.php                   ok
+root loader [empty-key]: autoload_real.php                     ok
+root loader [empty-key]: Acme\Legacy\Thing loads               ok (true)
+root loader [raw-key]: dump exit status                        ok (0)
+root loader [raw-key]: autoload_namespaces.php                 ok
+root loader [raw-key]: autoload_psr4.php                       ok
+root loader [raw-key]: autoload_classmap.php                   ok
+root loader [raw-key]: autoload_files.php                      ok
+root loader [raw-key]: autoload_static.php                     ok
+root loader [raw-key]: autoload_real.php                       ok
+root loader [raw-key]: Acme\Legacy\Thing loads                 ok (false)
+root loader [psr4-only]: dump exit status                      ok (0)
+root loader [psr4-only]: autoload_namespaces.php               ok
+root loader [psr4-only]: autoload_psr4.php                     ok
+root loader [psr4-only]: autoload_classmap.php                 ok
+root loader [psr4-only]: autoload_files.php                    ok
+root loader [psr4-only]: autoload_static.php                   ok
+root loader [psr4-only]: autoload_real.php                     ok
+root loader [psr4-only]: Acme\Legacy\Thing loads               ok (false)
+root loader [dev-psr0]: dump exit status                       ok (0)
+root loader [dev-psr0]: autoload_namespaces.php                ok
+root loader [dev-psr0]: autoload_psr4.php                      ok
+root loader [dev-psr0]: autoload_classmap.php                  ok
+root loader [dev-psr0]: autoload_files.php                     ok
+root loader [dev-psr0]: autoload_static.php                    ok
+root loader [dev-psr0]: autoload_real.php                      ok
+root loader [dev-psr0]: Acme\Legacy\Thing loads                ok (false)
+classmap missing dir: dump exit status                         ok (1)
+classmap missing dir: the message names it                     ok (yes)
+classmap missing .php file: dump exit status                   ok (1)
+classmap unreadable dir: dump exit status                      ok (1)
+classmap unreadable dir: the message (Composer's read error, ppkg's own) composer=yes ppkg=yes (recorded divergence)
+classmap unreadable nested dir: dump exit status               ok (1)
+classmap unreadable nested dir: the message names the failure  ok (yes)
+classmap unreadable PHP file: dump exit status                 ok (1)
+classmap unreadable PHP file: the message names it             ok (yes)
+classmap glob that matches: dump exit status                   ok (0)
+classmap glob that matches: autoload_namespaces.php            ok
+classmap glob that matches: autoload_psr4.php                  ok
+classmap glob that matches: autoload_classmap.php              ok
+classmap glob that matches: autoload_files.php                 ok
+classmap glob that matches: autoload_static.php                ok
+classmap glob that matches: autoload_real.php                  ok
+classmap glob that matches: its classes are in the map         ok (yes)
+classmap glob src/**/: dump exit status                        ok (0)
+classmap glob src/**/: autoload_namespaces.php                 ok
+classmap glob src/**/: autoload_psr4.php                       ok
+classmap glob src/**/: autoload_classmap.php                   ok
+classmap glob src/**/: autoload_files.php                      ok
+classmap glob src/**/: autoload_static.php                     ok
+classmap glob src/**/: autoload_real.php                       ok
+classmap glob with braces: dump exit status                    ok (0)
+classmap glob with braces: autoload_namespaces.php             ok
+classmap glob with braces: autoload_psr4.php                   ok
+classmap glob with braces: autoload_classmap.php               ok
+classmap glob with braces: autoload_files.php                  ok
+classmap glob with braces: autoload_static.php                 ok
+classmap glob with braces: autoload_real.php                   ok
+classmap glob with braces: zz is not matched                   ok (no)
+classmap glob, duplicate class: dump exit status               ok (0)
+classmap glob, duplicate class: autoload_namespaces.php        ok
+classmap glob, duplicate class: autoload_psr4.php              ok
+classmap glob, duplicate class: autoload_classmap.php          ok
+classmap glob, duplicate class: autoload_files.php             ok
+classmap glob, duplicate class: autoload_static.php            ok
+classmap glob, duplicate class: autoload_real.php              ok
+classmap literal * directory: dump exit status                 ok (0)
+classmap literal * directory: autoload_namespaces.php          ok
+classmap literal * directory: autoload_psr4.php                ok
+classmap literal * directory: autoload_classmap.php            ok
+classmap literal * directory: autoload_files.php               ok
+classmap literal * directory: autoload_static.php              ok
+classmap literal * directory: autoload_real.php                ok
+classmap [ab] with no *: dump exit status                      ok (1)
+classmap [ab] with no *: the message                           ok (yes)
+classmap src/*.php (files only): dump exit status              ok (1)
+classmap src/*.php (files only): the message                   ok (yes)
+exclude-from-classmap src/Skip: dump exit status               ok (0)
+exclude-from-classmap src/Skip: autoload_namespaces.php        ok
+exclude-from-classmap src/Skip: autoload_psr4.php              ok
+exclude-from-classmap src/Skip: autoload_classmap.php          ok
+exclude-from-classmap src/Skip: autoload_files.php             ok
+exclude-from-classmap src/Skip: autoload_static.php            ok
+exclude-from-classmap src/Skip: autoload_real.php              ok
+exclude-from-classmap src/Skip: InSkip is excluded             ok (no)
+exclude-from-classmap src/Skip: InSkipMe is kept               ok (yes)
+exclude-from-classmap src/*/Skip: dump exit status             ok (0)
+exclude-from-classmap src/*/Skip: autoload_namespaces.php      ok
+exclude-from-classmap src/*/Skip: autoload_psr4.php            ok
+exclude-from-classmap src/*/Skip: autoload_classmap.php        ok
+exclude-from-classmap src/*/Skip: autoload_files.php           ok
+exclude-from-classmap src/*/Skip: autoload_static.php          ok
+exclude-from-classmap src/*/Skip: autoload_real.php            ok
+exclude-from-classmap src/*/Skip: ASkip is excluded            ok (no)
+exclude-from-classmap src/*/Skip: TopSkip is kept              ok (yes)
+exclude-from-classmap src/Sk*: dump exit status                ok (0)
+exclude-from-classmap src/Sk*: autoload_namespaces.php         ok
+exclude-from-classmap src/Sk*: autoload_psr4.php               ok
+exclude-from-classmap src/Sk*: autoload_classmap.php           ok
+exclude-from-classmap src/Sk*: autoload_files.php              ok
+exclude-from-classmap src/Sk*: autoload_static.php             ok
+exclude-from-classmap src/Sk*: autoload_real.php               ok
+exclude-from-classmap src/Sk*: InSkip is excluded              ok (no)
+exclude-from-classmap src/Sk*: InOther is kept                 ok (yes)
+exclude-from-classmap glob matching nothing: dump exit status  ok (0)
+exclude-from-classmap glob matching nothing: autoload_namespaces.php ok
+exclude-from-classmap glob matching nothing: autoload_psr4.php ok
+exclude-from-classmap glob matching nothing: autoload_classmap.php ok
+exclude-from-classmap glob matching nothing: autoload_files.php ok
+exclude-from-classmap glob matching nothing: autoload_static.php ok
+exclude-from-classmap glob matching nothing: autoload_real.php ok
+autoload-dev with installed.json dev=false, no flag: Dev is not mapped ok (0)
+classmap glob that matches nothing: dump exit status           ok (1)
+classmap glob that matches nothing: the message                ok (yes)
+classmap non-.php file: dump exit status                       ok (0)
+classmap non-.php file: autoload_namespaces.php                ok
+classmap non-.php file: autoload_psr4.php                      ok
+classmap non-.php file: autoload_classmap.php                  ok
+classmap non-.php file: autoload_files.php                     ok
+classmap non-.php file: autoload_static.php                    ok
+classmap non-.php file: autoload_real.php                      ok
+classmap non-.php file: its class loads                        ok (true)
+psr-4 missing dir under -o: dump exit status (Composer skips it) ok (0)
+psr-4 missing dir under -o: autoload_namespaces.php            ok
+psr-4 missing dir under -o: autoload_psr4.php                  ok
+psr-4 missing dir under -o: autoload_classmap.php              ok
+psr-4 missing dir under -o: autoload_files.php                 ok
+psr-4 missing dir under -o: autoload_static.php                ok
+psr-4 missing dir under -o: autoload_real.php                  ok
+exclude-from-classmap missing dir: dump exit status            ok (0)
+exclude-from-classmap missing dir: autoload_namespaces.php     ok
+exclude-from-classmap missing dir: autoload_psr4.php           ok
+exclude-from-classmap missing dir: autoload_classmap.php       ok
+exclude-from-classmap missing dir: autoload_files.php          ok
+exclude-from-classmap missing dir: autoload_static.php         ok
+exclude-from-classmap missing dir: autoload_real.php           ok
+files missing: dump exit status (files are not checked)        ok (0)
+files missing: autoload_namespaces.php                         ok
+files missing: autoload_psr4.php                               ok
+files missing: autoload_classmap.php                           ok
+files missing: autoload_files.php                              ok
+files missing: autoload_static.php                             ok
+files missing: autoload_real.php                               ok
+classmap empty entry (the root): dump exit status              ok (0)
+classmap empty entry: autoload_namespaces.php                  ok
+classmap empty entry: autoload_psr4.php                        ok
+classmap empty entry: autoload_classmap.php                    ok
+classmap empty entry: autoload_files.php                       ok
+classmap empty entry: autoload_static.php                      ok
+classmap empty entry: autoload_real.php                        ok
+psr-0 integer-looking key: dump exit status (Composer TypeError) ok (1)
+psr-4 empty prefix: dump exit status                           ok (0)
+psr-4 empty prefix: autoload_namespaces.php                    ok
+psr-4 empty prefix: autoload_psr4.php                          ok
+psr-4 empty prefix: autoload_classmap.php                      ok
+psr-4 empty prefix: autoload_files.php                         ok
+psr-4 empty prefix: autoload_static.php                        ok
+psr-4 empty prefix: autoload_real.php                          ok
+psr-0 empty prefix: dump exit status                           ok (0)
+psr-0 empty prefix: autoload_namespaces.php                    ok
+psr-0 empty prefix: autoload_psr4.php                          ok
+psr-0 empty prefix: autoload_classmap.php                      ok
+psr-0 empty prefix: autoload_files.php                         ok
+psr-0 empty prefix: autoload_static.php                        ok
+psr-0 empty prefix: autoload_real.php                          ok
+psr-4 leading backslash: dump exit status                      ok (0)
+psr-4 leading backslash: autoload_namespaces.php               ok
+psr-4 leading backslash: autoload_psr4.php                     ok
+psr-4 leading backslash: autoload_classmap.php                 ok
+psr-4 leading backslash: autoload_files.php                    ok
+psr-4 leading backslash: autoload_static.php                   ok
+psr-4 leading backslash: autoload_real.php                     ok
+installed package with a missing classmap dir: install exit status ok (1)
+installed package with a missing classmap dir: the message names it ok (yes)

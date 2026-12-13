@@ -1,0 +1,54 @@
+Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-12.
+Regenerate with ./run.sh --record.
+
+the lock's target-dir for acme/legacy                    Acme/Legacy
+diff -r of the two vendor trees                          ok
+installed.json install-path, acme/legacy                 ok
+the package's own file, on disk                          ok
+vendor/bin/legacy points into the target dir             ok
+autoload_namespaces.php psr-0 root                       ok
+notify-on-install: the POST body                         ok
+htaccess-protect: which directories got one              ok
+htaccess-protect: the file's bytes                       ok
+COMPOSER_HTACCESS_PROTECT=0 writes nothing               ok
+path repo symlink target                                 composer=../../../pathlib/ ppkg=../../../pathlib (recorded divergence)
+the symlink resolves to the same package                 ok
+COMPOSER_MIRROR_PATH_REPOS='1' -> link or copy           ok
+COMPOSER_MIRROR_PATH_REPOS='0' -> link or copy           ok
+COMPOSER_MIRROR_PATH_REPOS='false' -> link or copy       ok
+the mirrored tree's contents                             ok
+the mirrored tool stays executable                       ok
+options.symlink:true beats the variable                  ok
+svn:// with the host unlisted                            ok (refused by config)
+svn:// with the host in secure-svn-domains               ok (attempted the connection)
+
+The notification POST, verbatim, as both tools sent it to the fixture:
+    POST /downloads/
+    Content-Type: application/json
+    {"downloads":[{"name":"acme\/legacy","version":"1.0.0.0"},{"name":"acme\/plain","version":"1.0.0.0"}]}
+
+What this fixture pins, and the one divergence.
+
+`target-dir` is spelled TWICE and the two spellings differ on purpose, which is
+the whole trap: `installed.json` records the path the files are AT
+(`../acme/legacy/Acme/Legacy`), and the autoload roots are resolved against the
+directory NAMED after the package (`vendor/acme/legacy`), because
+`AutoloadGenerator::parseAutoloadsType` strips the target dir before it reads a
+psr-0 root. The binary's launcher uses the first and `autoload_namespaces.php`
+the second; both are rows above.
+
+NOT covered: a `files`, `classmap` or `exclude-from-classmap` entry on a
+target-dir package. Composer prepends the target dir to such a path when
+`<base>/<path>` is unreadable, and this package does not — `ppkg autoload` run
+on its own does not strip the target dir either, because the strip lives in the
+installer rather than in the autoload planner.
+
+The two packages served here deliberately declare the SAME dist reference.
+That is what a `package` repository, an `artifact` repository and an svn
+revision all produce, and it is what caught a dist cache keyed on the reference
+alone handing one package's archive to the other. Keep it identical.
+
+The divergence: composer's symlink for a path repository carries a trailing
+slash (`symlink($shortestPath.'/', $path)`) and this package's does not. Both
+resolve to the same directory, which is asserted; the string is pinned so the
+difference cannot quietly become a different one.

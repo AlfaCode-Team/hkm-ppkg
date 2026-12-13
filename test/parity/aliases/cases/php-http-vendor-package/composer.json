@@ -1,0 +1,27 @@
+{
+    "name": "acme/root",
+    "type": "project",
+    "require": {
+        "php-http/client-common": "^2.0"
+    },
+    "repositories": [
+        {
+            "packagist.org": false
+        },
+        {
+            "type": "package",
+            "package": [
+                {
+                    "name": "php-http/client-common",
+                    "version": "2.0.0",
+                    "type": "library",
+                    "dist": {
+                        "type": "zip",
+                        "url": "http://127.0.0.1:1/php-http_client-common-2.0.0.zip",
+                        "reference": "x"
+                    }
+                }
+            ]
+        }
+    ]
+}

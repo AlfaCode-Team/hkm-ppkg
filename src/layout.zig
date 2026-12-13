@@ -157,7 +157,32 @@ fn absolute(allocator: std.mem.Allocator, env: ?*EnvMap, path: []const u8) ![]co
 /// always links libc) built and tested green.
 fn cwdAlloc(allocator: std.mem.Allocator) ![]const u8 {
     const builtin = @import("builtin");
-    if (builtin.os.tag == .windows) return error.Unsupported;
+    if (builtin.os.tag == .windows) {
+        // Windows has no `getcwd` here: this std version has no
+        // `GetCurrentDirectoryW` binding and no portable `std.process.getCwd`,
+        // so the answer comes from ntdll. It arrives as UTF-16 and WITH a
+        // trailing separator, which `trimEnd` removes — left on, every
+        // `join` below it would produce a doubled separator.
+        //
+        // Returning `error.Unsupported` here, as this did, made the whole
+        // Layout relative on Windows: `cmd.exe` and PowerShell set no `PWD`
+        // for `util.absPath` to read, so `absolute()` fell through to
+        // `normalise(".")` and every generated file described its paths from
+        // a root of `.`.
+        const wide = try allocator.alloc(u16, std.os.windows.PATH_MAX_WIDE);
+        const written = std.os.windows.ntdll.RtlGetCurrentDirectory_U(
+            @intCast(wide.len * @sizeOf(u16)),
+            wide.ptr,
+        );
+        // The count is in BYTES and excludes the terminator.
+        const units = written / @sizeOf(u16);
+        if (written == 0 or units > wide.len) return error.CurrentDirectoryUnavailable;
+        // Three bytes per UTF-16 unit is the worst case: a surrogate PAIR is
+        // two units and four bytes, so no sequence exceeds it.
+        const out = try allocator.alloc(u8, units * 3);
+        const n = std.unicode.wtf16LeToWtf8(out, wide[0..units]);
+        return allocator.dupe(u8, trimEnd(out[0..n]));
+    }
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     if (builtin.os.tag == .linux and !builtin.link_libc) {
         const rc = std.os.linux.getcwd(&buf, buf.len);

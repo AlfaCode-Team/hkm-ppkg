@@ -1,0 +1,22 @@
+Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-12.
+Regenerate with ./run.sh --record.
+
+COMPOSER=composer-ci.json, no composer.json present.
+
+update: the lock, less plugin-api-version      ok
+install: vendor/composer/installed.json        ok
+install: vendor/composer/installed.php         ok
+install: vendor/composer/autoload_real.php     ok
+install: vendor/composer/autoload_static.php   ok
+install: vendor/composer/autoload_psr4.php     ok
+install: vendor/composer/autoload_namespaces.php ok
+install: vendor/composer/autoload_classmap.php ok
+install: vendor/composer/platform_check.php    ok
+install: vendor/autoload.php                   ok
+install: static autoloader class name          ok
+install: ... equals the lock's content-hash    ok
+require --no-update: the manifest written back ok
+COMPOSER naming a directory: exit status       ok
+
+The static autoloader class name both tools emitted:
+  ComposerAutoloaderInitf902928b48335ad772b640191c1f7de0

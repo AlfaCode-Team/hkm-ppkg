@@ -1,0 +1,5 @@
+{
+  "name": "acme/nested",
+  "version": "1.0.0",
+  "bin": ["Resources/bin/deep-tool"]
+}

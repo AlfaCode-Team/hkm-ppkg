@@ -1,0 +1,51 @@
+{
+    "name": "acme/root",
+    "type": "project",
+    "require": {
+        "acme/app": "^1.0",
+        "acme/lib": "dev-main as 1.0"
+    },
+    "repositories": [
+        {
+            "packagist.org": false
+        },
+        {
+            "type": "package",
+            "package": [
+                {
+                    "name": "acme/app",
+                    "version": "1.0.0",
+                    "type": "library",
+                    "require": {
+                        "acme/lib": "^1.0"
+                    },
+                    "dist": {
+                        "type": "zip",
+                        "url": "http://127.0.0.1:1/acme_app-1.0.0.zip",
+                        "reference": "x"
+                    }
+                },
+                {
+                    "name": "acme/lib",
+                    "version": "dev-main",
+                    "type": "library",
+                    "dist": {
+                        "type": "zip",
+                        "url": "http://127.0.0.1:1/acme_lib-dev-main.zip",
+                        "reference": "x"
+                    }
+                },
+                {
+                    "name": "acme/lib",
+                    "version": "1.5.0",
+                    "type": "library",
+                    "dist": {
+                        "type": "zip",
+                        "url": "http://127.0.0.1:1/acme_lib-1.5.0.zip",
+                        "reference": "x"
+                    }
+                }
+            ]
+        }
+    ]
+}

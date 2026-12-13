@@ -1,0 +1,1 @@
+{"packages":{"acme/esc":{"1.0.0":{"name":"acme/esc","version":"1.0.0","type":"library","bin":["../esc/real"],"dist":{"type":"zip","url":"http://127.0.0.1:8113/e.zip","reference":"e"}}}}}

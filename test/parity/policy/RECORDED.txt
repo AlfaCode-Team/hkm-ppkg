@@ -1,0 +1,71 @@
+Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-12.
+Regenerate with ./run.sh --record. Each row: the version each tool chose, or
+blocked (refused, naming config.policy), refused (a policy question it could
+not decide) or unresolved (refused for another reason).
+
+policy                                               composer    ppkg
+advisory on 1.1.0, require ^1.0                      1.0.0       1.0.0
+advisory on 1.1.0, require ^1.1                      blocked     blocked
+  + COMPOSER_NO_BLOCKING=1                           1.1.0       1.1.0
+  + COMPOSER_NO_SECURITY_BLOCKING=1                  1.1.0       1.1.0
+  + COMPOSER_POLICY_ADVISORIES_BLOCK=0               1.1.0       1.1.0
+  + policy.advisories.ignore-id                      1.1.0       1.1.0
+  + ignore-id naming the CVE                         1.1.0       1.1.0
+  + ignore-id naming another advisory                blocked     blocked
+  + policy.advisories.ignore                         1.1.0       1.1.0
+  + policy.advisories.ignore-severity                1.1.0       1.1.0
+  + policy.advisories.block false                    1.1.0       1.1.0
+  + policy false                                     1.1.0       1.1.0
+abandoned, default policy                            1.0.0       1.0.0
+abandoned, policy.abandoned.block true               blocked     blocked
+  + advisories.block false (one filter, both lists)  1.0.0       1.0.0
+  + abandoned.ignore                                 1.0.0       1.0.0
+cooldown 7 days, require ^1.0                        1.0.0       1.0.0
+cooldown 7 days, require ^1.1                        blocked     blocked
+  + COMPOSER_POLICY_COOLDOWN_BLOCK=0                 1.1.0       1.1.0
+  + COMPOSER_POLICY_COOLDOWN_PERIOD=1 hour           1.1.0       1.1.0
+  + cooldown.ignore with a constraint                1.1.0       1.1.0
+  + cooldown.block false                             1.1.0       1.1.0
+  + no cooldown configured                           1.1.0       1.1.0
+cooldown, release has no published-time              refused     refused
+  + require-published-time false on the repo         blocked     blocked
+malware list names 1.1.0, require ^1.1               blocked     blocked
+  + policy.malware.block false                       1.1.0       1.1.0
+summary names 1.1.0, document lists only 1.0.0       1.1.0       1.1.0
+an unparseable cooldown period                       badconfig   badconfig
+
+requests for the malware filter summary: 2
+
+No row depends on an upstream advisory. The advisory, the abandonment flag, the
+publication times and the one malware entry are all served by this fixture, so
+no row can turn red because packagist withdrew something.
+
+Three rows are recorded facts about composer that reading the code would get
+wrong, and each is reproduced deliberately:
+
+  * "advisories.block false (one filter, both lists)" — turning ADVISORY
+    blocking off also turns ABANDONED blocking off, even with
+    `policy.abandoned.block: true`. Composer runs both checks inside
+    `SecurityAdvisoryPoolFilter`, which returns before the abandoned loop when
+    `advisories->block` is false.
+  * "require ^1.0" with an advisory against 1.1.0 SUCCEEDS at 1.0.0. The gate
+    removes a version from the pool rather than failing the command, so the
+    only visible sign is an older release than the newest published one.
+  * "release has no published-time" REFUSES rather than falling back to the
+    package-supplied `time`. The fallback happens only when the repository
+    entry sets `"require-published-time": false`, and the failure then says the
+    guarantee is weaker.
+
+Composer uses `filter.summary-url` to NARROW the candidate set and then confirms
+each hit against the package's own metadata document, and so does ppkg. The row
+"summary names 1.1.0, document lists only 1.0.0" pins it: the summary names a
+version whose document has no entry, and both tools install 1.1.0. Before the
+document was read, ppkg refused that row, which was the conservative direction
+but a false refusal. The "malware list names 1.1.0" row still blocks because
+its document does confirm the version.
+
+Not covered here, and not claimed: the `install` scope. `composer install`
+installs a locked version with an active advisory against it, because the
+advisory, abandoned and cooldown lists do not support that scope at all; that
+is asserted as a unit test in src/policy.zig rather than here, because a
+side-by-side would need a dist archive per package.

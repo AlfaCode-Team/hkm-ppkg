@@ -8,7 +8,11 @@
 #
 #   - 1 approving review, from a CODE OWNER (.github/CODEOWNERS); stale
 #     approvals dismissed when new commits are pushed
-#   - required status checks, and the branch must be up to date with main
+#   - required status checks, and the branch must be up to date with main.
+#     The parity pair is in that list deliberately: those are the only checks
+#     that compare this package against the real Composer, and a change that
+#     breaks agreement is the change this repository most needs to stop. Two of
+#     the harnesses reach packagist, so an outage means a re-run.
 #   - enforced for admins too — no bypass
 #   - linear history, conversations resolved before merge
 #   - force-push and deletion blocked
@@ -36,7 +40,13 @@ gh api -X PUT "repos/$REPO/branches/$BRANCH/protection" \
 {
   "required_status_checks": {
     "strict": true,
-    "contexts": ["test (ubuntu-latest)", "test (macos-latest)", "cross-compile"]
+    "contexts": [
+      "test (ubuntu-latest)",
+      "test (macos-latest)",
+      "cross-compile",
+      "parity (ubuntu-latest)",
+      "parity (macos-latest)"
+    ]
   },
   "enforce_admins": true,
   "required_pull_request_reviews": {

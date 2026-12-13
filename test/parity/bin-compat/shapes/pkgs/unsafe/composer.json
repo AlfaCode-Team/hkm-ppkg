@@ -1,0 +1,1 @@
+{ "name": "acme/unsafe", "version": "1.0.0", "bin": ["bin/x$y"] }

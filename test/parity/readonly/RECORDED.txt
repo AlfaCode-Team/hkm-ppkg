@@ -1,0 +1,75 @@
+Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-12.
+Regenerate with ./run.sh --record.
+
+The fixture is built by Composer (path repositories), and both tools read that tree.
+
+exec --list: the binaries                      ok
+exec hello a b: stdout                         ok
+exec hello a b: exit status                    ok
+exec -- hello x: exit status                   ok
+exec hello -v: stdout                          diverges as recorded: composer=hello  ppkg=hello -v
+exec sh (not in bin-dir): exit status          diverges as recorded: composer=7 ppkg=1
+exec with no binaries: exit status             ok
+validate clean fixture [no flags]              ok
+validate clean fixture [--strict]              ok
+validate clean fixture [--check-lock]          ok
+validate clean fixture [--no-check-lock]       ok
+validate clean fixture [--check-lock --strict] ok
+validate clean fixture [--no-check-lock --strict] ok
+validate clean fixture [--no-check-publish]    ok
+validate stale lock [no flags]                 ok
+validate stale lock [--strict]                 ok
+validate stale lock [--check-lock]             ok
+validate stale lock [--no-check-lock]          ok
+validate stale lock [--check-lock --strict]    ok
+validate stale lock [--no-check-lock --strict] ok
+validate stale lock [--no-check-publish]       ok
+validate: lock names a package it lacks        ok
+validate: lock without packages-dev            ok
+validate no description [no flags]             ok
+validate no description [--strict]             ok
+validate no description [--check-lock]         ok
+validate no description [--no-check-lock]      ok
+validate no description [--check-lock --strict] ok
+validate no description [--no-check-lock --strict] ok
+validate no description [--no-check-publish]   ok
+validate --strict with no lock                 diverges as recorded: composer=0 ppkg=1
+validate: no manifest                          ok
+validate composer.json (a file argument)       diverges as recorded: composer=0 ppkg=2
+show --locked: package names                   ok
+show --locked --no-dev: package names          ok
+show --no-dev (installed): package names       ok
+licenses --locked: package count               ok
+licenses --locked --no-dev: count              ok
+depends acme/b --locked: dependents            ok
+prohibits acme/b 3.0 --locked: blockers        ok
+prohibits acme/b 3.0 --locked: exit status     ok
+show --locked with no lock: exit status        ok
+show -N: names                                 ok
+show -D -N: direct names                       ok
+show -N --no-dev: names                        ok
+show -N --locked: names                        ok
+show -N 'acme/*': glob                         ok
+show -N 'ACME/*': glob, case-folded            ok
+show -N '*/b': glob across the slash           ok
+show 'zzz*': no match, exit status             ok
+show nosuch/pkg: exit status                   ok
+show -f json: keys, nesting, values            ok
+show -f json -N: keys, nesting, values         ok
+show -f json -D: keys, nesting, values         ok
+show -f json -P: keys, nesting, values         ok
+show -f json --locked: the 'locked' key        ok
+show -f json 'zzz*': no list is []             ok
+show -f xml: refused, exit status              ok
+show -D --all: refused, exit status            ok
+show -s -N: the root name                      ok
+show acme/a -P: name                           ok
+show acme/a -P: install path                   ok
+show acme/b -D: not a direct dependency, exit status ok
+show acme/a: the versions line                 diverges as recorded: composer=* 1.2.0 ppkg=
+install: failing pre-install-cmd, exit status  ok
+install: failing pre-install-cmd does not claim up to date ok
+install: compat refusal (only + exclude), exit status ok
+install: compat refusal does not claim up to date ok
+install --no-cooldown: unknown option, exit status diverges as recorded: composer=1 ppkg=2
+clear-cache --gc                               diverges as recorded: composer=0 ppkg=2

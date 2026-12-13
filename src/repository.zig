@@ -22,6 +22,7 @@
 //! `--after` place it next to a named entry.
 
 const std = @import("std");
+const rootfile = @import("rootfile.zig");
 const manifest = @import("manifest.zig");
 const jsonedit = @import("jsonedit.zig");
 const phpjson = @import("phpjson.zig");
@@ -30,6 +31,7 @@ const prompt = @import("report.zig");
 
 const Io = std.Io;
 const Dir = std.Io.Dir;
+const EnvMap = std.process.Environ.Map;
 
 /// The implicit repository every project has unless it turns it off.
 pub const packagist_name = "packagist.org";
@@ -72,8 +74,8 @@ pub const Entry = struct {
 
 /// Every repository this project declares, in priority order, with the
 /// implicit Packagist entry appended unless it was switched off.
-pub fn list(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) ![]const Entry {
-    const doc = try readDoc(allocator, io, root_dir);
+pub fn list(allocator: std.mem.Allocator, io: Io, env: ?*EnvMap, root_dir: []const u8) ![]const Entry {
+    const doc = try readDoc(allocator, io, env, root_dir);
     const entries = try entriesOf(allocator, doc);
 
     var out: std.ArrayList(Entry) = .empty;
@@ -92,7 +94,14 @@ pub fn list(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) ![]const
     // A disabled one is listed too, as disabled — the difference between "you
     // turned this off" and "this was never here" is the whole reason someone
     // runs this command.
-    if (!util.contains(disabled.items, packagist_name)) {
+    // `{"packagist": false}` is the Composer 1 spelling of the same switch and
+    // still works: `Config::disableRepoByName` maps a bare `packagist` onto
+    // `packagist.org`. Listing packagist as active for a project that switched
+    // it off that way answers "where do packages come from" with the wrong
+    // answer — the one thing this command exists to get right.
+    if (!util.contains(disabled.items, packagist_name) and
+        !util.contains(disabled.items, "packagist"))
+    {
         try out.append(allocator, .{ .name = packagist_name, .kind = "composer", .url = packagist_url });
     }
     for (disabled.items) |name| {
@@ -107,13 +116,14 @@ pub fn list(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) ![]const
 pub fn add(
     allocator: std.mem.Allocator,
     io: Io,
+    env: ?*EnvMap,
     root_dir: []const u8,
     name: []const u8,
     definition: []const u8,
     url: ?[]const u8,
     placement: Placement,
 ) !void {
-    const path = try manifestPath(allocator, root_dir);
+    const path = try manifestPath(allocator, env, root_dir);
     const source = try readSource(allocator, io, path);
 
     var obj: std.json.ObjectMap = .empty;
@@ -160,10 +170,11 @@ pub fn add(
 pub fn remove(
     allocator: std.mem.Allocator,
     io: Io,
+    env: ?*EnvMap,
     root_dir: []const u8,
     name: []const u8,
 ) !void {
-    const path = try manifestPath(allocator, root_dir);
+    const path = try manifestPath(allocator, env, root_dir);
     const source = try readSource(allocator, io, path);
     const values = try rawValues(allocator, source);
 
@@ -189,11 +200,12 @@ pub fn remove(
 pub fn setEnabled(
     allocator: std.mem.Allocator,
     io: Io,
+    env: ?*EnvMap,
     root_dir: []const u8,
     name: []const u8,
     enabled: bool,
 ) !void {
-    const path = try manifestPath(allocator, root_dir);
+    const path = try manifestPath(allocator, env, root_dir);
     const source = try readSource(allocator, io, path);
     const values = try rawValues(allocator, source);
 
@@ -218,8 +230,8 @@ pub fn setEnabled(
 }
 
 /// The URL of a named repository.
-pub fn urlOf(allocator: std.mem.Allocator, io: Io, root_dir: []const u8, name: []const u8) ![]const u8 {
-    for (try list(allocator, io, root_dir)) |e| {
+pub fn urlOf(allocator: std.mem.Allocator, io: Io, env: ?*EnvMap, root_dir: []const u8, name: []const u8) ![]const u8 {
+    for (try list(allocator, io, env, root_dir)) |e| {
         if (std.mem.eql(u8, e.name, name)) return e.url;
     }
     return Error.NotFound;
@@ -229,11 +241,12 @@ pub fn urlOf(allocator: std.mem.Allocator, io: Io, root_dir: []const u8, name: [
 pub fn setUrl(
     allocator: std.mem.Allocator,
     io: Io,
+    env: ?*EnvMap,
     root_dir: []const u8,
     name: []const u8,
     url: []const u8,
 ) !void {
-    const path = try manifestPath(allocator, root_dir);
+    const path = try manifestPath(allocator, env, root_dir);
     const source = try readSource(allocator, io, path);
     var values = try rawValues(allocator, source);
 
@@ -261,8 +274,11 @@ pub fn setUrl(
 
 // ── reading ───────────────────────────────────────────────────────────────────
 
-fn manifestPath(allocator: std.mem.Allocator, root_dir: []const u8) ![]const u8 {
-    return std.fs.path.join(allocator, &.{ root_dir, "composer.json" });
+/// The ROOT manifest's path — `$COMPOSER` names it. `repositories` is only
+/// ever read from and written to the root project's own manifest: a
+/// dependency's `repositories` block is ignored by Composer and by this.
+fn manifestPath(allocator: std.mem.Allocator, env: ?*EnvMap, root_dir: []const u8) ![]const u8 {
+    return rootfile.manifestPath(allocator, env, root_dir);
 }
 
 fn readSource(allocator: std.mem.Allocator, io: Io, path: []const u8) ![]const u8 {
@@ -270,8 +286,8 @@ fn readSource(allocator: std.mem.Allocator, io: Io, path: []const u8) ![]const u
         Error.NoManifest;
 }
 
-fn readDoc(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) !std.json.Value {
-    const source = try readSource(allocator, io, try manifestPath(allocator, root_dir));
+fn readDoc(allocator: std.mem.Allocator, io: Io, env: ?*EnvMap, root_dir: []const u8) !std.json.Value {
+    const source = try readSource(allocator, io, try manifestPath(allocator, env, root_dir));
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, source, .{}) catch
         return Error.MalformedManifest;
     if (parsed != .object) return Error.MalformedManifest;
@@ -539,4 +555,31 @@ test "the keyed object form is read as well as the array form" {
     try testing.expectEqual(@as(usize, 2), values.items.len);
     try testing.expectEqualStrings("foo", nameOf(values.items[0]).?);
     try testing.expectEqualStrings("packagist.org", disabledNameOf(values.items[1]).?);
+}
+
+test "the composer 1 spelling of the packagist switch is honoured too" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var threaded: std.Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+
+    try util.writeFileAtomic(io, try std.fs.path.join(a, &.{ dir, "composer.json" }),
+        \\{"repositories": [{"type":"composer","url":"https://satis.example"},{"packagist": false}]}
+    );
+
+    const entries = try list(a, io, null, dir);
+    // The declared repository, then the switch — and NO active packagist entry,
+    // because the project turned it off with the old name.
+    var active_packagist = false;
+    for (entries) |e| {
+        if (std.mem.eql(u8, e.name, packagist_name) and !e.isDisableEntry()) active_packagist = true;
+    }
+    try testing.expect(!active_packagist);
 }

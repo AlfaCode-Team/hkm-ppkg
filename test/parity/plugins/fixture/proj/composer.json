@@ -1,0 +1,10 @@
+{
+  "name": "acme/app",
+  "type": "project",
+  "require": { "acme/hello": "^1.0" },
+  "repositories": [
+    { "type": "path", "url": "../pkgs/hello" },
+    { "packagist.org": false }
+  ],
+  "config": { "allow-plugins": { "acme/hello": true } }
+}

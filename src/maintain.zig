@@ -17,6 +17,7 @@
 //!     package, rather than reporting a count.
 
 const std = @import("std");
+const rootfile = @import("rootfile.zig");
 const manifest = @import("manifest.zig");
 const lockfile = @import("lock.zig");
 const layout = @import("layout.zig");
@@ -26,6 +27,7 @@ const fetch = @import("fetch.zig");
 const stamps = @import("stamps.zig");
 const util = @import("util.zig");
 const prompt = @import("report.zig");
+const scripts = @import("scripts.zig");
 
 const Io = std.Io;
 const Dir = std.Io.Dir;
@@ -46,11 +48,48 @@ pub fn status(
     env: *EnvMap,
     root_dir: []const u8,
 ) !u8 {
-    const root = (try manifest.read(allocator, io, root_dir)) orelse manifest.Manifest{};
+    return statusWithScripts(allocator, io, env, root_dir, .{});
+}
+
+/// `status` with the script options the command line resolved (`--no-scripts`,
+/// the PHP binary, `@composer`'s path). The script events bracket the comparison
+/// as Composer's `StatusCommand` does: `pre-status-cmd` runs first and a failure
+/// there ends the command with that exit code, and `post-status-cmd` runs after
+/// the comparison whatever it found. Composer dispatches it unconditionally
+/// (`StatusCommand.php` line 74, read from the 2.11.2 phar).
+///
+/// `status` itself passes default options, so a caller that has not switched to
+/// this function gets the events with the defaults and no `--no-scripts`.
+pub fn statusWithScripts(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    root_dir: []const u8,
+    script_opts: scripts.Options,
+) !u8 {
+    const root = (try manifest.readRoot(allocator, io, env, root_dir)) orelse manifest.Manifest{};
     const lay = try layout.resolve(allocator, env, root_dir, root);
 
-    const lock = lockfile.read(allocator, io, root_dir) catch {
-        prompt.err("No composer.lock here.");
+    const pre = try scripts.run(allocator, io, env, lay, .pre_status_cmd, script_opts);
+    if (pre != 0) return pre;
+    const code = try statusBody(allocator, io, env, root_dir, lay);
+    _ = try scripts.run(allocator, io, env, lay, .post_status_cmd, script_opts);
+    return code;
+}
+
+fn statusBody(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    root_dir: []const u8,
+    lay: layout.Layout,
+) !u8 {
+    const lock = lockfile.read(allocator, io, env, root_dir) catch {
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "No {s} here.",
+            .{try rootfile.lockName(allocator, env)},
+        ));
         return 1;
     };
     const packages = try lock.selected(allocator, true);
@@ -133,18 +172,23 @@ pub const BumpOptions = struct {
 pub fn bump(
     allocator: std.mem.Allocator,
     io: Io,
+    env: *EnvMap,
     root_dir: []const u8,
     opts: BumpOptions,
 ) !u8 {
-    const path = try std.fs.path.join(allocator, &.{ root_dir, "composer.json" });
+    const path = try rootfile.manifestPath(allocator, env, root_dir);
     const source = Dir.cwd().readFileAlloc(io, path, allocator, .limited(8 * 1024 * 1024)) catch {
-        prompt.err("No composer.json here.");
+        prompt.err(try std.fmt.allocPrint(allocator, "No {s} here.", .{rootfile.manifestName(env)}));
         return 1;
     };
     const root = try manifest.parse(allocator, source);
 
-    const lock = lockfile.read(allocator, io, root_dir) catch {
-        prompt.err("No composer.lock here. `bump` raises constraints to the versions a lock pins.");
+    const lock = lockfile.read(allocator, io, env, root_dir) catch {
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "No {s} here. `bump` raises constraints to the versions a lock pins.",
+            .{try rootfile.lockName(allocator, env)},
+        ));
         return 1;
     };
     const locked = try lock.selected(allocator, true);
@@ -184,7 +228,11 @@ pub fn bump(
         return 0;
     }
     if (opts.dry_run) {
-        prompt.note("--dry-run: composer.json not written.");
+        prompt.note(try std.fmt.allocPrint(
+            allocator,
+            "--dry-run: {s} not written.",
+            .{rootfile.manifestName(env)},
+        ));
         return 0;
     }
 
@@ -254,13 +302,17 @@ pub fn reinstall(
         return 2;
     }
 
-    const root = (try manifest.read(allocator, io, root_dir)) orelse manifest.Manifest{};
+    const root = (try manifest.readRoot(allocator, io, env, root_dir)) orelse manifest.Manifest{};
     const lay = try layout.resolve(allocator, env, root_dir, root);
     const cache_dir = try fetch.cacheRoot(allocator, env, root_dir);
     const table = stamps.read(allocator, io, cache_dir, lay.vendor);
 
-    const lock = lockfile.read(allocator, io, root_dir) catch {
-        prompt.err("No composer.lock here.");
+    const lock = lockfile.read(allocator, io, env, root_dir) catch {
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "No {s} here.",
+            .{try rootfile.lockName(allocator, env)},
+        ));
         return 1;
     };
     const packages = try lock.selected(allocator, true);
@@ -306,66 +358,197 @@ pub fn reinstall(
 
 // ── exec ──────────────────────────────────────────────────────────────────────
 
+/// The extensions `cmd.exe` tries after a bare name, in the order it tries
+/// them. `PATHEXT` is the variable's own definition; Windows' default applies
+/// when it is unset.
+pub const default_pathext = ".COM;.EXE;.BAT;.CMD";
+
+/// The file names `exec` may run for `name`, most preferred first.
+///
+/// Composer does not probe at all. It hands the name to the shell, and
+/// `cmd.exe` resolves a bare name through `PATHEXT`, in that variable's order
+/// — so `.EXE` is tried before `.BAT` because `cmd.exe` tries it first, not
+/// because this package prefers it. On Windows the extensionless file is not a
+/// candidate: it is the Unix proxy, a shell script that Windows cannot run.
+pub fn binaryCandidates(
+    allocator: std.mem.Allocator,
+    name: []const u8,
+    pathext: []const u8,
+    windows: bool,
+) ![]const []const u8 {
+    if (!windows) return allocator.dupe([]const u8, &.{name});
+
+    var exts: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.tokenizeScalar(u8, pathext, ';');
+    while (it.next()) |raw| {
+        const ext = std.mem.trim(u8, raw, " ");
+        if (ext.len > 0) try exts.append(allocator, ext);
+    }
+
+    // A name that already carries an executable extension is run as given.
+    for (exts.items) |ext| {
+        if (std.ascii.endsWithIgnoreCase(name, ext)) return allocator.dupe([]const u8, &.{name});
+    }
+
+    var out: std.ArrayList([]const u8) = .empty;
+    for (exts.items) |ext| {
+        try out.append(allocator, try std.fmt.allocPrint(allocator, "{s}{s}", .{ name, ext }));
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// The file in `bin_dir` that `name` runs as, or null when none exists.
+fn resolveBinary(
+    allocator: std.mem.Allocator,
+    io: Io,
+    bin_dir: []const u8,
+    name: []const u8,
+    pathext: []const u8,
+    windows: bool,
+) !?[]const u8 {
+    for (try binaryCandidates(allocator, name, pathext, windows)) |candidate| {
+        const path = try std.fs.path.join(allocator, &.{ bin_dir, candidate });
+        if (util.fileExists(io, path)) return path;
+    }
+    return null;
+}
+
+/// What `exec --list` shows, as Composer's `ExecCommand::getBinaries` builds
+/// it: the bin directory's entries, sorted the way `glob()` sorts them, with
+/// dotfiles absent (`glob('*')` skips them) and directories present (it does
+/// not exclude them). An entry `x.bat` is dropped when the entry immediately
+/// before it is `x` — the Windows launcher of a binary already listed.
+///
+/// `entries` must be the raw directory listing; this sorts it.
+pub fn visibleBinaries(allocator: std.mem.Allocator, entries: []const []const u8) ![]const []const u8 {
+    var sorted: std.ArrayList([]const u8) = .empty;
+    for (entries) |e| {
+        if (e.len == 0 or e[0] == '.') continue;
+        try sorted.append(allocator, e);
+    }
+    std.mem.sort([]const u8, sorted.items, {}, struct {
+        fn lt(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.lt);
+
+    var out: std.ArrayList([]const u8) = .empty;
+    var previous: ?[]const u8 = null;
+    for (sorted.items) |name| {
+        // Composer compares against the last entry it KEPT, and only sets
+        // `$previousBin` when it keeps one, so a skipped `.bat` never becomes
+        // the reference for the next.
+        if (previous) |p| {
+            if (name.len == p.len + 4 and std.mem.startsWith(u8, name, p) and
+                std.mem.eql(u8, name[p.len..], ".bat")) continue;
+        }
+        previous = name;
+        try out.append(allocator, name);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// Whether `PATH` already names `dir` as one of its entries. Composer checks
+/// this before prepending the bin directory, so a PATH that already carries it
+/// is not made to carry it twice.
+fn pathHas(path: []const u8, dir: []const u8, sep: u8) bool {
+    var it = std.mem.tokenizeScalar(u8, path, sep);
+    while (it.next()) |seg| {
+        if (std.mem.eql(u8, seg, dir)) return true;
+    }
+    return false;
+}
+
 /// `hkm ppkg exec <binary> [args…]` — run something from the bin directory.
 ///
 /// The point is the PATH: a project's own `phpunit` runs, not whichever one is
-/// installed globally. With no arguments it LISTS what is available, which is
-/// what `composer exec --list` does and what someone typing the command blind
-/// actually wants.
+/// installed globally. With no arguments, or `--list`, it LISTS what is
+/// available, which is what `composer exec --list` does and what someone typing
+/// the command blind actually wants.
 pub fn exec(
     allocator: std.mem.Allocator,
     io: Io,
     env: *EnvMap,
     root_dir: []const u8,
-    argv: []const []const u8,
+    argv_in: []const []const u8,
 ) !u8 {
-    const root = (try manifest.read(allocator, io, root_dir)) orelse manifest.Manifest{};
+    const root = (try manifest.readRoot(allocator, io, env, root_dir)) orelse manifest.Manifest{};
     const lay = try layout.resolve(allocator, env, root_dir, root);
+    const windows = scripts.Shell.native == .cmd;
 
-    if (argv.len == 0) {
+    // `--` ends the options, as Composer's `[--] [<binary>]` usage does.
+    var argv = argv_in;
+    if (argv.len > 0 and std.mem.eql(u8, argv[0], "--")) argv = argv[1..];
+
+    if (argv.len == 0 or std.mem.eql(u8, argv[0], "--list") or std.mem.eql(u8, argv[0], "-l")) {
         var dir = Dir.cwd().openDir(io, lay.bin, .{ .iterate = true }) catch {
-            prompt.note("No binaries are installed.");
-            return 0;
+            // Composer throws here, and exits 1: an empty bin-dir is not a
+            // success to report.
+            prompt.err(try std.fmt.allocPrint(
+                allocator,
+                "No binaries found in {s} or in bin-dir ({s})",
+                .{ rootfile.manifestName(env), lay.bin },
+            ));
+            return 1;
         };
         defer dir.close(io);
 
-        prompt.section("Available binaries");
+        var names: std.ArrayList([]const u8) = .empty;
         var it = dir.iterate();
-        var any = false;
         while (it.next(io) catch null) |entry| {
-            if (entry.kind == .directory) continue;
-            prompt.item(entry.name, "");
-            any = true;
+            try names.append(allocator, try allocator.dupe(u8, entry.name));
         }
-        if (!any) prompt.muted("  (none)");
+        const shown = try visibleBinaries(allocator, names.items);
+        if (shown.len == 0) {
+            prompt.err(try std.fmt.allocPrint(
+                allocator,
+                "No binaries found in {s} or in bin-dir ({s})",
+                .{ rootfile.manifestName(env), lay.bin },
+            ));
+            return 1;
+        }
+
+        prompt.section("Available binaries");
+        for (shown) |name| prompt.item(name, "");
         prompt.blank();
         return 0;
     }
 
-    const binary = try std.fs.path.join(allocator, &.{ lay.bin, argv[0] });
-    if (!util.fileExists(io, binary)) {
+    const pathext = env.get("PATHEXT") orelse default_pathext;
+    const binary = (try resolveBinary(allocator, io, lay.bin, argv[0], pathext, windows)) orelse {
         prompt.err(try std.fmt.allocPrint(
             allocator,
             "'{s}' is not in {s}. Run `ppkg exec` with no arguments to see what is.",
             .{ argv[0], lay.label(allocator, lay.bin) },
         ));
         return 1;
-    }
+    };
 
+    // A Windows batch file runs only through the command interpreter; CreateProcess
+    // would not run it as the program. `cmd /d /c` is what the shell does for
+    // Composer's `exec`, with the binary and its arguments passed after it.
     var full: std.ArrayList([]const u8) = .empty;
-    try full.append(allocator, binary);
+    if (windows and (std.ascii.endsWithIgnoreCase(binary, ".bat") or std.ascii.endsWithIgnoreCase(binary, ".cmd"))) {
+        try full.append(allocator, env.get("COMSPEC") orelse "cmd.exe");
+        try full.appendSlice(allocator, &.{ "/d", "/c", binary });
+    } else {
+        try full.append(allocator, binary);
+    }
     try full.appendSlice(allocator, argv[1..]);
 
     // The bin directory goes on PATH for the same reason it does for scripts:
     // a tool that shells out to a sibling tool must find the project's copy.
+    // Windows names the variable `Path` when the environment came that way.
+    const sep = scripts.Shell.native.pathSeparator();
+    const path_key: []const u8 = if (env.get("PATH") == null and env.get("Path") != null) "Path" else "PATH";
+    const old_path = env.get(path_key) orelse "";
+
     var child_env: EnvMap = .init(allocator);
     var envs = env.iterator();
     while (envs.next()) |e| try child_env.put(e.key_ptr.*, e.value_ptr.*);
-    try child_env.put("PATH", try std.fmt.allocPrint(
-        allocator,
-        "{s}:{s}",
-        .{ lay.bin, env.get("PATH") orelse "" },
-    ));
+    if (!pathHas(old_path, lay.bin, sep)) {
+        try child_env.put(path_key, try std.fmt.allocPrint(allocator, "{s}{c}{s}", .{ lay.bin, sep, old_path }));
+    }
 
     var child = std.process.spawn(io, .{
         .argv = full.items,
@@ -482,4 +665,65 @@ test "the glob matcher is the one remove uses" {
     try testing.expect(globMatch("symfony/*", "symfony/console"));
     try testing.expect(!globMatch("symfony/*", "psr/log"));
     try testing.expect(globMatch("psr/log", "PSR/LOG"));
+}
+
+test "on Unix the bare name is the only candidate" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const got = try binaryCandidates(arena.allocator(), "phpunit", default_pathext, false);
+    try testing.expectEqual(@as(usize, 1), got.len);
+    try testing.expectEqualStrings("phpunit", got[0]);
+}
+
+test "on Windows the candidates follow PATHEXT order, never the extensionless proxy" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const got = try binaryCandidates(arena.allocator(), "phpunit", default_pathext, true);
+    try testing.expectEqual(@as(usize, 4), got.len);
+    try testing.expectEqualStrings("phpunit.COM", got[0]);
+    try testing.expectEqualStrings("phpunit.EXE", got[1]);
+    try testing.expectEqualStrings("phpunit.BAT", got[2]);
+    try testing.expectEqualStrings("phpunit.CMD", got[3]);
+}
+
+test "a name that already carries a PATHEXT extension is run as given" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const got = try binaryCandidates(arena.allocator(), "phpunit.bat", default_pathext, true);
+    try testing.expectEqual(@as(usize, 1), got.len);
+    try testing.expectEqualStrings("phpunit.bat", got[0]);
+}
+
+test "PATHEXT from the environment replaces the default order" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const got = try binaryCandidates(arena.allocator(), "tool", ".CMD;.BAT", true);
+    try testing.expectEqual(@as(usize, 2), got.len);
+    try testing.expectEqualStrings("tool.CMD", got[0]);
+}
+
+test "exec --list hides a .bat whose bare launcher is listed just before it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Given in directory order, which is not sorted order.
+    const got = try visibleBinaries(a, &.{ "phpunit.bat", "phpunit", ".hidden", "console", "console.bat" });
+    try testing.expectEqual(@as(usize, 2), got.len);
+    try testing.expectEqualStrings("console", got[0]);
+    try testing.expectEqualStrings("phpunit", got[1]);
+}
+
+test "exec --list keeps a .bat whose bare name is not adjacent" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    // "x-foo" sorts between "x" and "x.bat", so "x.bat" is not the launcher
+    // of the entry before it — Composer compares with the previous entry only.
+    const got = try visibleBinaries(arena.allocator(), &.{ "x", "x-foo", "x.bat" });
+    try testing.expectEqual(@as(usize, 3), got.len);
+}
+
+test "PATH already naming the bin directory is not prepended twice" {
+    try testing.expect(pathHas("/usr/bin:/work/vendor/bin:/bin", "/work/vendor/bin", ':'));
+    try testing.expect(!pathHas("/usr/bin:/work/vendor/bin/extra", "/work/vendor/bin", ':'));
+    try testing.expect(pathHas("C:\\a;C:\\proj\\vendor\\bin", "C:\\proj\\vendor\\bin", ';'));
 }

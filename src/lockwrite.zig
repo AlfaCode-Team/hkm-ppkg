@@ -26,11 +26,19 @@
 //! `ArrayDumper` output but not equal to it. Composer's path is
 //! `ArrayLoader → Package → ArrayDumper`, and the loader keeps only what it
 //! understands — so a metadata field it has no property for never reaches the
-//! lock. `published-time` is the one that proves it: packagist sends it on
-//! every package and no lock in existence contains it.
+//! lock. Preserving unknown keys therefore produces a file Composer rewrites
+//! on the next command. The canonical list below is the whole contract.
 //!
-//! Preserving unknown keys therefore produces a file Composer rewrites on the
-//! next command. The canonical list below is the whole contract.
+//! The list is tied to a Composer VERSION, and `published-time` is what proves
+//! it. It used to be the example of a dropped field: packagist sent it on
+//! every package and no lock contained it. Composer 2.11 gave `ArrayLoader` a
+//! property for it (`setPublishedDateString`), `ArrayDumper` emits it, and
+//! `Locker::lockPackages` moves it to sit immediately after `time` — so every
+//! lock 2.11 writes now carries it, and dropping it made `lock --check` report
+//! a difference on every package of every current lock. Recorded against
+//! composer 2.11.2. An addition like that is not visible from this side; it is
+//! found by re-rendering a lock Composer actually wrote, which is what
+//! `ppkg lock --check` is for.
 
 const std = @import("std");
 const phpjson = @import("phpjson.zig");
@@ -108,16 +116,16 @@ const dropped = [_][]const u8{ "version_normalized", "installation-source" };
 /// Two orders for what looks like the same object, and getting them confused
 /// produces two files that are each individually plausible.
 const installed_order = [_][]const u8{
-    "name",             "version",             "version_normalized", "target-dir",
-    "source",           "dist",                "require",            "conflict",
-    "provide",          "replace",             "require-dev",        "suggest",
-    "time",             "default-branch",      "bin",                "type",
-    "extra",            "installation-source", "autoload",           "autoload-dev",
-    "notification-url", "include-path",        "php-ext",            "archive",
-    "scripts",          "license",             "authors",            "description",
-    "homepage",         "keywords",            "repositories",       "support",
-    "funding",          "abandoned",           "minimum-stability",  "transport-options",
-    "install-path",
+    "name",              "version",          "version_normalized",  "target-dir",
+    "source",            "dist",             "require",             "conflict",
+    "provide",           "replace",          "require-dev",         "suggest",
+    "time",              "published-time",   "default-branch",      "bin",
+    "type",              "extra",            "installation-source", "autoload",
+    "autoload-dev",      "notification-url", "include-path",        "php-ext",
+    "archive",           "scripts",          "license",             "authors",
+    "description",       "homepage",         "keywords",            "repositories",
+    "support",           "funding",          "abandoned",           "minimum-stability",
+    "transport-options", "install-path",
 };
 
 /// The link maps `ArrayDumper` ksorts on the way out.
@@ -282,6 +290,7 @@ pub fn canonicaliseInstalled(
 
     for (installed_order) |key| {
         const v = src.get(key) orelse continue;
+        if (std.mem.eql(u8, key, "published-time") and !acceptsPublishedTime(v)) continue;
         if (isEmptyContainer(v) and util.contains(&ksorted, key)) continue;
         if (isEmptyContainer(v) and util.contains(&skip_when_empty, key)) continue;
         if (isPhpEmpty(v) and util.contains(&skip_when_php_empty, key)) continue;
@@ -309,6 +318,19 @@ pub fn canonicaliseInstalled(
 }
 
 pub const Extra = struct { key: []const u8, value: []const u8 };
+
+/// Whether `ArrayLoader` would accept a `published-time`.
+///
+/// `is_int($v) || (is_string($v) && '' !== $v)`. A value it rejects never
+/// reaches a `Package`, so it never reaches either generated file — and an
+/// empty string is the shape that would otherwise pass straight through.
+fn acceptsPublishedTime(v: std.json.Value) bool {
+    return switch (v) {
+        .string => |t| t.len > 0,
+        .integer, .float => true,
+        else => false,
+    };
+}
 
 /// One package object, reordered into `ArrayDumper`'s sequence.
 fn canonicalise(
@@ -366,8 +388,18 @@ fn canonicalise(
         try out.put(allocator, key, v);
     }
 
-    // Last, always.
+    // Last, always, and in this order: `Locker::lockPackages` lifts both out
+    // of the dumped spec and re-appends `time` then `published-time`, so they
+    // end up at the end of the object however `ArrayDumper` placed them.
     if (src.get("time")) |t| try out.put(allocator, "time", t);
+    // `ArrayLoader` accepts it as an int or a NON-EMPTY string and rejects
+    // anything else, so an empty string does not reach the lock. packagist
+    // sends RFC3339, which is what `ArrayDumper` re-emits, so the value passes
+    // through unchanged; a value in some other shape would be reformatted by
+    // Composer and is not reformatted here.
+    if (src.get("published-time")) |t| {
+        if (acceptsPublishedTime(t)) try out.put(allocator, "published-time", t);
+    }
 
     return out;
 }
@@ -558,20 +590,51 @@ test "an empty link map is omitted, not written as an empty object" {
 }
 
 test "a field Composer does not model is DROPPED" {
-    // packagist sends `published-time` on every package and no lock contains
-    // it, because Composer's round trip is ArrayLoader → Package →
-    // ArrayDumper and the loader has no property for it. Keeping it produces a
-    // file Composer rewrites on its next command.
+    // The rule, with a field no `ArrayLoader` property exists for. `uid` is
+    // packagist's own, not Composer's, and no lock has ever carried it.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
 
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a,
-        \\{"name":"a/b","version":"1.0.0","published-time":"2021-11-05T16:53:27+00:00"}
+        \\{"name":"a/b","version":"1.0.0","uid":1234567}
+    , .{});
+    const obj = try canonicalise(a, parsed, null);
+    try testing.expect(obj.get("uid") == null);
+    try testing.expectEqual(@as(usize, 2), obj.count());
+}
+
+test "published-time is KEPT, immediately after time" {
+    // Composer 2.11 models it. Dropping it, which this did until the lock
+    // Composer 2.11.2 wrote was re-rendered and compared, put a difference on
+    // every package of every current lock.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\{"name":"a/b","version":"1.0.0","type":"library",
+        \\ "published-time":"2024-09-11T13:21:14+00:00","time":"2024-09-11T13:17:53+00:00"}
+    , .{});
+    const obj = try canonicalise(a, parsed, null);
+
+    var keys: std.ArrayList([]const u8) = .empty;
+    var it = obj.iterator();
+    while (it.next()) |e| try keys.append(a, e.key_ptr.*);
+    try testing.expectEqualStrings("time", keys.items[keys.items.len - 2]);
+    try testing.expectEqualStrings("published-time", keys.items[keys.items.len - 1]);
+}
+
+test "an empty published-time is rejected, as ArrayLoader rejects it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\{"name":"a/b","version":"1.0.0","published-time":""}
     , .{});
     const obj = try canonicalise(a, parsed, null);
     try testing.expect(obj.get("published-time") == null);
-    try testing.expectEqual(@as(usize, 2), obj.count());
 }
 
 test "source and dist are re-emitted in ArrayDumper's field order" {

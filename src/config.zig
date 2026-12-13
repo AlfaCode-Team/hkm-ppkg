@@ -12,6 +12,8 @@
 //! a list would make `config` useless the day Composer adds one.
 
 const std = @import("std");
+const auth = @import("auth.zig");
+const rootfile = @import("rootfile.zig");
 const jsonedit = @import("jsonedit.zig");
 const manifest = @import("manifest.zig");
 const phpjson = @import("phpjson.zig");
@@ -20,6 +22,7 @@ const prompt = @import("report.zig");
 
 const Io = std.Io;
 const Dir = std.Io.Dir;
+const EnvMap = std.process.Environ.Map;
 
 /// Top-level keys that are NOT nested under `config`.
 ///
@@ -57,11 +60,37 @@ pub fn pathOf(allocator: std.mem.Allocator, key: []const u8) ![]const []const u8
     return prefixed.toOwnedSlice(allocator);
 }
 
+/// Where a `config` run reads and writes: the project manifest, or the machine's
+/// `config.json` under `-g`.
+pub const Target = struct {
+    /// The file, as the filesystem names it.
+    path: []const u8,
+    /// The file, as a message names it: `composer.json` in a project, the full
+    /// path under `-g`. Also what `--source` prints.
+    name: []const u8,
+    /// `-g`: the machine's config.json, which holds `config.*` keys only.
+    global: bool = false,
+    /// The directory `--absolute` resolves a relative `*-dir` value against.
+    base: []const u8,
+};
+
+/// The flags that change what a read or a write does.
+pub const Flags = struct {
+    /// `--json`: the value is strict JSON.
+    json: bool = false,
+    /// `--merge`: combine the value with the current one.
+    merge: bool = false,
+    /// `--absolute`: a `*-dir` value is returned as a path under `Target.base`.
+    absolute: bool = false,
+    /// `--source`: print where the value came from after it.
+    source: bool = false,
+};
+
 /// `hkm ppkg config <key>` — print one value.
-pub fn get(allocator: std.mem.Allocator, io: Io, root_dir: []const u8, key: []const u8) !u8 {
-    const source = try read(allocator, io, root_dir) orelse return 1;
+pub fn get(allocator: std.mem.Allocator, io: Io, t: Target, flags: Flags, key: []const u8) !u8 {
+    const source = try read(allocator, io, t) orelse return 1;
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, source, .{}) catch {
-        prompt.err("composer.json could not be parsed.");
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} could not be parsed.", .{t.name}));
         return 1;
     };
 
@@ -78,20 +107,37 @@ pub fn get(allocator: std.mem.Allocator, io: Io, root_dir: []const u8, key: []co
         };
     }
 
-    prompt.raw(try render(allocator, cursor));
+    var text = try render(allocator, cursor);
+    if (isDirKey(path) and cursor == .string) {
+        if (std.mem.indexOf(u8, cursor.string, "{$") != null) {
+            // Composer expands these; ppkg does not yet, so it refuses rather than
+            // print a path with the placeholder still in it.
+            prompt.err(try std.fmt.allocPrint(allocator, "'{s}' uses a {{$...}} placeholder, which config does not expand yet.", .{key}));
+            return 1;
+        }
+        text = trimTrailingSlashes(cursor.string);
+        if (flags.absolute) text = try absoluteUnder(allocator, t.base, text);
+    }
+    if (flags.source) text = try std.fmt.allocPrint(allocator, "{s} ({s})", .{ text, t.name });
+    prompt.raw(text);
     return 0;
 }
 
 /// `hkm ppkg config --list` — every key that is set, in dotted form.
-pub fn list(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) !u8 {
-    const source = try read(allocator, io, root_dir) orelse return 1;
+pub fn list(allocator: std.mem.Allocator, io: Io, t: Target, flags: Flags) !u8 {
+    const source = try read(allocator, io, t) orelse return 1;
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, source, .{}) catch {
-        prompt.err("composer.json could not be parsed.");
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} could not be parsed.", .{t.name}));
         return 1;
     };
     if (parsed != .object) return 1;
 
-    prompt.section("composer.json");
+    const suffix = if (flags.source)
+        try std.fmt.allocPrint(allocator, " ({s})", .{t.name})
+    else
+        "";
+
+    prompt.section(t.name);
     var it = parsed.object.iterator();
     while (it.next()) |e| {
         // One level of nesting is expanded, which is where every settable key
@@ -102,12 +148,12 @@ pub fn list(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) !u8 {
             while (inner.next()) |sub| {
                 prompt.item(
                     try std.fmt.allocPrint(allocator, "{s}.{s}", .{ e.key_ptr.*, sub.key_ptr.* }),
-                    try render(allocator, sub.value_ptr.*),
+                    try std.fmt.allocPrint(allocator, "{s}{s}", .{ try render(allocator, sub.value_ptr.*), suffix }),
                 );
             }
             continue;
         }
-        prompt.item(e.key_ptr.*, try render(allocator, e.value_ptr.*));
+        prompt.item(e.key_ptr.*, try std.fmt.allocPrint(allocator, "{s}{s}", .{ try render(allocator, e.value_ptr.*), suffix }));
     }
     prompt.blank();
     return 0;
@@ -118,11 +164,14 @@ pub fn list(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) !u8 {
 /// The value is read as JSON when it parses as JSON (`true`, `42`, `["a"]`) and
 /// as a string otherwise, which is how `config sort-packages true` sets a bool
 /// and `config vendor-dir lib/vendor` sets a string without either needing
-/// quoting rules of its own.
+/// quoting rules of its own. `--json` makes that strict, and is honoured for
+/// `extra.*` only: any other key refuses it rather than store a string Composer
+/// would have decoded.
 pub fn set(
     allocator: std.mem.Allocator,
     io: Io,
-    root_dir: []const u8,
+    t: Target,
+    flags: Flags,
     key: []const u8,
     raw_value: []const u8,
 ) !u8 {
@@ -131,14 +180,40 @@ pub fn set(
         prompt.err("config: only top-level keys and one level of nesting can be set.");
         return 2;
     }
+    if (isRepositoryKey(path)) {
+        prompt.err("config: repositories are not set here yet; edit the repositories list in the manifest.");
+        return 2;
+    }
+    if (t.global and !std.mem.eql(u8, path[0], "config")) {
+        prompt.err(try std.fmt.allocPrint(allocator, "'{s}' is a project setting and cannot be set in the global config.json.", .{key}));
+        return 1;
+    }
 
-    const source = try read(allocator, io, root_dir) orelse return 1;
+    const source = try read(allocator, io, t) orelse return 1;
     var doc = jsonedit.Document.init(allocator, source) catch {
-        prompt.err("composer.json is not a JSON object.");
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} is not a JSON object.", .{t.name}));
         return 1;
     };
 
-    const value = parseValue(allocator, raw_value);
+    var value: std.json.Value = undefined;
+    if (flags.json) {
+        if (!(path.len == 2 and std.mem.eql(u8, path[0], "extra"))) {
+            prompt.err(try std.fmt.allocPrint(allocator, "config: --json is honoured for extra.* keys only, not '{s}'.", .{key}));
+            return 2;
+        }
+        value = std.json.parseFromSliceLeaky(std.json.Value, allocator, raw_value, .{}) catch {
+            prompt.err(try std.fmt.allocPrint(allocator, "config: '{s}' is not valid JSON.", .{raw_value}));
+            return 1;
+        };
+        if (flags.merge) value = try mergeWithCurrent(allocator, source, path, value);
+    } else {
+        if (flags.merge) {
+            prompt.err("config: --merge needs --json, and applies to extra.* keys.");
+            return 2;
+        }
+        value = parseValue(allocator, raw_value);
+    }
+
     const ok = if (path.len == 1)
         try doc.addMainKey(path[0], value)
     else
@@ -149,22 +224,58 @@ pub fn set(
         return 1;
     }
 
-    try util.writeFileAtomic(io, try path_of(allocator, root_dir), try doc.output());
+    try ensureParentDir(allocator, io, t.path);
+    try util.writeFileAtomic(io, t.path, try doc.output());
     prompt.item(key, try render(allocator, value));
     return 0;
 }
 
+/// Create the file's parent directory, as Composer's `JsonFile::write` does.
+///
+/// Without this, `config -g` fails on any machine where `$COMPOSER_HOME` does
+/// not exist yet — which is every fresh machine, and the first thing a new user
+/// does with the flag. `util.writeFileAtomic` deliberately does not create
+/// directories: for a generated file inside `vendor/` a missing parent means
+/// the caller got the path wrong, and creating it would hide that. Writing a
+/// config file is the case where Composer really does create the tree.
+///
+/// Both refusals are Composer's own distinction: a path that exists and is not
+/// a directory is a different mistake from one that could not be created, and
+/// telling them apart is what lets someone fix it.
+fn ensureParentDir(allocator: std.mem.Allocator, io: Io, path: []const u8) !void {
+    const dir = std.fs.path.dirname(path) orelse return;
+    if (util.dirExists(Dir.cwd(), io, dir)) return;
+    if (util.fileExists(io, dir)) {
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} exists and is not a directory.", .{dir}));
+        return error.NotADirectory;
+    }
+    // `createDirPath`, not `createDir`: `$COMPOSER_HOME` can be several levels
+    // deep and none of it need exist. This is Composer's `mkdir($dir, 0777, true)`.
+    Dir.cwd().createDirPath(io, dir) catch {
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} does not exist and could not be created.", .{dir}));
+        return error.MakeDirFailed;
+    };
+}
+
 /// `hkm ppkg config --unset <key>`.
-pub fn unset(allocator: std.mem.Allocator, io: Io, root_dir: []const u8, key: []const u8) !u8 {
+pub fn unset(allocator: std.mem.Allocator, io: Io, t: Target, key: []const u8) !u8 {
     const path = try pathOf(allocator, key);
     if (path.len == 0 or path.len > 2) {
         prompt.err("config: only top-level keys and one level of nesting can be unset.");
         return 2;
     }
+    if (isRepositoryKey(path)) {
+        prompt.err("config: repositories are not unset here yet; edit the repositories list in the manifest.");
+        return 2;
+    }
+    if (t.global and !std.mem.eql(u8, path[0], "config")) {
+        prompt.err(try std.fmt.allocPrint(allocator, "'{s}' is a project setting and cannot be unset in the global config.json.", .{key}));
+        return 1;
+    }
 
-    const source = try read(allocator, io, root_dir) orelse return 1;
+    const source = try read(allocator, io, t) orelse return 1;
     var doc = jsonedit.Document.init(allocator, source) catch {
-        prompt.err("composer.json is not a JSON object.");
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} is not a JSON object.", .{t.name}));
         return 1;
     };
 
@@ -177,9 +288,62 @@ pub fn unset(allocator: std.mem.Allocator, io: Io, root_dir: []const u8, key: []
         _ = try doc.removeMainKeyIfEmpty(path[0]);
     }
 
-    try util.writeFileAtomic(io, try path_of(allocator, root_dir), try doc.output());
+    try ensureParentDir(allocator, io, t.path);
+    try util.writeFileAtomic(io, t.path, try doc.output());
     prompt.item(key, "unset");
     return 0;
+}
+
+/// `extra.*` with `--merge`: Composer's `array_merge` for two lists, and
+/// `$value + $current` otherwise, so the new value's keys win and the current
+/// ones fill in the rest.
+fn mergeWithCurrent(allocator: std.mem.Allocator, source: []const u8, path: []const []const u8, value: std.json.Value) !std.json.Value {
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, source, .{}) catch return value;
+    if (parsed != .object) return value;
+    const section = parsed.object.get(path[0]) orelse return value;
+    if (section != .object) return value;
+    const current = section.object.get(path[1]) orelse return value;
+
+    if (value == .array and current == .array) {
+        var out: std.ArrayList(std.json.Value) = .empty;
+        try out.appendSlice(allocator, current.array.items);
+        try out.appendSlice(allocator, value.array.items);
+        return .{ .array = .fromOwnedSlice(allocator, try out.toOwnedSlice(allocator)) };
+    }
+    if (value == .object and current == .object) {
+        var out: std.json.ObjectMap = .empty;
+        var vi = value.object.iterator();
+        while (vi.next()) |e| try out.put(allocator, e.key_ptr.*, e.value_ptr.*);
+        var ci = current.object.iterator();
+        while (ci.next()) |e| {
+            if (!out.contains(e.key_ptr.*)) try out.put(allocator, e.key_ptr.*, e.value_ptr.*);
+        }
+        return .{ .object = out };
+    }
+    return value;
+}
+
+fn isDirKey(path: []const []const u8) bool {
+    return path.len == 2 and std.mem.eql(u8, path[0], "config") and std.mem.endsWith(u8, path[1], "-dir");
+}
+
+fn isRepositoryKey(path: []const []const u8) bool {
+    return std.mem.eql(u8, path[0], "repo") or std.mem.eql(u8, path[0], "repositories");
+}
+
+/// Composer's `rtrim($val, '/\\')`.
+fn trimTrailingSlashes(s: []const u8) []const u8 {
+    return std.mem.trimEnd(u8, s, "/\\");
+}
+
+/// `Config::realpath`: a value that is already absolute stays as it is, and a
+/// relative one is joined under the base directory.
+fn absoluteUnder(allocator: std.mem.Allocator, base: []const u8, value: []const u8) ![]const u8 {
+    const absolute = value.len > 0 and (value[0] == '/' or value[0] == '\\' or
+        (value.len > 1 and std.ascii.isAlphabetic(value[0]) and value[1] == ':') or
+        std.mem.indexOf(u8, value, "://") != null);
+    if (absolute) return value;
+    return std.fmt.allocPrint(allocator, "{s}/{s}", .{ base, value });
 }
 
 // ── init ──────────────────────────────────────────────────────────────────────
@@ -210,12 +374,17 @@ pub const InitOptions = struct {
 pub fn init(
     allocator: std.mem.Allocator,
     io: Io,
+    env: ?*EnvMap,
     root_dir: []const u8,
     opts: InitOptions,
 ) !u8 {
-    const target = try path_of(allocator, root_dir);
+    const target = try path_of(allocator, env, root_dir);
     if (!opts.force and util.fileExists(io, target)) {
-        prompt.err("composer.json already exists here. Pass --force to replace it.");
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "{s} already exists here. Pass --force to replace it.",
+            .{rootfile.manifestName(env)},
+        ));
         return 1;
     }
 
@@ -274,6 +443,7 @@ pub fn init(
     });
     try out.append(allocator, '\n');
 
+    try ensureParentDir(allocator, io, target);
     try util.writeFileAtomic(io, target, out.items);
     prompt.ok(try std.fmt.allocPrint(allocator, "Wrote {s}", .{target}));
     prompt.raw(out.items);
@@ -318,14 +488,33 @@ fn splitAuthor(raw: []const u8) Author {
 
 // ── shared ────────────────────────────────────────────────────────────────────
 
-fn path_of(allocator: std.mem.Allocator, root_dir: []const u8) ![]const u8 {
-    return std.fs.path.join(allocator, &.{ root_dir, "composer.json" });
+/// Where a `config` run reads and writes: the root project's manifest, or the
+/// machine's `config.json` under `-g`.
+pub fn targetFor(allocator: std.mem.Allocator, env: ?*EnvMap, root_dir: []const u8, global: bool) !?Target {
+    if (!global) return .{
+        .path = try path_of(allocator, env, root_dir),
+        .name = rootfile.manifestName(env),
+        .base = root_dir,
+    };
+    const home = auth.composerHome(allocator, env) orelse {
+        prompt.err("$COMPOSER_HOME could not be determined — set COMPOSER_HOME or HOME.");
+        return null;
+    };
+    const path = try std.fs.path.join(allocator, &.{ home, "config.json" });
+    return .{ .path = path, .name = path, .global = true, .base = home };
 }
 
-fn read(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) !?[]const u8 {
-    const path = try path_of(allocator, root_dir);
-    return Dir.cwd().readFileAlloc(io, path, allocator, .limited(8 * 1024 * 1024)) catch {
-        prompt.err("No composer.json here.");
+/// The ROOT manifest's path — `$COMPOSER` names it. Every function in this
+/// file reads and writes the root project's own manifest and no other.
+fn path_of(allocator: std.mem.Allocator, env: ?*EnvMap, root_dir: []const u8) ![]const u8 {
+    return rootfile.manifestPath(allocator, env, root_dir);
+}
+
+fn read(allocator: std.mem.Allocator, io: Io, t: Target) !?[]const u8 {
+    return Dir.cwd().readFileAlloc(io, t.path, allocator, .limited(8 * 1024 * 1024)) catch {
+        // A machine with no config.json yet has no settings, which is not an error.
+        if (t.global) return try allocator.dupe(u8, "{}");
+        prompt.err(try std.fmt.allocPrint(allocator, "No {s} here.", .{t.name}));
         return null;
     };
 }

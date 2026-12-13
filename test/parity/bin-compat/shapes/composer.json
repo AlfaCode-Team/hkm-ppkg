@@ -1,0 +1,44 @@
+{
+    "name": "acme/app",
+    "description": "bin launcher parity fixture",
+    "license": "MIT",
+    "repositories": [
+        {
+            "type": "path",
+            "url": "pkgs/tool"
+        },
+        {
+            "type": "path",
+            "url": "pkgs/baretool"
+        },
+        {
+            "type": "path",
+            "url": "pkgs/shtool"
+        },
+        {
+            "type": "path",
+            "url": "pkgs/nodetool"
+        },
+        {
+            "type": "path",
+            "url": "pkgs/nested"
+        },
+        {
+            "type": "path",
+            "url": "pkgs/wintool"
+        },
+        {
+            "type": "path",
+            "url": "pkgs/unsafe"
+        }
+    ],
+    "require": {
+        "acme/tool": "1.0.0",
+        "acme/baretool": "1.0.0",
+        "acme/shtool": "1.0.0",
+        "acme/nodetool": "1.0.0",
+        "acme/nested": "1.0.0",
+        "acme/wintool": "1.0.0",
+        "acme/unsafe": "1.0.0"
+    }
+}

@@ -144,9 +144,12 @@ const Global = struct {
     profile: bool = false,
     /// `--no-cache` — do not read or write the download/metadata cache.
     no_cache: bool = false,
-    /// `--no-plugins` — accepted and INERT: nothing here loads a composer
-    /// plugin, so the flag already describes this tool's behaviour. Accepting
-    /// it matters because build scripts pass it unconditionally.
+    /// `--no-plugins` — do not run composer plugins.
+    ///
+    /// This was accepted and INERT for as long as nothing here could load one.
+    /// It is now honoured by `install` and `update`, which are the commands
+    /// that run plugins; every other command ignores it because none of them
+    /// did anything with a plugin in the first place.
     no_plugins: bool = false,
     /// `--ansi` / `--no-ansi`.
     ansi: ?bool = null,
@@ -321,6 +324,26 @@ fn takeIgnorePlatform(
 }
 
 fn dispatch(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []const u8) !u8 {
+    // `$COMPOSER` naming a directory is Composer's one refusal around the
+    // variable, and it refuses from `Factory::getComposerFile` itself — before
+    // any command can act. Refused here for the same reason: `COMPOSER=config`
+    // against a project that has a `config/` directory would otherwise be
+    // reported as a project with no manifest, and the variable is the one
+    // thing the reader of that message would not think to check.
+    //
+    // Before the usage text and before `--version`, both of which Composer
+    // also refuses with this variable set (recorded: exit 1 from `composer`,
+    // `composer --version`, `composer about` and `composer help`).
+    //
+    // Evaluated against the working directory, which is where Composer
+    // evaluates it (`--working-dir` chdirs before the variable is read). A
+    // positional path given to a command is not consulted here; `compat`
+    // checks the directory it was pointed at.
+    if (ppkg.rootfile.namesDirectory(allocator, io, env, ".")) {
+        report.err(ppkg.rootfile.directoryRefusal(allocator, env));
+        return 1;
+    }
+
     // `args` begins at the command word — or at global flags standing before
     // it. Composer takes `composer -d app install` as readily as `composer
     // install -d app`, and wrapper scripts write the first form, so those flags
@@ -491,7 +514,7 @@ fn route(allocator: std.mem.Allocator, io: Io, env: *EnvMap, sub: []const u8, re
         return 0;
     }
     if (eq(sub, "show")) {
-        return try inspectCmd(allocator, io, env, rest, .show);
+        return try showCmd(allocator, io, env, rest);
     }
     if (eq(sub, "why") or eq(sub, "depends")) {
         return try inspectCmd(allocator, io, env, rest, .why);
@@ -500,7 +523,7 @@ fn route(allocator: std.mem.Allocator, io: Io, env: *EnvMap, sub: []const u8, re
         return try inspectCmd(allocator, io, env, rest, .licenses);
     }
     if (eq(sub, "validate")) {
-        return try inspectCmd(allocator, io, env, rest, .validate);
+        return try validateCmd(allocator, io, env, rest);
     }
     if (eq(sub, "help") or eq(sub, "--help") or eq(sub, "-h")) {
         usage();
@@ -510,12 +533,31 @@ fn route(allocator: std.mem.Allocator, io: Io, env: *EnvMap, sub: []const u8, re
     return null;
 }
 
+/// Symfony's refusal, and Composer's exit status for it: an exception, exit 1.
+fn conflictingDevFlags() u8 {
+    report.err("You can not use both --no-dev and --dev as they conflict with each other.");
+    return 1;
+}
+
+/// The default dev mode of `dump-autoload` with no flag: the `dev` key of the last
+/// install's installed.json (`AutoloadGenerator::dump`), false when the key or the
+/// file is absent.
+fn lastInstallWasDev(allocator: std.mem.Allocator, io: Io, vendor_dir: []const u8) bool {
+    const path = std.fs.path.join(allocator, &.{ vendor_dir, "composer", "installed.json" }) catch return false;
+    const src = Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024 * 1024)) catch return false;
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, src, .{}) catch return false;
+    if (parsed != .object) return false;
+    const v = parsed.object.get("dev") orelse return false;
+    return v == .bool and v.bool;
+}
+
 fn autoloadCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []const []const u8) !u8 {
     var g: Global = .{};
     const args = try takeGlobals(allocator, args_in, &g);
 
     var target: []const u8 = ".";
-    var dev = true;
+    // null = no flag: Composer infers it from the last install (see lastInstallWasDev).
+    var dev: ?bool = null;
     var optimize = false;
     var check = false;
     var authoritative = false;
@@ -527,8 +569,10 @@ fn autoloadCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []co
     while (i < args.len) : (i += 1) {
         const a = args[i];
         if (eq(a, "--no-dev")) {
+            if (dev == true) return conflictingDevFlags();
             dev = false;
         } else if (eq(a, "--dev")) {
+            if (dev == false) return conflictingDevFlags();
             dev = true;
         } else if (eq(a, "-o") or eq(a, "--optimize") or eq(a, "--optimize-autoloader")) {
             optimize = true;
@@ -562,8 +606,12 @@ fn autoloadCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []co
 
     const root_dir = try util.absPath(allocator, env, targetDir(g, target));
 
-    const root = (try manifest.read(allocator, io, root_dir)) orelse {
-        report.err(try std.fmt.allocPrint(allocator, "No composer.json in {s}.", .{root_dir}));
+    const root = (try manifest.readRoot(allocator, io, env, root_dir)) orelse {
+        report.err(try std.fmt.allocPrint(
+            allocator,
+            "No {s} in {s}.",
+            .{ ppkg.rootfile.manifestName(env), root_dir },
+        ));
         return 1;
     };
 
@@ -588,12 +636,45 @@ fn autoloadCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []co
 
     const cfg = ppkg.settings.load(allocator, io, env, root_dir);
 
+    // `config.strict-psr-autoloader` is read by dump-autoload as `flag || config`
+    // (DumpAutoloadCommand.php:80), so it turns this check on as the flag does.
+    if (cfg.strictPsrAutoloader()) strict_psr = true;
+
+    // The same refusal `install` prints, named by package. Composer refuses
+    // target-dir with a psr-4 root at dump-autoload and exits 1.
+    if (try autoload.psrRefusal(allocator, installed)) |msg| {
+        report.err(msg);
+        return 1;
+    }
+
+    // MEASURED against Composer 2.11.2: `dump-autoload --strict-psr` without an
+    // optimized autoloader is REFUSED outright (DumpAutoloadCommand, exit 1,
+    // "--strict-psr mode only works with optimized autoloader"). ppkg's scan does
+    // not need the optimized pass, so it runs and answers — which is a divergence
+    // in the lenient direction, and the kind that bites in CI: the same step
+    // passes here and fails under composer. Warned rather than refused, because
+    // refusing would delete a check that genuinely works; the same choice the
+    // constraint-leniency finding makes.
+    //
+    // The condition is the EFFECTIVE value, not the flag: `config.optimize-autoloader`
+    // and `config.classmap-authoritative` each satisfy Composer on their own with no
+    // `-o` on the command line. Both were measured; neither was inferred.
+    if (strict_psr and !(optimize or cfg.optimizeAutoloader() or cfg.classmapAuthoritative())) {
+        report.warn("--strict-psr (or config.strict-psr-autoloader) without -o: composer refuses this combination (\"--strict-psr mode only works with optimized autoloader\") and exits 1. This package runs the check anyway, so the same command passes here and fails under composer. Add -o or -a, or set config.optimize-autoloader.");
+    }
+
     const started = std.Io.Timestamp.now(io, .awake);
     const plan = try autoload.plan(allocator, io, lay, root, installed, .{
-        .dev = dev,
+        .dev = dev orelse lastInstallWasDev(allocator, io, vendor_dir),
         .optimize = optimize or cfg.optimizeAutoloader(),
         .suffix = cfg.autoloaderSuffix(),
+        .lock_name = try ppkg.rootfile.lockName(allocator, env),
     });
+    // Composer fails dump-autoload outright on these (exit 1), so nothing is written.
+    if (plan.refusal) |msg| {
+        report.err(msg);
+        return 1;
+    }
     const elapsed_ms = started.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds();
 
     report.item("packages", try std.fmt.allocPrint(allocator, "{d}", .{installed.len}));
@@ -615,7 +696,23 @@ fn autoloadCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []co
     }
 
     if (strict_psr) {
-        const violations = try autoload.strictPsrViolations(allocator, io, plan, lay.root, vendor_dir);
+        // `strictPsrScan`, not `strictPsrViolations`: the scan keeps an
+        // unreadable folder as DATA, so it can be reported with the path that
+        // caused it. The list-only form raises `error.UnreadableFolder`, which
+        // a bare `try` here would turn into an unhandled error with no path in
+        // it — the thing the user needs in order to fix it.
+        const psr = try autoload.strictPsrScan(allocator, io, plan, lay.root, vendor_dir);
+        if (psr.unreadable) |f| {
+            // `is_file` tells the two apart, and they are different mistakes:
+            // a file with the wrong mode, or a directory with no +x.
+            report.err(try std.fmt.allocPrint(
+                allocator,
+                "Could not read {s} \"{s}\" for --strict-psr: {s}.",
+                .{ if (f.is_file) "file" else "folder", f.path, @errorName(f.err) },
+            ));
+            return 1;
+        }
+        const violations = psr.violations;
         if (violations.len > 0) {
             report.blank();
             // Composer's wording, because it is the message people search
@@ -654,6 +751,7 @@ fn autoloadCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []co
             null,
         .use_include_path = cfg.useIncludePath(),
         .prepend = cfg.prependAutoloader(),
+        .target_loader = plan.root_target,
     });
     if (status == .failed) {
         report.err("The loader could not be written. Check the vendor directory is writable.");
@@ -666,20 +764,128 @@ fn autoloadCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []co
     return 0;
 }
 
-/// Compare generated output against the files currently on disk.
+/// `ppkg validate [--check-lock] [--no-check-lock] [--strict] [--no-check-publish]
+/// [--no-check-all] [--no-check-version] [<dir>]`.
 ///
-/// Reports per file rather than as one verdict, because the interesting failure
-/// is "the classmap matches but files/ does not" — which localises the bug to
-/// one emitter instead of to "the generator".
+/// Its own parser, because its flags are Composer's and two of them change the
+/// exit code: `--strict` makes warnings fail, and `--check-lock` /
+/// `--no-check-lock` decide whether a stale lock is an error or a warning.
+fn validateCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []const u8) !u8 {
+    var target: []const u8 = ".";
+    var opts: inspect.ValidateOptions = .{};
+    var options_done = false;
+
+    for (args) |a| {
+        if (!options_done and eq(a, "--")) {
+            options_done = true;
+            continue;
+        }
+        if (!options_done and std.mem.startsWith(u8, a, "-") and a.len > 1) {
+            if (eq(a, "--check-lock")) {
+                opts.check_lock = true;
+            } else if (eq(a, "--no-check-lock")) {
+                opts.no_check_lock = true;
+            } else if (eq(a, "--strict")) {
+                opts.strict = true;
+            } else if (eq(a, "--no-check-publish")) {
+                opts.no_check_publish = true;
+            } else if (eq(a, "--no-check-all") or eq(a, "--no-check-version")) {
+                // Switch off checks that ppkg does not run in the first place;
+                // the output says so on every run, so nothing is hidden here.
+            } else if (eq(a, "-A") or eq(a, "--with-dependencies")) {
+                report.err("validate -A is not implemented: ppkg checks the project's own manifest and lock. Run `composer validate` inside each dependency.");
+                return 2;
+            } else {
+                report.err(try std.fmt.allocPrint(allocator, "Unknown option '{s}'.", .{a}));
+                return 2;
+            }
+            continue;
+        }
+        // A file argument is Composer's `[<file>]`. ppkg validates a project
+        // directory, so a file is refused rather than the directory beside it
+        // being checked in its place.
+        if (util.fileExists(io, a) and !util.dirExists(std.Io.Dir.cwd(), io, a)) {
+            report.err(try std.fmt.allocPrint(allocator, "validate takes a project directory, not a file: '{s}'.", .{a}));
+            return 2;
+        }
+        target = a;
+    }
+
+    const root_dir = try util.absPath(allocator, env, target);
+    return inspect.validate(allocator, io, env, root_dir, opts);
+}
+
 fn outdatedCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []const u8) !u8 {
     var target: []const u8 = ".";
     var opts: inspect.OutdatedOptions = .{};
+    var ignores: std.ArrayList([]const u8) = .empty;
+    var format: []const u8 = "text";
+    var refused: ?[]const u8 = null;
+    var filters: u8 = 0;
+    var cooldown_text: ?[]const u8 = null;
 
-    for (args) |a| {
-        if (eq(a, "--constrained") or eq(a, "-c")) {
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        const base = if (std.mem.indexOfScalar(u8, a, '=')) |at| a[0..at] else a;
+        const inline_value: ?[]const u8 = if (std.mem.indexOfScalar(u8, a, '=')) |at| a[at + 1 ..] else null;
+        if (eq(base, "--constrained") or eq(base, "-c")) {
             opts.constrained_only = true;
-        } else if (eq(a, "--with-dev-branches")) {
+        } else if (eq(base, "--with-dev-branches")) {
             opts.with_dev = true;
+        } else if (eq(base, "--locked")) {
+            opts.locked = true;
+        } else if (eq(base, "--no-dev")) {
+            opts.no_dev = true;
+        } else if (eq(base, "-D") or eq(base, "--direct")) {
+            opts.direct = true;
+        } else if (eq(base, "-a") or eq(base, "--all")) {
+            opts.all = true;
+        } else if (eq(base, "-o") or eq(base, "--outdated")) {
+            // Composer's default for `outdated`; accepted as the default it is.
+        } else if (eq(base, "--strict")) {
+            opts.strict = true;
+        } else if (eq(base, "-M") or eq(base, "--major-only")) {
+            opts.major_only = true;
+            filters += 1;
+        } else if (eq(base, "-m") or eq(base, "--minor-only")) {
+            opts.minor_only = true;
+            filters += 1;
+        } else if (eq(base, "-p") or eq(base, "--patch-only")) {
+            opts.patch_only = true;
+            filters += 1;
+        } else if (eq(base, "--ignore")) {
+            const v = inline_value orelse blk: {
+                i += 1;
+                if (i >= args.len) {
+                    report.err("Option --ignore requires a value.");
+                    return 2;
+                }
+                break :blk args[i];
+            };
+            try ignores.append(allocator, v);
+        } else if (eq(base, "--cooldown-period")) {
+            cooldown_text = inline_value orelse blk: {
+                i += 1;
+                if (i >= args.len) {
+                    report.err("Option --cooldown-period requires a value.");
+                    return 2;
+                }
+                break :blk args[i];
+            };
+        } else if (eq(base, "-f") or eq(base, "--format")) {
+            format = inline_value orelse blk: {
+                i += 1;
+                if (i >= args.len) {
+                    report.err("Option --format requires a value.");
+                    return 2;
+                }
+                break :blk args[i];
+            };
+        } else if (std.mem.startsWith(u8, a, "-f") and a.len > 2 and a[1] != '-') {
+            format = a[2..];
+        } else if (eq(base, "-A") or eq(base, "--sort-by-age") or eq(base, "--ignore-platform-req") or eq(base, "--ignore-platform-reqs")) {
+            if (refused == null) refused = base;
         } else if (std.mem.startsWith(u8, a, "-")) {
             report.err(try std.fmt.allocPrint(allocator, "Unknown option '{s}'.", .{a}));
             return 2;
@@ -688,10 +894,44 @@ fn outdatedCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const
         }
     }
 
+    // Composer's order: the format, then the one-of-three filter rule, then the cooldown value.
+    if (!eq(format, "text") and !eq(format, "json")) {
+        report.err(try std.fmt.allocPrint(allocator, "Unsupported format \"{s}\". See help for supported formats.", .{format}));
+        return 1;
+    }
+    opts.json = eq(format, "json");
+    if (filters > 1) {
+        report.err("Only one of --major-only, --minor-only or --patch-only can be used at once");
+        return 1;
+    }
+    if (cooldown_text) |text| {
+        opts.cooldown_override = true;
+        const secs = ppkg.policy.parseDurationText(text) catch null;
+        if (secs == null) {
+            report.err(try std.fmt.allocPrint(
+                allocator,
+                "Invalid --cooldown-period value \"{s}\", use an integer number of seconds or a duration like \"7 days\".",
+                .{text},
+            ));
+            return 1;
+        }
+        opts.cooldown_seconds = secs.?;
+    }
+    if (refused) |flag| {
+        report.err(try std.fmt.allocPrint(
+            allocator,
+            "`outdated {s}` is not implemented in ppkg yet. It is refused, not ignored, because the answer it would give would differ.",
+            .{flag},
+        ));
+        return 2;
+    }
+    opts.ignore = ignores.items;
+
     const root_dir = try util.absPath(allocator, env, target);
     return inspect.outdated(allocator, io, env, root_dir, opts) catch |e| {
         report.err(switch (e) {
             error.NoInstalledJson => "No vendor/composer/installed.json — nothing is installed here yet.",
+            error.NoLockFile => "The lock file is missing, so --locked has nothing to read.",
             else => "The comparison could not be produced.",
         });
         return 1;
@@ -724,7 +964,149 @@ fn resolveCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const 
     return resolver.command(allocator, io, env, try util.absPath(allocator, env, target), opts);
 }
 
-const Report = enum { show, why, licenses, validate };
+const Report = enum { why, licenses };
+
+/// `ppkg show [package [version]]`. Every switch Composer's `show` takes is
+/// either implemented here or refused by name: a refused switch that were
+/// silently accepted would answer a different question with confidence.
+fn showCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []const u8) !u8 {
+    var target: []const u8 = ".";
+    var positional: std.ArrayList([]const u8) = .empty;
+    var opts: inspect.ShowOptions = .{};
+    var self = false;
+    var installed_flag = false;
+    var format: []const u8 = "text";
+    var refused: ?[]const u8 = null;
+    var only_positional = false;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (!only_positional and eq(a, "--")) {
+            only_positional = true;
+            continue;
+        }
+        if (only_positional or a.len < 2 or a[0] != '-') {
+            if (util.dirExists(std.Io.Dir.cwd(), io, a)) {
+                target = a;
+            } else {
+                try positional.append(allocator, a);
+            }
+            continue;
+        }
+
+        const base = if (std.mem.indexOfScalar(u8, a, '=')) |at| a[0..at] else a;
+        if (eq(base, "--locked")) {
+            opts.scope.locked = true;
+        } else if (eq(base, "--no-dev")) {
+            opts.scope.no_dev = true;
+        } else if (eq(base, "-N") or eq(base, "--name-only")) {
+            opts.name_only = true;
+        } else if (eq(base, "-P") or eq(base, "--path")) {
+            opts.path = true;
+        } else if (eq(base, "-D") or eq(base, "--direct")) {
+            opts.direct = true;
+        } else if (eq(base, "-s") or eq(base, "--self")) {
+            self = true;
+        } else if (eq(base, "-i") or eq(base, "--installed")) {
+            installed_flag = true;
+        } else if (eq(base, "-f") or eq(base, "--format")) {
+            if (std.mem.indexOfScalar(u8, a, '=')) |at| {
+                format = a[at + 1 ..];
+            } else {
+                i += 1;
+                if (i >= args.len) {
+                    report.err("Option --format requires a value.");
+                    return 2;
+                }
+                format = args[i];
+            }
+        } else if (std.mem.startsWith(u8, a, "-f") and a.len > 2 and a[1] != '-') {
+            format = a[2..];
+        } else if (showRefusal(base)) {
+            if (refused == null) refused = base;
+        } else {
+            report.err(try std.fmt.allocPrint(allocator, "Unknown option '{s}'.", .{a}));
+            return 2;
+        }
+    }
+
+    // Composer's own order: its deprecation notice first, then the format,
+    // then the `--direct` combinations, then everything it would have run.
+    if (installed_flag and !self) {
+        report.warn("You are using the deprecated option \"installed\". Only installed packages are shown by default now. The --all option can be used to show all packages.");
+    }
+    if (!eq(format, "text") and !eq(format, "json")) {
+        report.err(try std.fmt.allocPrint(allocator, "Unsupported format \"{s}\". See help for supported formats.", .{format}));
+        return 1;
+    }
+    opts.json = eq(format, "json");
+
+    if (opts.direct and refused != null and
+        (eq(refused.?, "--all") or eq(refused.?, "-a") or eq(refused.?, "--available") or eq(refused.?, "-p") or eq(refused.?, "--platform")))
+    {
+        report.err("The --direct (-D) option is not usable in combination with --all, --platform (-p) or --available (-a)");
+        return 1;
+    }
+
+    if (positional.items.len > 2) {
+        report.err("show takes a package name and a version constraint, and nothing more.");
+        return 1;
+    }
+    const package = if (positional.items.len > 0) positional.items[0] else "";
+    const version = if (positional.items.len > 1) positional.items[1] else "";
+
+    if (self) {
+        if (installed_flag or opts.scope.locked or refused != null) {
+            report.err("`show --self` is implemented only as `show --self --name-only` in ppkg; combine it with neither --installed, --locked nor the refused switches.");
+            return 2;
+        }
+        if (opts.name_only) {
+            const root_dir = try util.absPath(allocator, env, target);
+            report.raw(try inspect.rootName(allocator, io, env, root_dir));
+            return 0;
+        }
+        if (package.len > 0) {
+            report.err("You cannot use --self together with a package name");
+            return 1;
+        }
+        report.err("`show --self` without --name-only (the root detail view) is not implemented in ppkg.");
+        return 2;
+    }
+
+    if (refused) |flag| {
+        report.err(try std.fmt.allocPrint(
+            allocator,
+            "`show {s}` is not implemented in ppkg yet. It is refused, not ignored, because the answer it would give would differ.",
+            .{flag},
+        ));
+        return 2;
+    }
+
+    const root_dir = try util.absPath(allocator, env, target);
+    return inspect.show(allocator, io, env, root_dir, package, version, opts) catch |e| {
+        switch (e) {
+            error.NoInstalledJson => report.err("No vendor/composer/installed.json — nothing is installed here yet."),
+            error.MalformedInstalled => report.err("vendor/composer/installed.json could not be parsed."),
+            else => return reportLocked(allocator, env, e),
+        }
+        return 1;
+    };
+}
+
+/// The `show` switches ppkg does not implement yet. Returns true for a switch
+/// that must be refused, so it is never accepted and then ignored.
+fn showRefusal(base: []const u8) bool {
+    const refused = [_][]const u8{
+        "--all",        "-a",                    "--available",            "-p",            "--platform",
+        "-t",           "--tree",                "-l",                     "--latest",      "-o",
+        "--outdated",   "--ignore",              "-M",                     "--major-only",  "-m",
+        "--minor-only", "--patch-only",          "-A",                     "--sort-by-age", "--cooldown-period",
+        "--strict",     "--ignore-platform-req", "--ignore-platform-reqs",
+    };
+    for (refused) |r| if (eq(base, r)) return true;
+    return false;
+}
 
 /// The read-only reports. They share argument handling because they share the
 /// same shape: an optional project path, and for `why` a required package name.
@@ -737,8 +1119,19 @@ fn inspectCmd(
 ) !u8 {
     var target: []const u8 = ".";
     var subject: []const u8 = "";
+    var scope: inspect.Scope = .{};
 
     for (args) |a| {
+        // `--locked` reads composer.lock: Composer's flag on show, licenses, depends
+        // and prohibits. `--no-dev` drops require-dev, which only show and licenses take.
+        if (eq(a, "--locked")) {
+            scope.locked = true;
+            continue;
+        }
+        if (eq(a, "--no-dev") and which == .licenses) {
+            scope.no_dev = true;
+            continue;
+        }
         if (std.mem.startsWith(u8, a, "-")) {
             report.err(try std.fmt.allocPrint(allocator, "Unknown option '{s}'.", .{a}));
             return 2;
@@ -762,16 +1155,14 @@ fn inspectCmd(
     }
 
     return switch (which) {
-        .show => inspect.show(allocator, io, root_dir, subject),
-        .why => inspect.why(allocator, io, root_dir, subject),
-        .licenses => inspect.licenses(allocator, io, root_dir),
-        .validate => inspect.validate(allocator, io, root_dir),
+        .why => inspect.why(allocator, io, env, root_dir, subject, scope),
+        .licenses => inspect.licenses(allocator, io, env, root_dir, scope),
     } catch |e| {
-        report.err(switch (e) {
-            error.NoInstalledJson => "No vendor/composer/installed.json — nothing is installed here yet.",
-            error.MalformedInstalled => "vendor/composer/installed.json could not be parsed.",
-            else => "The report could not be produced.",
-        });
+        switch (e) {
+            error.NoInstalledJson => report.err("No vendor/composer/installed.json — nothing is installed here yet."),
+            error.MalformedInstalled => report.err("vendor/composer/installed.json could not be parsed."),
+            else => return reportLocked(allocator, env, e),
+        }
         return 1;
     };
 }
@@ -843,6 +1234,11 @@ fn installCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []con
             opts.force = true;
         } else if (eq(a, "--ignore-unsupported")) {
             opts.ignore_unsupported = true;
+        } else if (eq(a, "--no-blocking") or eq(a, "--no-security-blocking")) {
+            // The two switches Composer's `install` defines. `--no-cooldown`
+            // is not one of them: install never reads the cooldown, so it is
+            // refused as an unknown option like any other.
+            opts.policy.no_blocking = true;
         } else if (eq(a, "--no-scripts")) {
             no_scripts = true;
         } else if (std.mem.startsWith(u8, a, "-")) {
@@ -854,6 +1250,12 @@ fn installCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []con
     }
     opts.scripts = scriptOptions(env, no_scripts);
     opts.ignore_platform = .{ .all = ignore_all, .names = ignore_names.items };
+    // Both are global flags, and both now reach the installer: `--no-plugins`
+    // because it finally has something to suppress, and the verbosity because a
+    // plugin's own `IOInterface::isVerbose()` has to agree with ppkg's.
+    opts.no_plugins = g.no_plugins;
+    opts.verbose = g.verbosity > 0;
+    opts.trace = g.verbosity >= 3;
     if (g.no_cache) ppkg.fetch.bypass_cache = true;
 
     const root_dir = try util.absPath(allocator, env, targetDir(g, target));
@@ -864,16 +1266,37 @@ fn installCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []con
         report.warn("Platform requirements are being ignored; this tree may not run on this machine.");
     }
 
+    // `install` is one of the two commands Composer enforces the strict check in.
+    opts.enforce_strict_psr = true;
     const started = std.Io.Timestamp.now(io, .awake);
+    const lname = try ppkg.rootfile.lockName(allocator, env);
     const summary = installer.run(allocator, io, env, root_dir, opts) catch |e| {
+        // `install.zig` has already printed which locked packages `config.policy`
+        // refused and why, so a second, vaguer line would read as a different
+        // failure. The code is 2, MEASURED against Composer 2.11.2 on a lock
+        // naming a package its malware list flags: `composer install` exits 2
+        // there (the lock "does not contain a compatible set of packages"),
+        // while a compat refusal exits 1 and a failed pre-install hook exits 3.
+        if (e == error.PolicyRefused) return 2;
         report.err(switch (e) {
-            lockfile.Error.NoLockFile => "No composer.lock here. This command installs a LOCKED set of packages; creating a lock means resolving versions, which is `composer update` for now.",
-            lockfile.Error.MalformedLock => "composer.lock could not be parsed.",
+            lockfile.Error.NoLockFile => try std.fmt.allocPrint(
+                allocator,
+                "No {s} here. This command installs a LOCKED set of packages; creating a lock means resolving versions, which is `ppkg update`.",
+                .{lname},
+            ),
+            lockfile.Error.MalformedLock => try std.fmt.allocPrint(allocator, "{s} could not be parsed.", .{lname}),
             else => "The install could not be completed.",
         });
         return 1;
     };
     const elapsed_ms = started.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds();
+
+    // A refusal or a failed pre-install hook is a run that installed nothing.
+    // It must exit non-zero: a green build with no vendor/ is the defect this
+    // guards. The hook's own code is kept, as Composer keeps its script's.
+    if (summary.refused or summary.exit_code != 0) {
+        return if (summary.exit_code != 0) summary.exit_code else 1;
+    }
 
     report.item("installed", try std.fmt.allocPrint(allocator, "{d}", .{summary.installed}));
     if (summary.linked > 0) report.item("linked", try std.fmt.allocPrint(allocator, "{d}  (path repositories)", .{summary.linked}));
@@ -919,6 +1342,11 @@ fn installCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []con
     return 0;
 }
 
+/// Compare generated output against the files currently on disk.
+///
+/// Reports per file rather than as one verdict, because the interesting failure
+/// is "the classmap matches but files/ does not" — which localises the bug to
+/// one emitter instead of to "the generator".
 fn compare(allocator: std.mem.Allocator, io: Io, vendor_dir: []const u8, plan: autoload.Plan) !usize {
     const dir = try std.fs.path.join(allocator, &.{ vendor_dir, "composer" });
     var differing: usize = 0;
@@ -1029,7 +1457,7 @@ fn usage() void {
     report.item("-d, --working-dir DIR", "act on this project rather than the current directory");
     report.item("--no-cache", "neither read nor write the download cache");
     report.item("--ansi, --no-ansi", "force colour on or off");
-    report.item("--no-plugins", "accepted and inert — no composer plugin is ever loaded");
+    report.item("--no-plugins", "do not run composer plugins (install, update)");
     report.section("Options");
     report.item("--no-dev", "autoload: skip autoload-dev rules");
     report.item("-o, --optimize", "autoload: scan psr-4 roots into the classmap");
@@ -1112,29 +1540,31 @@ fn contentHashCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []co
     }
 
     const root_dir = try util.absPath(allocator, env, target);
-    const json_path = try std.fs.path.join(allocator, &.{ root_dir, "composer.json" });
+    const mname = ppkg.rootfile.manifestName(env);
+    const lname = try ppkg.rootfile.lockName(allocator, env);
+    const json_path = try ppkg.rootfile.manifestPath(allocator, env, root_dir);
 
     const source = Dir.cwd().readFileAlloc(io, json_path, allocator, .limited(8 * 1024 * 1024)) catch {
-        report.err("No composer.json here.");
+        report.err(try std.fmt.allocPrint(allocator, "No {s} here.", .{mname}));
         return 1;
     };
 
     report.intro("ppkg content-hash");
 
     const computed = ppkg.contenthash.of(allocator, source) catch {
-        report.err("composer.json could not be parsed.");
+        report.err(try std.fmt.allocPrint(allocator, "{s} could not be parsed.", .{mname}));
         return 1;
     };
     report.item("computed", computed);
 
-    const lock_path = try std.fs.path.join(allocator, &.{ root_dir, "composer.lock" });
+    const lock_path = try ppkg.rootfile.lockPath(allocator, env, root_dir);
     const lock_src = Dir.cwd().readFileAlloc(io, lock_path, allocator, .limited(64 * 1024 * 1024)) catch {
-        report.outro("no composer.lock to compare against");
+        report.outro(try std.fmt.allocPrint(allocator, "no {s} to compare against", .{lname}));
         return 0;
     };
 
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, lock_src, .{}) catch {
-        report.err("composer.lock could not be parsed.");
+        report.err(try std.fmt.allocPrint(allocator, "{s} could not be parsed.", .{lname}));
         return 1;
     };
     const recorded = blk: {
@@ -1144,20 +1574,20 @@ fn contentHashCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []co
     };
 
     if (recorded.len == 0) {
-        report.warn("composer.lock records no content-hash.");
+        report.warn(try std.fmt.allocPrint(allocator, "{s} records no content-hash.", .{lname}));
         return 0;
     }
 
-    report.item("in composer.lock", recorded);
+    report.item(try std.fmt.allocPrint(allocator, "in {s}", .{lname}), recorded);
     report.blank();
 
     if (std.mem.eql(u8, recorded, computed)) {
-        report.ok("The lock is current with composer.json.");
+        report.ok(try std.fmt.allocPrint(allocator, "The lock is current with {s}.", .{mname}));
         report.outro("match");
         return 0;
     }
 
-    report.warn("composer.json has changed since the lock was written.");
+    report.warn(try std.fmt.allocPrint(allocator, "{s} has changed since the lock was written.", .{mname}));
     report.outro("differs");
     return 1;
 }
@@ -1193,17 +1623,18 @@ fn lockCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []c
     }
 
     const root_dir = try util.absPath(allocator, env, target);
-    const path = try std.fs.path.join(allocator, &.{ root_dir, "composer.lock" });
+    const lname = try ppkg.rootfile.lockName(allocator, env);
+    const path = try ppkg.rootfile.lockPath(allocator, env, root_dir);
 
     const source = Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024 * 1024)) catch {
-        report.err("No composer.lock here.");
+        report.err(try std.fmt.allocPrint(allocator, "No {s} here.", .{lname}));
         return 1;
     };
 
     report.intro("ppkg lock --check");
 
     const rendered = ppkg.lockwrite.reRender(allocator, source) catch {
-        report.err("composer.lock could not be parsed.");
+        report.err(try std.fmt.allocPrint(allocator, "{s} could not be parsed.", .{lname}));
         return 1;
     };
 
@@ -1329,6 +1760,20 @@ fn updateCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []cons
         return 2;
     }
     const root_dir = try util.absPath(allocator, env, targetDir(g, target));
+    // Composer's UpdateCommand refuses the strict check without an optimized
+    // autoloader before it resolves anything (UpdateCommand.php:268), so the
+    // lock is not rewritten. ppkg's update has no -o flag, so only the config
+    // keys can satisfy the condition.
+    if (installer.strictPsrNeedsOptimize(ppkg.settings.load(allocator, io, env, root_dir), false, false)) {
+        report.err("--strict-psr-autoloader mode only works with optimized autoloader, use --optimize-autoloader or --classmap-authoritative if you want a strict return value.");
+        return 1;
+    }
+
+    // `post-update-cmd` belongs at the END of the whole run, after the
+    // autoloader. When an install follows, the install dispatches it; when
+    // `--no-install` means none does, `resolve` keeps it.
+    opts.post_update_script = no_install;
+
     const code = try resolver.command(allocator, io, env, root_dir, opts);
     if (code != 0 or opts.dry_run or !opts.write) return code;
 
@@ -1342,6 +1787,15 @@ fn updateCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []cons
         .scripts = opts.scripts,
         .ignore_unsupported = opts.ignore_unsupported,
         .ignore_platform = opts.ignore_platform,
+        // `update` is the other command Composer enforces the strict check in.
+        .enforce_strict_psr = true,
+        // The second half of an update: the install leg dispatches
+        // `post-update-cmd` and NOT the install pair, and the plugin host is
+        // raised `post-update-cmd` for the same reason.
+        .update = true,
+        .no_plugins = g.no_plugins,
+        .verbose = g.verbosity > 0,
+        .trace = g.verbosity >= 3,
     };
     const summary = installer.run(allocator, io, env, root_dir, install_opts) catch {
         report.err("The lock was written, but the install that follows it failed. Run `ppkg install`.");
@@ -1372,7 +1826,27 @@ fn simpleCmd(
     which: enum { status, suggests, fund, clear_cache },
 ) !u8 {
     var target: []const u8 = ".";
+    // `--no-scripts` is one of Composer's APPLICATION options, so it is accepted
+    // on every command, `status` included — MEASURED: `composer status
+    // --no-scripts` exits 0, while this command used to answer "Unknown option"
+    // and exit 2. It is parsed here rather than added to `Global`, because four
+    // commands already parse it themselves; making it global would shadow those
+    // and silently stop their `--no-scripts` from disabling anything.
+    var no_scripts = false;
     for (args) |a| {
+        // Composer's `clear-cache --gc` garbage-collects three directories, each
+        // with its own TTL and size cap (`cache-files-ttl`/`-maxsize`, `cache-ttl`,
+        // and a fixed 1 GiB for repo). ppkg keeps one cache with a different
+        // layout, so there is no GC that would make the same claim. Refused by
+        // name rather than left to the generic unknown-option error.
+        if (which == .clear_cache and eq(a, "--gc")) {
+            report.err("clear-cache --gc is not implemented, and is refused rather than run as a silent no-op. Composer's GC expires three cache directories by their own rules (cache-files-ttl with cache-files-maxsize for archives; cache-ttl for repository metadata; cache-ttl for VCS mirrors). ppkg keeps those roles in one cache root, and its install record (refs/) is kept there too; a GC needs a per-role policy this package has not written. `ppkg clear-cache` clears everything, including the install record.");
+            return 2;
+        }
+        if (eq(a, "--no-scripts")) {
+            no_scripts = true;
+            continue;
+        }
         if (std.mem.startsWith(u8, a, "-")) {
             report.err(try std.fmt.allocPrint(allocator, "Unknown option '{s}'.", .{a}));
             return 2;
@@ -1389,9 +1863,11 @@ fn simpleCmd(
     });
 
     return switch (which) {
-        .status => ppkg.maintain.status(allocator, io, env, root_dir),
-        .suggests => inspect.suggests(allocator, io, root_dir),
-        .fund => inspect.fund(allocator, io, root_dir),
+        // `statusWithScripts`, so `pre-status-cmd` and `post-status-cmd` actually
+        // run. Declared-and-never-raised is the failure R3 names.
+        .status => ppkg.maintain.statusWithScripts(allocator, io, env, root_dir, scriptOptions(env, no_scripts)),
+        .suggests => inspect.suggests(allocator, io, env, root_dir),
+        .fund => inspect.fund(allocator, io, env, root_dir),
         .clear_cache => ppkg.maintain.clearCache(allocator, io, env, root_dir),
     } catch |e| reportRead(allocator, e);
 }
@@ -1406,12 +1882,15 @@ fn targetCmd(
 ) !u8 {
     var target: []const u8 = ".";
     var positional: std.ArrayList([]const u8) = .empty;
+    var locked = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
         if ((eq(a, "-d") or eq(a, "--working-dir")) and i + 1 < args.len) {
             i += 1;
             target = args[i];
+        } else if (eq(a, "--locked") and which == .prohibits) {
+            locked = true;
         } else if (std.mem.startsWith(u8, a, "-")) {
             report.err(try std.fmt.allocPrint(allocator, "Unknown option '{s}'.", .{a}));
             return 2;
@@ -1427,7 +1906,7 @@ fn targetCmd(
                 report.err("Usage: `ppkg home <package>`");
                 return 2;
             }
-            return inspect.home(allocator, io, root_dir, positional.items[0]) catch |e| reportRead(allocator, e);
+            return inspect.home(allocator, io, env, root_dir, positional.items[0]) catch |e| reportRead(allocator, e);
         },
         .prohibits => {
             if (positional.items.len < 2) {
@@ -1438,10 +1917,12 @@ fn targetCmd(
             return inspect.prohibits(
                 allocator,
                 io,
+                env,
                 root_dir,
                 positional.items[0],
                 positional.items[1],
-            ) catch |e| reportRead(allocator, e);
+                .{ .locked = locked },
+            ) catch |e| reportLocked(allocator, env, e);
         },
     }
 }
@@ -1484,7 +1965,7 @@ fn repositoryCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []
     report.intro("ppkg repository");
 
     if (eq(action, "list")) {
-        const entries = ppkg.repository.list(allocator, io, root_dir) catch |e| return reportRepo(allocator, e);
+        const entries = ppkg.repository.list(allocator, io, env, root_dir) catch |e| return reportRepo(allocator, env, e);
         for (entries) |entry| {
             report.item(
                 try std.fmt.allocPrint(allocator, "[{s}]", .{if (entry.name.len > 0) entry.name else "(unnamed)"}),
@@ -1509,14 +1990,15 @@ fn repositoryCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []
         ppkg.repository.add(
             allocator,
             io,
+            env,
             root_dir,
             rest[0],
             rest[1],
             if (rest.len > 2) rest[2] else null,
             placement,
-        ) catch |e| return reportRepo(allocator, e);
+        ) catch |e| return reportRepo(allocator, env, e);
         report.ok(try std.fmt.allocPrint(allocator, "{s} added.", .{rest[0]}));
-        report.outro("composer.json written");
+        report.outro(try std.fmt.allocPrint(allocator, "{s} written", .{ppkg.rootfile.manifestName(env)}));
         return 0;
     }
 
@@ -1525,9 +2007,9 @@ fn repositoryCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []
             report.err("Which repository? `repository remove <name>`.");
             return 2;
         }
-        ppkg.repository.remove(allocator, io, root_dir, rest[0]) catch |e| return reportRepo(allocator, e);
+        ppkg.repository.remove(allocator, io, env, root_dir, rest[0]) catch |e| return reportRepo(allocator, env, e);
         report.ok(try std.fmt.allocPrint(allocator, "{s} removed.", .{rest[0]}));
-        report.outro("composer.json written");
+        report.outro(try std.fmt.allocPrint(allocator, "{s} written", .{ppkg.rootfile.manifestName(env)}));
         return 0;
     }
 
@@ -1536,7 +2018,7 @@ fn repositoryCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []
             report.err("Which repository? `repository get-url <name>`.");
             return 2;
         }
-        const url = ppkg.repository.urlOf(allocator, io, root_dir, rest[0]) catch |e| return reportRepo(allocator, e);
+        const url = ppkg.repository.urlOf(allocator, io, env, root_dir, rest[0]) catch |e| return reportRepo(allocator, env, e);
         report.raw(url);
         return 0;
     }
@@ -1546,9 +2028,9 @@ fn repositoryCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []
             report.err("Usage: repository set-url <name> <url>.");
             return 2;
         }
-        ppkg.repository.setUrl(allocator, io, root_dir, rest[0], rest[1]) catch |e| return reportRepo(allocator, e);
+        ppkg.repository.setUrl(allocator, io, env, root_dir, rest[0], rest[1]) catch |e| return reportRepo(allocator, env, e);
         report.ok(try std.fmt.allocPrint(allocator, "{s} now points at {s}.", .{ rest[0], rest[1] }));
-        report.outro("composer.json written");
+        report.outro(try std.fmt.allocPrint(allocator, "{s} written", .{ppkg.rootfile.manifestName(env)}));
         return 0;
     }
 
@@ -1558,13 +2040,13 @@ fn repositoryCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []
             return 2;
         }
         const on = eq(action, "enable");
-        ppkg.repository.setEnabled(allocator, io, root_dir, rest[0], on) catch |e| return reportRepo(allocator, e);
+        ppkg.repository.setEnabled(allocator, io, env, root_dir, rest[0], on) catch |e| return reportRepo(allocator, env, e);
         report.ok(try std.fmt.allocPrint(
             allocator,
             "{s} {s}.",
             .{ rest[0], if (on) "enabled" else "disabled" },
         ));
-        report.outro("composer.json written");
+        report.outro(try std.fmt.allocPrint(allocator, "{s} written", .{ppkg.rootfile.manifestName(env)}));
         return 0;
     }
 
@@ -1576,10 +2058,11 @@ fn repositoryCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []
     return 2;
 }
 
-fn reportRepo(allocator: std.mem.Allocator, e: anyerror) u8 {
+fn reportRepo(allocator: std.mem.Allocator, env: *EnvMap, e: anyerror) u8 {
+    const mname = ppkg.rootfile.manifestName(env);
     report.err(switch (e) {
-        ppkg.repository.Error.NoManifest => "No composer.json here.",
-        ppkg.repository.Error.MalformedManifest => "composer.json could not be parsed.",
+        ppkg.repository.Error.NoManifest => std.fmt.allocPrint(allocator, "No {s} here.", .{mname}) catch "No manifest here.",
+        ppkg.repository.Error.MalformedManifest => std.fmt.allocPrint(allocator, "{s} could not be parsed.", .{mname}) catch "The manifest could not be parsed.",
         ppkg.repository.Error.NotFound => "No repository by that name is declared here.",
         ppkg.repository.Error.BadDefinition => "That definition is not a type plus a url, nor a JSON object.",
         else => std.fmt.allocPrint(allocator, "The repository list could not be updated ({s}).", .{@errorName(e)}) catch "failed",
@@ -1621,14 +2104,15 @@ fn policyCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []cons
     const kind = args[2];
     const url = args[3];
 
-    const path = try std.fs.path.join(allocator, &.{ root_dir, "composer.json" });
+    const mname = ppkg.rootfile.manifestName(env);
+    const path = try ppkg.rootfile.manifestPath(allocator, env, root_dir);
     const source = Dir.cwd().readFileAlloc(io, path, allocator, .limited(16 * 1024 * 1024)) catch {
-        report.err("No composer.json here.");
+        report.err(try std.fmt.allocPrint(allocator, "No {s} here.", .{mname}));
         return 1;
     };
 
     var doc = ppkg.jsonedit.Document.init(allocator, source) catch {
-        report.err("composer.json is not a JSON object.");
+        report.err(try std.fmt.allocPrint(allocator, "{s} is not a JSON object.", .{mname}));
         return 1;
     };
 
@@ -1674,7 +2158,7 @@ fn policyCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []cons
 
     report.ok(try std.fmt.allocPrint(allocator, "{s}: {s} source recorded.", .{ name, kind }));
     report.warn("Policies are RECORDED here, not ENFORCED: nothing fetches the document or refuses a package it forbids. Use composer for the check itself.");
-    report.outro("composer.json written");
+    report.outro(try std.fmt.allocPrint(allocator, "{s} written", .{ppkg.rootfile.manifestName(env)}));
     return 0;
 }
 
@@ -1788,6 +2272,24 @@ fn completionScript(allocator: std.mem.Allocator, shell: []const u8, words: []co
     return null;
 }
 
+/// `reportRead`, plus the two errors `--locked` can raise.
+fn reportLocked(allocator: std.mem.Allocator, env: *EnvMap, e: anyerror) !u8 {
+    switch (e) {
+        error.NoLockFile => report.err(try std.fmt.allocPrint(
+            allocator,
+            "A valid {s} and {s} are required to run this command with --locked.",
+            .{ ppkg.rootfile.manifestName(env), try ppkg.rootfile.lockName(allocator, env) },
+        )),
+        error.MalformedLock => report.err(try std.fmt.allocPrint(
+            allocator,
+            "{s} could not be parsed.",
+            .{try ppkg.rootfile.lockName(allocator, env)},
+        )),
+        else => return reportRead(allocator, e),
+    }
+    return 1;
+}
+
 fn reportRead(allocator: std.mem.Allocator, e: anyerror) u8 {
     report.err(switch (e) {
         error.NoInstalledJson => "No installed tree here — run `ppkg install` first.",
@@ -1799,9 +2301,11 @@ fn reportRead(allocator: std.mem.Allocator, e: anyerror) u8 {
 
 /// `ppkg config …`
 fn configCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []const u8) !u8 {
-    var target: []const u8 = ".";
+    var target_dir: []const u8 = ".";
     var do_list = false;
     var do_unset = false;
+    var global = false;
+    var flags: ppkg.config.Flags = .{};
     var positional: std.ArrayList([]const u8) = .empty;
 
     var i: usize = 0;
@@ -1811,9 +2315,19 @@ fn configCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const [
             do_list = true;
         } else if (eq(a, "--unset")) {
             do_unset = true;
+        } else if (eq(a, "--global") or eq(a, "-g")) {
+            global = true;
+        } else if (eq(a, "--json")) {
+            flags.json = true;
+        } else if (eq(a, "--merge")) {
+            flags.merge = true;
+        } else if (eq(a, "--absolute")) {
+            flags.absolute = true;
+        } else if (eq(a, "--source")) {
+            flags.source = true;
         } else if ((eq(a, "-d") or eq(a, "--working-dir")) and i + 1 < args.len) {
             i += 1;
-            target = args[i];
+            target_dir = args[i];
         } else if (std.mem.startsWith(u8, a, "-")) {
             report.err(try std.fmt.allocPrint(allocator, "Unknown option '{s}'.", .{a}));
             return 2;
@@ -1822,22 +2336,23 @@ fn configCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const [
         }
     }
 
-    const root_dir = try util.absPath(allocator, env, target);
+    const root_dir = try util.absPath(allocator, env, target_dir);
+    const t = (try ppkg.config.targetFor(allocator, env, root_dir, global)) orelse return 1;
 
     if (do_list or positional.items.len == 0) {
         report.intro("ppkg config");
-        return ppkg.config.list(allocator, io, root_dir);
+        return ppkg.config.list(allocator, io, t, flags);
     }
     if (do_unset) {
         report.intro("ppkg config");
-        return ppkg.config.unset(allocator, io, root_dir, positional.items[0]);
+        return ppkg.config.unset(allocator, io, t, positional.items[0]);
     }
     if (positional.items.len == 1) {
         // Bare value on stdout — no frame, so a shell can capture it.
-        return ppkg.config.get(allocator, io, root_dir, positional.items[0]);
+        return ppkg.config.get(allocator, io, t, flags, positional.items[0]);
     }
     report.intro("ppkg config");
-    return ppkg.config.set(allocator, io, root_dir, positional.items[0], positional.items[1]);
+    return ppkg.config.set(allocator, io, t, flags, positional.items[0], positional.items[1]);
 }
 
 /// `ppkg init --name vendor/package …`
@@ -1904,27 +2419,76 @@ fn initCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []c
 
     const root_dir = try util.absPath(allocator, env, target);
     report.intro("ppkg init");
-    return ppkg.config.init(allocator, io, root_dir, opts);
+    return ppkg.config.init(allocator, io, env, root_dir, opts);
 }
 
 /// `ppkg audit [path]`
 fn auditCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []const u8) !u8 {
     var target: []const u8 = ".";
     var opts: ppkg.advisory.Options = .{};
-    for (args) |a| {
-        if (eq(a, "--no-dev")) {
+    var format_text: []const u8 = "table";
+    var severities: std.ArrayList([]const u8) = .empty;
+    var abandoned_text: ?[]const u8 = null;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        const base = if (std.mem.indexOfScalar(u8, a, '=')) |at| a[0..at] else a;
+        const inline_value: ?[]const u8 = if (std.mem.indexOfScalar(u8, a, '=')) |at| a[at + 1 ..] else null;
+        // A value flag takes `--flag=v` or `--flag v`.
+        const takesValue = eq(base, "-f") or eq(base, "--format") or eq(base, "--ignore-severity") or eq(base, "--abandoned");
+        var value: []const u8 = "";
+        if (takesValue) {
+            value = inline_value orelse blk: {
+                i += 1;
+                if (i >= args.len) {
+                    report.err(try std.fmt.allocPrint(allocator, "Option {s} requires a value.", .{base}));
+                    return 2;
+                }
+                break :blk args[i];
+            };
+        }
+        if (eq(base, "--no-dev")) {
             opts.dev = false;
-        } else if (eq(a, "--advisory-only") or eq(a, "--no-fail")) {
-            opts.advisory_only = true;
+        } else if (eq(base, "--locked")) {
+            opts.locked = true;
+        } else if (eq(base, "-D") or eq(base, "--direct")) {
+            opts.direct = true;
+        } else if (eq(base, "-f") or eq(base, "--format")) {
+            format_text = value;
+        } else if (eq(base, "--ignore-severity")) {
+            try severities.append(allocator, value);
+        } else if (eq(base, "--abandoned")) {
+            abandoned_text = value;
+        } else if (eq(base, "--ignore-unreachable")) {
+            opts.ignore_unreachable = true;
         } else if (std.mem.startsWith(u8, a, "-")) {
-            report.err(try std.fmt.allocPrint(allocator, "Unknown option '{s}'.", .{a}));
-            return 2;
+            // Composer's Symfony refusal, and its exit status: `--no-fail` is not an
+            // audit option there, and ppkg used to accept it as an exit-0 override.
+            report.err(try std.fmt.allocPrint(allocator, "The \"{s}\" option does not exist.", .{base}));
+            return 1;
         } else {
             target = a;
         }
     }
+
+    // Composer's messages, and its exit status for them: an invalid value is an
+    // exception, which exits 1.
+    const format = ppkg.advisory.Format.of(format_text) orelse {
+        report.err("--format must be one of table, plain, json, summary.");
+        return 1;
+    };
+    opts.format = format;
+    if (abandoned_text) |v| {
+        opts.abandoned = std.meta.stringToEnum(ppkg.policy.Audit, v) orelse {
+            report.err("--abandoned must be one of ignore, report, fail.");
+            return 1;
+        };
+    }
+    opts.ignore_severity = severities.items;
+
     const root_dir = try util.absPath(allocator, env, target);
-    report.intro("ppkg audit");
+    if (format == .table) report.intro("ppkg audit");
     return ppkg.advisory.audit(allocator, io, env, root_dir, opts);
 }
 
@@ -1976,7 +2540,7 @@ fn bumpCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []c
     }
     const root_dir = try util.absPath(allocator, env, target);
     report.intro("ppkg bump");
-    return ppkg.maintain.bump(allocator, io, root_dir, opts);
+    return ppkg.maintain.bump(allocator, io, env, root_dir, opts);
 }
 
 /// `ppkg reinstall <pkg>…`
@@ -2050,6 +2614,12 @@ fn runScriptCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []cons
         const a = args[i];
         if (eq(a, "--list") or eq(a, "-l")) {
             list = true;
+        } else if (eq(a, "--timeout") or std.mem.startsWith(u8, a, "--timeout=")) {
+            // A real Composer option, so "Unknown option" would be a lie about
+            // the spelling rather than about the capability. MEASURED: `composer
+            // run-script test --timeout=5` exits 0 and runs the script.
+            report.err("ppkg does not stop a script that overruns. Composer's default process-timeout is 300 s and `run-script --timeout` overrides it; this package has no timeout to set, so the option is refused rather than accepted and ignored.");
+            return 2;
         } else if ((eq(a, "-d") or eq(a, "--working-dir")) and i + 1 < args.len) {
             i += 1;
             target = args[i];
@@ -2062,21 +2632,44 @@ fn runScriptCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []cons
     }
 
     const root_dir = try util.absPath(allocator, env, target);
-    const root = (try manifest.read(allocator, io, root_dir)) orelse {
-        report.err("No composer.json here.");
+    const root = (try manifest.readRoot(allocator, io, env, root_dir)) orelse {
+        report.err(try std.fmt.allocPrint(allocator, "No {s} here.", .{ppkg.rootfile.manifestName(env)}));
         return 1;
     };
 
-    if (list or name == null) {
+    if (list) {
         report.intro("ppkg run-script");
         if (root.scripts.len == 0) {
             report.note("This project declares no scripts.");
             return 0;
         }
         report.section("Scripts");
-        for (root.scripts) |sname| report.item(sname, "");
+        // `scripts-descriptions`, with Composer's own fallback sentence for a
+        // script that declares none — MEASURED from `composer run-script
+        // --list`: "Runs the lint script as defined in composer.json". The
+        // manifest NAME comes from `rootfile`, so a project using $COMPOSER
+        // gets its own file named rather than a hard-coded "composer.json".
+        const rj = rootJson(allocator, io, env, root_dir) orelse .null;
+        for (root.scripts) |sname| {
+            const desc = ppkg.scripts.descriptionOf(rj, sname) orelse try std.fmt.allocPrint(
+                allocator,
+                "Runs the {s} script as defined in {s}",
+                .{ sname, ppkg.rootfile.manifestName(env) },
+            );
+            report.item(sname, desc);
+        }
         report.blank();
         return 0;
+    }
+
+    // MEASURED: `composer run-script` with no script argument is an ERROR —
+    // exit 1, `Missing required argument "script"` (RunScriptCommand). It does
+    // NOT list the scripts; `--list` does that. This used to print the listing
+    // and exit 0, which is a divergence in the direction that hides a mistake:
+    // a CI step whose script name got lost would pass.
+    if (name == null) {
+        report.err("Missing required argument \"script\".");
+        return 1;
     }
 
     const lay = try ppkg.layout.resolve(allocator, env, root_dir, root);
@@ -2163,6 +2756,7 @@ fn editCmd(
     }
 
     opts.scripts = scriptOptions(env, no_scripts);
+    opts.no_plugins = g.no_plugins;
     opts.ignore_platform = .{ .all = ignore_all, .names = ignore_names.items };
     if (g.no_cache) ppkg.fetch.bypass_cache = true;
 
@@ -2175,12 +2769,12 @@ fn editCmd(
             var specs: std.ArrayList(ppkg.edit.Spec) = .empty;
             for (names.items) |n| try specs.append(allocator, ppkg.edit.Spec.parse(n));
             const code = try ppkg.edit.require(allocator, io, env, root_dir, specs.items, opts);
-            return finishEdit(allocator, io, started, code, opts);
+            return finishEdit(allocator, io, env, started, code, opts);
         },
         .remove => {
             report.intro("ppkg remove");
             const code = try ppkg.edit.remove(allocator, io, env, root_dir, names.items, opts);
-            return finishEdit(allocator, io, started, code, opts);
+            return finishEdit(allocator, io, env, started, code, opts);
         },
     }
 }
@@ -2188,10 +2782,13 @@ fn editCmd(
 fn finishEdit(
     allocator: std.mem.Allocator,
     io: Io,
+    env: *EnvMap,
     started: std.Io.Timestamp,
     code: u8,
     opts: ppkg.edit.Options,
 ) !u8 {
+    const mname = ppkg.rootfile.manifestName(env);
+    const lname = try ppkg.rootfile.lockName(allocator, env);
     const elapsed_ms = started.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds();
     report.blank();
     if (code == 0) {
@@ -2200,11 +2797,23 @@ fn finishEdit(
         report.ok(if (opts.dry_run)
             "Nothing was written."
         else if (opts.no_update)
-            "composer.json updated. composer.lock is now stale — run `ppkg update`."
+            try std.fmt.allocPrint(
+                allocator,
+                "{s} updated. {s} is now stale — run `ppkg update`.",
+                .{ mname, lname },
+            )
         else if (opts.no_install)
-            "composer.json and composer.lock agree. Run `ppkg install` for vendor/."
+            try std.fmt.allocPrint(
+                allocator,
+                "{s} and {s} agree. Run `ppkg install` for vendor/.",
+                .{ mname, lname },
+            )
         else
-            "composer.json, composer.lock and vendor/ agree.");
+            try std.fmt.allocPrint(
+                allocator,
+                "{s}, {s} and vendor/ agree.",
+                .{ mname, lname },
+            ));
         report.outro(try std.fmt.allocPrint(allocator, "{d}ms", .{elapsed_ms}));
     }
     return code;
@@ -2214,15 +2823,50 @@ fn finishEdit(
 ///
 /// The question this command answers is the one to ask BEFORE switching a
 /// project over, and it answers it without touching anything.
-/// The project's composer.json as raw json.
+/// The project's root manifest as raw json.
 ///
 /// `compat` needs `extra` and `config.allow-plugins` as they were WRITTEN —
 /// both are arbitrary objects belonging to whichever tool declared them, so
 /// there is nothing for the manifest parser to model.
-fn rootJson(allocator: std.mem.Allocator, io: Io, root_dir: []const u8) ?std.json.Value {
-    const path = std.fs.path.join(allocator, &.{ root_dir, "composer.json" }) catch return null;
+fn rootJson(allocator: std.mem.Allocator, io: Io, env: *EnvMap, root_dir: []const u8) ?std.json.Value {
+    const path = ppkg.rootfile.manifestPath(allocator, env, root_dir) catch return null;
     const body = Dir.cwd().readFileAlloc(io, path, allocator, .limited(8 * 1024 * 1024)) catch return null;
     return std.json.parseFromSliceLeaky(std.json.Value, allocator, body, .{}) catch null;
+}
+
+/// Scan each allowed plugin and report, by name, whether it runs.
+///
+/// An interpreter failure is a WARNING and not a blank: "no plugins were
+/// checked" and "every plugin is fine" must not look the same, and they did
+/// when this returned an empty list.
+fn pluginVerdicts(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    lay: ppkg.layout.Layout,
+    root_json: std.json.Value,
+    installed: []const ppkg.manifest.Manifest,
+) ![]const ppkg.compat.Finding {
+    var any = false;
+    for (installed) |pkg| {
+        if (std.mem.eql(u8, pkg.kind, "composer-plugin")) any = true;
+    }
+    if (!any) return &.{};
+
+    const php = ppkg.pluginrun.phpBinary(env);
+    const decision = ppkg.pluginrun.decide(allocator, io, env, php, lay, root_json, installed) catch |e| switch (e) {
+        ppkg.pluginrun.Error.NoInterpreter => {
+            const one = try allocator.alloc(ppkg.compat.Finding, 1);
+            one[0] = .{
+                .severity = .warning,
+                .subject = "composer plugins",
+                .detail = "could not be scanned: no PHP interpreter could be started. Set $HKM_PHP, or install php, and run this again — until then nothing here has checked whether these plugins run.",
+            };
+            return one;
+        },
+        else => return e,
+    };
+    return ppkg.compat.pluginFindings(allocator, decision.refusals, decision.approved);
 }
 
 fn compatCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []const u8) !u8 {
@@ -2236,8 +2880,22 @@ fn compatCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const [
     }
 
     const root_dir = try util.absPath(allocator, env, target);
-    const root = (try ppkg.manifest.read(allocator, io, root_dir)) orelse {
-        report.err("No composer.json here.");
+
+    // Checked against the directory this command was pointed at, not only
+    // against the working directory `dispatch` checks: `compat` is the command
+    // whose whole job is to answer for a project that is not necessarily the
+    // one the shell is standing in.
+    if (ppkg.rootfile.namesDirectory(allocator, io, env, root_dir)) {
+        report.intro("ppkg compat");
+        report.err(ppkg.rootfile.directoryRefusal(allocator, env));
+        report.blank();
+        report.item("blocking", "1");
+        report.outro("not usable — fix $COMPOSER first");
+        return 1;
+    }
+
+    const root = (try ppkg.manifest.readRoot(allocator, io, env, root_dir)) orelse {
+        report.err(try std.fmt.allocPrint(allocator, "No {s} here.", .{ppkg.rootfile.manifestName(env)}));
         return 1;
     };
 
@@ -2248,17 +2906,31 @@ fn compatCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const [
     // Without one, the manifest-only audit is all there is, which is the right
     // answer for a fresh checkout.
     const lay = try ppkg.layout.resolve(allocator, env, root_dir, root);
-    const audit = if (ppkg.manifest.readInstalled(allocator, io, lay.vendor) catch null) |installed|
-        try ppkg.compat.auditInstalled(
+    // Both branches go through `withCheckout`/`auditCheckout`, so the findings
+    // that need the checkout and the auth files — the root-version guess, a
+    // `forgejo-token` shape, an unwired script event, a cache key — are reported
+    // by `ppkg compat` too. `compat` is the command people run to ASK what will
+    // differ; a finding it cannot reach is a finding nobody reads.
+    const audit = if (ppkg.manifest.readInstalled(allocator, io, lay.vendor) catch null) |installed| blk: {
+        const root_json = rootJson(allocator, io, env, root_dir) orelse std.json.Value{ .null = {} };
+        const base = try ppkg.compat.withCheckout(allocator, io, env, root_dir, root, try ppkg.compat.auditInstalled(
             allocator,
             root,
-            rootJson(allocator, io, root_dir) orelse .null,
+            root_json,
             installed,
-        )
-    else
-        try ppkg.compat.audit(allocator, root);
+        ));
+        // The preflight: the one answer that needs the plugin SOURCE rather
+        // than the manifest, and therefore an interpreter. This is the command
+        // whose whole job is to say what will differ, so a finding it cannot
+        // reach is a finding nobody reads — which is what it was until now.
+        break :blk try ppkg.compat.plus(allocator, base, try pluginVerdicts(allocator, io, env, lay, root_json, installed));
+    } else try ppkg.compat.auditCheckout(allocator, io, env, root_dir, root);
     if (audit.findings.len == 0) {
-        report.ok("Nothing in this composer.json is unsupported.");
+        report.ok(try std.fmt.allocPrint(
+            allocator,
+            "Nothing in this {s} is unsupported.",
+            .{ppkg.rootfile.manifestName(env)},
+        ));
         report.note("install, update, autoload and the inspection commands will behave as composer does.");
         report.outro("compatible");
         return 0;
@@ -2302,6 +2974,11 @@ fn archiveCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []con
     var positional: usize = 0;
     var format_given = false;
     var dir_given = false;
+    // Accepted because Composer accepts it on every command, and REQUIRED here:
+    // this command now raises `pre-archive-cmd`/`post-archive-cmd`, so without
+    // the flag `ppkg archive --no-scripts` would run the very scripts the caller
+    // asked it not to.
+    var no_scripts = false;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
@@ -2337,6 +3014,8 @@ fn archiveCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []con
             file_name = a["--file=".len..];
         } else if (eq(a, "--ignore-filters")) {
             ignore_filters = true;
+        } else if (eq(a, "--no-scripts")) {
+            no_scripts = true;
         } else if (std.mem.startsWith(u8, a, "-")) {
             report.err(try std.fmt.allocPrint(allocator, "Unknown option '{s}'.", .{a}));
             return 2;
@@ -2359,8 +3038,12 @@ fn archiveCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []con
         format = ppkg.pack.Format.parse(cfg.archiveFormat()) orelse format;
     }
     if (!dir_given) out_dir = cfg.archiveDir();
-    const root = (try manifest.read(allocator, io, root_dir)) orelse {
-        report.err(try std.fmt.allocPrint(allocator, "No composer.json in {s}.", .{root_dir}));
+    const root = (try manifest.readRoot(allocator, io, env, root_dir)) orelse {
+        report.err(try std.fmt.allocPrint(
+            allocator,
+            "No {s} in {s}.",
+            .{ ppkg.rootfile.manifestName(env), root_dir },
+        ));
         return 1;
     };
 
@@ -2378,6 +3061,15 @@ fn archiveCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []con
         try std.fmt.allocPrint(allocator, "{s}{s}", .{ stem, format.suffix() }),
     });
 
+    // MEASURED against Composer 2.11.2: `composer archive` raises
+    // `pre-archive-cmd` before the archive and `post-archive-cmd` after it, and a
+    // pre-script that fails ABORTS — exit 1, with no archive written. So the pre
+    // hook's code is returned as-is, and the post hook runs only on success.
+    const lay = try ppkg.layout.resolve(allocator, env, root_dir, root);
+    const script_opts = scriptOptions(env, no_scripts);
+    const pre = try ppkg.scripts.run(allocator, io, env, lay, .pre_archive_cmd, script_opts);
+    if (pre != 0) return pre;
+
     const stats = ppkg.pack.create(allocator, io, root_dir, dest, root, .{
         .format = format,
         .ignore_filters = ignore_filters,
@@ -2392,6 +3084,10 @@ fn archiveCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []con
     report.item("files", try std.fmt.allocPrint(allocator, "{d}", .{stats.files}));
     report.item("written", stats.path);
     report.outro(try std.fmt.allocPrint(allocator, "{d} bytes", .{stats.bytes}));
+
+    // Only on success: the archive exists by now, and Composer does not raise
+    // this event on the failure path either.
+    _ = try ppkg.scripts.run(allocator, io, env, lay, .post_archive_cmd, script_opts);
     return 0;
 }
 
@@ -2520,6 +3216,22 @@ fn selfUpdateCmd(allocator: std.mem.Allocator, io: Io, args: []const []const u8)
 // ── tests ─────────────────────────────────────────────────────────────────────
 
 const testing = std.testing;
+
+test "every show switch is either parsed or refused by name, never accepted and dropped" {
+    // A refused switch is one ppkg does not implement. The list must name the
+    // switches Composer's `show` has that change the answer, and must not name
+    // one this file implements.
+    try testing.expect(showRefusal("--latest"));
+    try testing.expect(showRefusal("-l"));
+    try testing.expect(showRefusal("--outdated"));
+    try testing.expect(showRefusal("--major-only"));
+    try testing.expect(showRefusal("--tree"));
+    try testing.expect(!showRefusal("--name-only"));
+    try testing.expect(!showRefusal("-N"));
+    try testing.expect(!showRefusal("--direct"));
+    try testing.expect(!showRefusal("--format"));
+    try testing.expect(!showRefusal("--locked"));
+}
 
 test "completion hooks the executable the user actually types" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
