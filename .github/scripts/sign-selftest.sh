@@ -53,7 +53,16 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 # folder is `ppkg-<version>-<platform>/`, which is where the version actually is.
 probe="$(find "$DIST" -name 'ppkg-*.tar.gz' -type f | sort | sed -n '1p')"
 if [ -n "$probe" ]; then
-  inside="$(tar -tzf "$probe" | sed -n '1p')"
+  # The FIRST member is not necessarily the folder. An archive written by BSD
+  # tar on macOS leads with an AppleDouble `._ppkg-<version>-<target>` entry,
+  # because macOS attaches `com.apple.provenance` to the files and BSD tar
+  # stores xattrs as `._*` members. Reading line 1 then yields `._ppkg-0.0.0-…`,
+  # which does not match the `ppkg-0.0.0*` case below, and the guard refuses a
+  # build it should have signed. So: scan every member, take the first
+  # TOP-LEVEL component that looks like the release folder. `awk` without
+  # `exit`, because exiting closes the pipe and SIGPIPEs `tar` — the same bug
+  # that `sed -n 1p` replaced `head -1` for, three lines of reasoning up.
+  inside="$(tar -tzf "$probe" | awk -F/ '$1 ~ /^ppkg-[0-9]/ { if (!v) v = $1 } END { print v }')"
   case "$inside" in
     ppkg-0.0.0*) ;;
     *) echo "::error::$DIST holds $inside — that is not a 0.0.0 CI build, and this script signs with a certificate nobody trusts. Refusing." >&2
@@ -90,6 +99,20 @@ differs() {
 has() {    # has LABEL FAILMSG HAYSTACK NEEDLE
   if grep -q -- "$4" <<<"$3"; then ok "$1"; else bad "$1" "$2"; fi
 }
+# The member list a USER cares about: the folder and the files in it. AppleDouble
+# `._*` members are xattr carriers, not layout, and whether they appear at all
+# depends on which tar wrote the archive — BSD tar emits one per file that has
+# an xattr and folds them back into xattrs on extract, GNU tar emits none and
+# extracts any it finds as ordinary files. Comparing the raw listing therefore
+# compares the two tars, not the repack: feed a BSD-written archive through a
+# GNU-tar run and the top-level `._ppkg-<version>-<target>` is gone afterwards,
+# because sign_archives repacks the FOLDER and that member sits beside it. That
+# is a metadata difference and a desirable one — inspect-packages.sh asserts no
+# AppleDouble file installs — so it must not read as a layout change.
+# `grep -E` and not a BRE: `\|` alternation is a GNU extension and BSD grep,
+# which is what macOS ships, would match nothing and filter nothing.
+shape() { tar -tzf "$1" | grep -Ev '(^|/)\._' | sort; }
+
 hasnt() {
   if grep -q -- "$4" <<<"$3"; then bad "$1" "$2"; else ok "$1"; fi
 }
@@ -277,14 +300,14 @@ if [ "$(uname -s)" = Darwin ] && ls "$DIST"/ppkg-macos-*.tar.gz >/dev/null 2>&1;
   export MACOS_SIGN_IDENTITY
   t="$(find "$DIST" -name 'ppkg-macos-*.tar.gz' -type f | sort | sed -n '1p')"
   before="$(cksum < "$t")"
-  shape_before="$(tar -tzf "$t" | sort)"
+  shape_before="$(shape "$t")"
 
   sign archives "$DIST"
 
   differs "the macOS archive was repacked" "the bytes are identical" \
           "$before" "$(cksum < "$t")"
   same "the archive has the same layout as before" "repacking changed what is inside it" \
-       "$shape_before" "$(tar -tzf "$t" | sort)"
+       "$shape_before" "$(shape "$t")"
 
   u="$WORK/unpack"; mkdir -p "$u"; tar -C "$u" -xzf "$t"
   bin="$(find "$u" -name ppkg -type f | sed -n '1p')"
