@@ -19,6 +19,9 @@ name: Packaging
       - ".github/scripts/inspect-packages.sh"
       - ".github/scripts/checksums.sh"
       - ".github/scripts/release-notes.sh"
+      - ".github/scripts/sign.sh"
+      - ".github/scripts/sign-selftest.sh"
+      - ".github/scripts/install-jsign.sh"
       - ".github/targets.txt"
       - install.sh
       - install.ps1
@@ -63,6 +66,10 @@ jobs:
           # ubuntu-26.04, which is what `ubuntu-latest` now resolves to.
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends dpkg-dev rpm wixl msitools nsis
+          # For the signing self-test below. osslsigncode reads the signature
+          # back, deliberately with a different implementation than the one that
+          # wrote it. jsign is not an Ubuntu package — see install-jsign.sh.
+          sudo apt-get install -y --no-install-recommends osslsigncode
 
       # A version that is not a real release, so nothing here can be mistaken
       # for one, and one carrying a pre-release suffix — which is the case the
@@ -102,3 +109,22 @@ jobs:
 
       - name: The release notes render
         run: .github/scripts/release-notes.sh 0.0.0-ci.1 "$GITHUB_REPOSITORY"
+
+      # LAST, because it signs these packages in place and so changes the bytes
+      # every assertion above is about.
+      #
+      # Signing credentials cannot be in a pull request — a fork cannot read a
+      # secret, and nobody should want one readable there — so without this the
+      # signed path would first run during a RELEASE, which is the worst place
+      # to discover it is broken and the one run that ends in an immutable tag.
+      # The keys here are manufactured on the spot and thrown away: Windows will
+      # trust that certificate no more than it trusts nothing, and that is the
+      # point. What is under test is the pipeline, not the trust.
+      - name: Install jsign
+        # Linux only: the macOS leg has no .msi to sign, and the self-test's
+        # Authenticode block is gated on one existing.
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/install-jsign.sh
+
+      - name: The signing path works, with a throwaway certificate
+        run: .github/scripts/sign-selftest.sh dist
