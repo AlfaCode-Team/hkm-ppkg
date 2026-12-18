@@ -74,7 +74,28 @@ skip() { echo "── sign $WHAT   SKIPPED — $1"; exit 0; }
 # the call even when a signing tool dies half way through.
 umask 077
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+# The keychain search list is process-global and OUTLIVES this script, so if
+# keychain() prepends to it the list has to be put back — otherwise a
+# maintainer's Mac is left pointing at a keychain in a deleted temp directory.
+# Captured HERE, at the top level, and not inside keychain() — keychain() is
+# called as `kc="$(keychain ...)"`, a command substitution, so it runs in a
+# SUBSHELL and anything it assigns to a global is thrown away when that subshell
+# ends. Measured: with the capture inside keychain(), a run that died in
+# sign_archives left the temp keychain in the search list afterwards, pointing
+# at a deleted directory. Same shape as the `have()` bug noted further down —
+# twice now in this one file.
+KC_SEARCH_RESTORE=""
+if command -v security >/dev/null 2>&1; then
+  KC_SEARCH_RESTORE="$(security list-keychains -d user | sed -e 's/^[[:space:]]*//' -e 's/"//g' | tr '\n' ' ')"
+fi
+cleanup() {
+  if [ -n "$KC_SEARCH_RESTORE" ]; then
+    # shellcheck disable=SC2086
+    security list-keychains -d user -s $KC_SEARCH_RESTORE >/dev/null 2>&1 || true
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 [ "$#" -gt 0 ] || die "no files given"
 # `archives` is handed the dist DIRECTORY and finds the macOS tarballs itself;
@@ -234,9 +255,26 @@ digest_of() {
   # (The mirror image of the bash-5 tilde bug, which went the other way: right
   # on macOS, wrong in CI.)
   #
+  # The label is passed IN rather than alternated over, and that is the whole
+  # point of this function having three arguments. osslsigncode on the ubuntu
+  # runner prints BOTH of these for an .msi:
+  #
+  #     Calculated DigitalSignature      : 1C9C8216…
+  #     Calculated message digest        : D1646C1D…
+  #
+  # The second is a different digest of a different thing and is not expected to
+  # equal anything here. Matching "message digest OR DigitalSignature" therefore
+  # returned TWO values for `Calculated` and one for `Current`, so the equality
+  # test compared a two-line string against a one-line string and reported the
+  # .msi as "signed over different bytes" — which read exactly like a real
+  # tampering failure. Measured on ubuntu-26.04; the local osslsigncode 2.16
+  # labels that line "Calculated simple message digest", so it did not match
+  # there and every local run passed.
+  #
   # $NF rather than a capture group, because the digest is the last field and
-  # the two formats pad the label to different widths.
-  awk -v w="$1" '$0 ~ "^" w " (message digest|DigitalSignature) *:" { print $NF }' <<<"$2"
+  # the formats pad the label to different widths. First match only, via a flag
+  # and not `exit`, which would close the pipe.
+  awk -v w="$1" -v l="$2" '$0 ~ "^" w " " l " *:" { if (!v) v = $NF } END { print v }' <<<"$3"
 }
 
 verify_authenticode() {
@@ -252,8 +290,15 @@ verify_authenticode() {
   # and "Current/Calculated DigitalSignature" for an MSI. A check written
   # against the PE labels alone finds nothing in an .msi and reads as "no
   # signature" — measured, on the .msi this pipeline ships.
-  cur="$(digest_of Current "$out")"
-  calc="$(digest_of Calculated "$out")"
+  # Which label this format uses is read off the output rather than guessed from
+  # the file extension, because osslsigncode is the authority on what it printed.
+  # An `if`, not `grep … && label=…`: under `set -e` an AND-list whose left side
+  # fails takes the whole script down, so the PE case — where that grep finds
+  # nothing, which is the normal case — would abort instead of falling through.
+  local label="message digest"
+  if grep -q "^Current DigitalSignature" <<<"$out"; then label="DigitalSignature"; fi
+  cur="$(digest_of Current "$label" "$out")"
+  calc="$(digest_of Calculated "$label" "$out")"
   if [ -z "$cur" ] || [ -z "$calc" ]; then
     printf '%s\n' "$out" >&2
     die "signed $(basename "$1") but no signature could be read back out of it"
@@ -302,7 +347,41 @@ keychain() {
   security import "$WORK/id.p12" -k "$kc" -P "$pass" \
     -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/security >&2 ||
     die "the certificate did not import — wrong password, or not a PKCS#12 file"
-  security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpass" "$kc" >/dev/null 2>&1
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpass" "$kc" >/dev/null 2>&1
+
+  # The keychain has to JOIN THE SEARCH LIST, even though codesign is given
+  # --keychain explicitly. On macOS 27 it is found without this; on the
+  # macos-latest runner it is not, and codesign answers
+  #
+  #     ppkg CI self-test (NOT A REAL CERTIFICATE): no identity found
+  #
+  # immediately after `security import` reported "1 identity imported". So the
+  # import is not the thing that makes an identity reachable, and --keychain
+  # does not override the search list on every macOS. Measured: the self-test
+  # passed locally and failed on the runner at exactly that call.
+  #
+  # Prepended to the list captured at the top of the script, which cleanup()
+  # puts back. Unquoted on purpose: `security` takes the paths as separate
+  # arguments.
+  # shellcheck disable=SC2086
+  security list-keychains -d user -s "$kc" $KC_SEARCH_RESTORE >&2
+
+  # And then PROVE the identity is there, rather than finding out inside
+  # codesign, which reports both "the certificate is missing" and "the keychain
+  # is not reachable" as the same four words: "no identity found".
+  #
+  # WITHOUT -v, deliberately. `-v` means valid — it filters to identities whose
+  # chain the machine trusts — and a self-signed certificate is not one of
+  # those. Measured: `find-identity -v -p codesigning` on the self-test keychain
+  # prints "0 valid identities found" while `codesign --keychain` signs with it
+  # perfectly well, so a -v check here would fail every self-test run and would
+  # have been a false alarm, not a finding.
+  local ids
+  ids="$(security find-identity -p codesigning "$kc" 2>&1 || true)"
+  if ! grep -qF "$MACOS_SIGN_IDENTITY" <<<"$ids"; then
+    printf '%s\n' "$ids" >&2
+    die "the certificate imported but no codesigning identity matching '$MACOS_SIGN_IDENTITY' is usable from it — check MACOS_SIGN_IDENTITY against the Subject CN listed above"
+  fi
   echo "$kc"
 }
 
@@ -380,8 +459,17 @@ sign_archives() {
     found=1
     tmp="$WORK/ar"; rm -rf "$tmp"; mkdir -p "$tmp"
     tar -C "$tmp" -xzf "$t"
-    # package.sh puts exactly one top-level folder in each archive.
-    folder="$(cd "$tmp" && ls)"
+    # The folder is found BY NAME, not by being the only thing there, and this
+    # is the second shape of the same lesson. An archive written by BSD tar on
+    # macOS carries an AppleDouble `._ppkg-<version>-<target>` member beside the
+    # real folder, because macOS 14+ attaches `com.apple.provenance` to files
+    # and BSD tar stores xattrs as `._*` entries. GNU tar extracts those as REAL
+    # FILES, so `ls` returns two names and `$tmp/$folder/ppkg` resolves to
+    # nothing — while BSD tar folds them back into xattrs, so `ls` returns one
+    # and it works. Measured: the macOS archive from a local package.sh run
+    # lists `._ppkg-0.0.0-ci.1-macos-aarch64` as its FIRST member.
+    folder="$(cd "$tmp" && find . -mindepth 1 -maxdepth 1 -type d -name 'ppkg-*' | sed 's#^\./##' | sort | sed -n '1p')"
+    [ -n "$folder" ] || die "$(basename "$t") has no ppkg-* folder in it"
     bin="$tmp/$folder/ppkg"
     [ -f "$bin" ] || die "$(basename "$t") has no ppkg at $folder/ppkg"
     codesign_one "$kc" "$bin"
