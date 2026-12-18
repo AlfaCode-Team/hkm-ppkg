@@ -88,12 +88,26 @@ release gets so much as a checksum file.
 
 Three things to know before you reach for one:
 
-- **Nothing is signed.** No Authenticode certificate, no Apple Developer ID, no
-  GPG key on the `.deb` or `.rpm`. So Windows SmartScreen will warn, and macOS
-  Gatekeeper will refuse a downloaded `.pkg` until you clear the quarantine flag
-  (`xattr -d com.apple.quarantine ppkg-macos-aarch64.pkg`) or right-click → Open.
-  The checksums in `SHA256SUMS` are what you can verify today; code signing is
-  not a thing this project has yet.
+- **No platform signature yet.** No Authenticode certificate, no Apple Developer
+  ID, no GPG key on the `.deb` or `.rpm`. So Windows SmartScreen will warn, and
+  macOS Gatekeeper will refuse a downloaded `.pkg` until you clear the quarantine
+  flag (`xattr -d com.apple.quarantine ppkg-macos-aarch64.pkg`) or
+  right-click → Open. The pipeline that signs all of these is wired and tested;
+  what it is waiting on is certificates, which are a purchase and a key-custody
+  decision rather than a code change — [docs/SIGNING.md](docs/SIGNING.md) records
+  which ones, what each costs and what each actually buys.
+
+  What you *can* verify today, on every asset and with no key to import first,
+  is **build provenance**: GitHub signs a statement that these exact bytes came
+  out of this repository's release workflow at this commit.
+
+  ```sh
+  gh attestation verify ppkg-linux-x86_64.tar.gz --repo AlfaCode-Team/hkm-ppkg
+  ```
+
+  Neither Windows nor macOS reads that, so it removes no warning — but it is a
+  stronger claim about origin than a checksum, and it covers all ten platforms.
+  `SHA256SUMS` covers every asset as well, and both install scripts check it.
 - **There is no apt or dnf repository.** These are files to download, not a
   source to add, so `apt upgrade` will never move ppkg. Upgrading means
   installing the next release's package, or using the shell installer, which
