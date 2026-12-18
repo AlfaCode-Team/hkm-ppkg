@@ -104,9 +104,17 @@ binary_for() {
         # `tar --strip-components=1` does not care what the directory is called
         # and the tar path never noticed a mismatch, so naming it here made the
         # Windows path the only one that broke when the two disagreed.
+        #
+        # `sed -n 1p` below, and not `head -1`: this script runs under
+        # `pipefail`, and `head` exits after its line, so `find` gets EPIPE and
+        # the whole pipeline fails. It survives today only because there is
+        # exactly one directory to list and find has nothing more to write; a
+        # second one would break the Windows .msi and .exe, intermittently. The
+        # same shape in sign-selftest.sh DID fail, on the ubuntu runner only —
+        # GNU tar reports it and BSD tar does not, so it passed every local run.
         ( cd "$dir" \
           && unzip -qo "$zip" \
-          && top=$(find . -mindepth 1 -maxdepth 1 -type d | head -1) \
+          && top=$(find . -mindepth 1 -maxdepth 1 -type d | sed -n '1p') \
           && [ -n "$top" ] \
           && mv "$top"/* . \
           && rmdir "$top" )
