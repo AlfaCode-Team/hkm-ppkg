@@ -57,6 +57,15 @@ grep -Ev '^[[:space:]]*(#|$)' "$TARGETS" | while read -r target name cpu; do
   cp LICENSE README.md CHANGELOG.md "$dir/"
   cp src/res/LICENSE "$dir/LICENSE-composer"
 
+  # Authenticode BEFORE the archive, and before the installers that are built
+  # from it: the .msi and the setup .exe each wrap this exact file, so signing
+  # it here is what makes the binary a user ends up running a signed one. Signed
+  # afterwards it would be signed in the archive and unsigned in both
+  # installers. A no-op with a loud line when there are no credentials.
+  case "$name" in
+    windows-*) bash "$ROOT/.github/scripts/sign.sh" pe "$dir/$exe" ;;
+  esac
+
   # zip for Windows, where Explorer opens it natively; tar.gz everywhere else,
   # because it keeps the executable bit a zip does not reliably carry.
   case "$name" in
@@ -82,6 +91,23 @@ if [ "${PPKG_SKIP_NATIVE:-0}" = 1 ]; then
 else
   echo
   bash "$ROOT/.github/scripts/package-native.sh" "$VERSION" "$OUT" deb rpm msi exe
+
+  # The installers, now that they exist. Signed AFTER they are built and before
+  # the checksums below — the only window in which both are true.
+  #
+  # `${#a[@]}` on an empty array is 0 on bash 3.2 as well as 5; it is EXPANDING
+  # an empty `"${a[@]}"` under `set -u` that 3.2 calls an unbound variable. So
+  # the count is the guard, and nullglob makes the count honest when a format
+  # was skipped.
+  echo
+  shopt -s nullglob
+  win=( "$OUT"/ppkg-windows-*.msi "$OUT"/ppkg-windows-*-setup.exe )
+  rpms=( "$OUT"/*.rpm )
+  debs=( "$OUT"/*.deb )
+  shopt -u nullglob
+  [ "${#win[@]}"  -gt 0 ] && bash "$ROOT/.github/scripts/sign.sh" msi "${win[@]}"
+  [ "${#rpms[@]}" -gt 0 ] && bash "$ROOT/.github/scripts/sign.sh" rpm "${rpms[@]}"
+  [ "${#debs[@]}" -gt 0 ] && bash "$ROOT/.github/scripts/sign.sh" deb "${debs[@]}"
 fi
 
 # One checksum file covering every asset, installers included. Both install
@@ -89,6 +115,13 @@ fi
 # again by the release after its macOS job adds the .pkg, which is why it is its
 # own script rather than a few lines here.
 bash "$ROOT/.github/scripts/checksums.sh" "$OUT" >/dev/null
+
+# And a detached signature over it. LAST, because it covers the checksum file,
+# which covers every asset — so a single `gpg --verify` settles the whole
+# release. On the release path the macOS job adds a .pkg after this runs and
+# `assemble` rewrites both files; here it completes a local build.
+echo
+bash "$ROOT/.github/scripts/sign.sh" checksums "$OUT/SHA256SUMS"
 
 echo
 echo "dist: $OUT"

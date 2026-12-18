@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
-# release-notes.sh VERSION [REPO] — print the release body, to stdout.
+# release-notes.sh VERSION [REPO] [DIST] — print the release body, to stdout.
 #
 #   .github/scripts/release-notes.sh 0.2.0 AlfaCode-Team/hkm-ppkg > body.md
 #
@@ -15,9 +15,18 @@
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
-VERSION="${1:?usage: release-notes.sh VERSION [REPO]}"
+VERSION="${1:?usage: release-notes.sh VERSION [REPO] [DIST]}"
 REPO="${2:-${GITHUB_REPOSITORY:-AlfaCode-Team/hkm-ppkg}}"
+DIST="${3:-dist}"
 cd "$(dirname "$0")/../.."
+
+# What this release actually carries, read off the assets rather than asserted.
+# The notes went out of date the moment signing was wired in and nobody updated
+# the paragraph, which is the failure this probe exists to prevent: the day a
+# GPG key lands in the repository secrets, these notes stop claiming the
+# release is unsigned, with no second edit anywhere.
+SIGNED=no
+[ -f "$DIST/SHA256SUMS.asc" ] && SIGNED=yes
 
 # SemVer spells a pre-release `0.2.0-rc.1`; dpkg and rpm both sort that ABOVE
 # `0.2.0`, so the packages are named `0.2.0~rc.1` and so are these commands.
@@ -69,16 +78,44 @@ the toolchain that builds them without a Windows machine (msitools) emits x86
 and x64 only — so ARM64 Windows is served by the \`.exe\` and by
 \`ppkg-windows-aarch64.zip\`.
 
-**Nothing here is signed**: no Authenticode certificate, no Apple Developer ID,
-no GPG key on repository metadata. SmartScreen will warn on the \`.exe\`,
-Gatekeeper needs a right-click → Open on the \`.pkg\`, and \`apt\`/\`dnf\` treat
-these as local files rather than as a repository. Verify against \`SHA256SUMS\`:
+Verify against \`SHA256SUMS\` — every asset is listed there, installers and
+archives alike, and both install scripts check it for you:
 
 \`\`\`sh
 curl -fsSLO https://github.com/$REPO/releases/download/v$VERSION/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 \`\`\`
 
-Every asset is listed there, installers and archives alike, and both install
-scripts check it for you.
+Build provenance covers every asset, and needs no key imported ahead of time:
+
+\`\`\`sh
+gh attestation verify ppkg-linux-x86_64.tar.gz --repo $REPO
+\`\`\`
 MD
+
+if [ "$SIGNED" = yes ]; then
+cat <<MD
+
+\`SHA256SUMS\` is itself signed, so one check covers the whole release:
+
+\`\`\`sh
+gpg --verify SHA256SUMS.asc SHA256SUMS
+\`\`\`
+
+What each individual asset carries is whatever its own tool reports —
+\`osslsigncode verify\` or \`signtool verify /pa\` on the Windows assets,
+\`pkgutil --check-signature\` on the \`.pkg\`, \`rpm -K\` on the \`.rpm\`. See
+[docs/SIGNING.md](https://github.com/$REPO/blob/v$VERSION/docs/SIGNING.md).
+MD
+else
+cat <<MD
+
+**No platform signature yet**: no Authenticode certificate, no Apple Developer
+ID, no GPG key. SmartScreen will warn on the \`.exe\`, Gatekeeper needs a
+right-click → Open on the \`.pkg\`, and \`apt\`/\`dnf\` treat these as local files
+rather than as a repository. The provenance attestation above is what this
+release can prove about itself today; the rest waits on certificates, and
+[docs/SIGNING.md](https://github.com/$REPO/blob/v$VERSION/docs/SIGNING.md)
+records which ones and what each buys.
+MD
+fi

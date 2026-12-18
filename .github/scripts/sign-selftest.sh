@@ -1,0 +1,315 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# sign-selftest.sh DIST — run the real signing path against throwaway keys.
+#
+#   .github/scripts/sign-selftest.sh dist
+#
+# Why this exists. Signing credentials cannot live in a pull request: a fork
+# cannot read them, and nobody should want them readable there. So the signed
+# path would be exercised only by a release — which is the one run where finding
+# out it is broken is most expensive, and the run that ends in an immutable tag.
+#
+# Here the keys are MANUFACTURED: a self-signed code-signing certificate and a
+# throwaway GPG key, both generated seconds before use and thrown away after.
+# Windows will trust that certificate no more than it trusts nothing. That is
+# fine — what is under test is the PIPELINE, not the trust: that jsign is
+# invoked correctly, that the .msi survives being signed, that the archive is
+# repacked with the same layout, that rpm's macros are right on this rpm
+# version, that a signature reads back under a different tool, and that
+# sign.sh's own checks pass when they should. Every one of those has been wrong
+# at least once, and none of them depends on who issued the certificate.
+#
+# It runs on the packages the job has ALREADY built, so it adds no compile time.
+# Assets are signed in place; the caller is a throwaway CI dist and nothing
+# else, which is why this script refuses to touch a release version.
+# ---------------------------------------------------------------------------
+set -euo pipefail
+
+DIST="${1:?usage: sign-selftest.sh DIST}"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+[ -d "$DIST" ] || { echo "::error::no such directory: $DIST" >&2; exit 1; }
+
+# The guard that keeps a throwaway certificate away from anything real.
+#
+# The version is read from the FOLDER INSIDE an archive, not from a file name:
+# asset names carry no version on purpose — `ppkg-linux-x86_64.tar.gz`, so that
+# `releases/latest/download/<asset>` is a stable URL — and an earlier draft of
+# this guard looked for `ppkg-0.0.0-*` in the directory, matched nothing, and
+# would have refused every dist it was ever given. The archive's top-level
+# folder is `ppkg-<version>-<platform>/`, which is where the version actually is.
+probe="$(find "$DIST" -name 'ppkg-*.tar.gz' -type f | sort | head -1)"
+if [ -n "$probe" ]; then
+  inside="$(tar -tzf "$probe" | head -1)"
+  case "$inside" in
+    ppkg-0.0.0*) ;;
+    *) echo "::error::$DIST holds $inside — that is not a 0.0.0 CI build, and this script signs with a certificate nobody trusts. Refusing." >&2
+       exit 1 ;;
+  esac
+  echo "── signing a throwaway build: $inside"
+fi
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+pass=0
+ok()  { printf '  %-58s ok\n' "$1"; pass=$((pass + 1)); }
+bad() { printf '  %-58s FAILED\n' "$1"; echo "::error::sign-selftest: $1 — $2" >&2; exit 1; }
+
+# try LABEL FAILMSG -- cmd...      the command must SUCCEED
+# deny LABEL FAILMSG -- cmd...     the command must FAIL
+#
+# Written as helpers rather than `cmd && ok || bad`, which is not if-then-else:
+# in that form `bad` also runs when `cmd` succeeded and `ok` did not.
+try() {
+  local label="$1" msg="$2"; shift 3
+  if "$@" >/dev/null 2>&1; then ok "$label"; else bad "$label" "$msg"; fi
+}
+deny() {
+  local label="$1" msg="$2"; shift 3
+  if "$@" >/dev/null 2>&1; then bad "$label" "$msg"; else ok "$label"; fi
+}
+same() {   # same LABEL FAILMSG WANT GOT
+  if [ "$3" = "$4" ]; then ok "$1"; else bad "$1" "$2"; fi
+}
+differs() {
+  if [ "$3" != "$4" ]; then ok "$1"; else bad "$1" "$2"; fi
+}
+has() {    # has LABEL FAILMSG HAYSTACK NEEDLE
+  if grep -q -- "$4" <<<"$3"; then ok "$1"; else bad "$1" "$2"; fi
+}
+hasnt() {
+  if grep -q -- "$4" <<<"$3"; then bad "$1" "$2"; else ok "$1"; fi
+}
+
+echo "── a throwaway code-signing certificate"
+cat > "$WORK/req.cnf" <<'EOF'
+[req]
+distinguished_name = dn
+x509_extensions = v3
+prompt = no
+[dn]
+CN = ppkg CI self-test (NOT A REAL CERTIFICATE)
+O  = AlfaCode Team
+[v3]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+subjectKeyIdentifier = hash
+EOF
+openssl req -x509 -newkey rsa:3072 -keyout "$WORK/key.pem" -out "$WORK/cert.pem" \
+  -days 2 -nodes -sha256 -config "$WORK/req.cnf" 2>/dev/null
+
+# `-legacy` is required, and is not a style choice: OpenSSL 3+ writes a PKCS#12
+# with an AES/SHA-256 MAC that Apple's `security import` cannot read, and fails
+# with "MAC verification failed during PKCS12 import (wrong password?)" — which
+# reads as a wrong password and is not one. Measured on macOS 27.
+if openssl pkcs12 -export -legacy -out "$WORK/id.p12" -inkey "$WORK/key.pem" \
+     -in "$WORK/cert.pem" -passout pass:selftest -name ci 2>/dev/null; then
+  :
+else
+  openssl pkcs12 -export -out "$WORK/id.p12" -inkey "$WORK/key.pem" \
+    -in "$WORK/cert.pem" -passout pass:selftest -name ci 2>/dev/null
+fi
+P12_B64="$(base64 < "$WORK/id.p12" | tr -d '\n')"
+
+echo "── a throwaway GPG key"
+export GNUPGHOME="$WORK/gnupg"
+mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
+cat > "$WORK/keyparams" <<'EOF'
+Key-Type: eddsa
+Key-Curve: ed25519
+Key-Usage: sign
+Name-Real: ppkg CI self-test
+Name-Email: selftest@example.invalid
+Expire-Date: 2
+Passphrase: selftestpass
+%commit
+EOF
+gpg --batch --quiet --generate-key "$WORK/keyparams"
+GPG_FPR="$(gpg --batch --with-colons --list-keys selftest@example.invalid |
+  awk -F: '/^fpr:/ {print $10; exit}')"
+gpg --batch --yes --pinentry-mode loopback --passphrase selftestpass \
+  --armor --export-secret-keys "$GPG_FPR" > "$WORK/secret.asc"
+gpg --batch --armor --export "$GPG_FPR" > "$WORK/public.asc"
+unset GNUPGHOME
+
+export GPG_PRIVATE_KEY GPG_PASSPHRASE GPG_KEY_ID
+GPG_PRIVATE_KEY="$(cat "$WORK/secret.asc")"
+GPG_PASSPHRASE=selftestpass
+GPG_KEY_ID="$GPG_FPR"
+
+sign() { bash "$ROOT/.github/scripts/sign.sh" "$@"; }
+
+# osslsigncode labels the digest pair differently per format: "message digest"
+# in a PE, "DigitalSignature" in an MSI — and prints a third, unrelated
+# "Calculated simple message digest" line in an MSI that must not be caught.
+digest_of() {
+  # awk, not sed: `\|` alternation in a sed BRE is a GNU EXTENSION. BSD sed, which
+  # is what macOS ships, treats it as a literal and matches nothing — so this
+  # would have verified every Windows asset on the Linux runner and found no
+  # signature at all on a maintainer's machine. awk's ERE is the same on both.
+  # (The mirror image of the bash-5 tilde bug, which went the other way: right
+  # on macOS, wrong in CI.)
+  #
+  # $NF rather than a capture group, because the digest is the last field and
+  # the two formats pad the label to different widths.
+  awk -v w="$1" '$0 ~ "^" w " (message digest|DigitalSignature) *:" { print $NF }' <<<"$2"
+}
+
+# The certificate above is self-signed, so the chain will not verify and MUST
+# not: sign.sh fails a release whose chain does not check out, which is correct
+# for a release and wrong for this. This is the only place that sets it.
+export SIGN_ALLOW_UNTRUSTED_CHAIN=1
+
+# ── 1. the contract, before any signing: absent is a skip, half is an error ──
+echo
+echo "── the credential contract"
+no_creds()   { ( unset GPG_PRIVATE_KEY GPG_PASSPHRASE GPG_KEY_ID; sign checksums "$DIST/SHA256SUMS" ); }
+half_creds() { ( unset GPG_PRIVATE_KEY;                            sign checksums "$DIST/SHA256SUMS" ); }
+try  "no credentials at all → skipped, exit 0" "it did not exit 0" -- no_creds
+deny "half the credentials → refused, exit 1" \
+     "it exited 0, and a release would have shipped unsigned" -- half_creds
+
+# ── 2. Windows, where there is a .msi to sign ────────────────────────────────
+if ls "$DIST"/*.msi >/dev/null 2>&1 && command -v jsign >/dev/null; then
+  echo
+  echo "── Authenticode"
+  export WINDOWS_PFX_BASE64="$P12_B64" WINDOWS_PFX_PASSWORD=selftest
+  before="$(cksum < "$DIST"/ppkg-windows-x86_64.msi)"
+
+  win=()
+  for a in "$DIST"/ppkg-windows-*.msi "$DIST"/ppkg-windows-*-setup.exe; do
+    [ -f "$a" ] && win+=("$a")
+  done
+  sign msi "${win[@]}"
+
+  differs "the .msi changed — it was really signed" "the bytes are identical" \
+          "$before" "$(cksum < "$DIST"/ppkg-windows-x86_64.msi)"
+
+  if command -v msiinfo >/dev/null; then
+    try "the .msi is still a readable installer database" \
+        "msiinfo cannot read it any more" -- msiinfo suminfo "$DIST"/ppkg-windows-x86_64.msi
+  fi
+
+  if command -v osslsigncode >/dev/null; then
+    # Asserted the way sign.sh asserts it, and for the same reason: the overall
+    # verdict is `Signature verification: ok` and osslsigncode also prints
+    # `Timestamp Server Signature verification: ok`, so an UNANCHORED match for
+    # the first silently matches the second. With this certificate the two
+    # disagree — the chain is self-signed and the real verdict is "failed" —
+    # which is exactly the condition that hid the bug. So what is checked here
+    # is the claim that matters and that the chain cannot fake: the two digests.
+    for a in "${win[@]}"; do
+      out="$(osslsigncode verify -ignore-cdp -ignore-crl -in "$a" 2>&1 || true)"
+      cur="$(digest_of Current "$out")"
+      calc="$(digest_of Calculated "$out")"
+      if [ -n "$cur" ] && [ "$cur" = "$calc" ]; then
+        ok "$(basename "$a") carries a signature over its own bytes"
+      else
+        bad "$(basename "$a") carries a signature over its own bytes" \
+            "the digests do not match, or no signature was read back"
+      fi
+      has "$(basename "$a") is RFC 3161 timestamped" \
+          "no verified timestamp — it would expire with the certificate" \
+          "$out" "^Timestamp Server Signature verification: ok$"
+    done
+
+    # The check that matters most, because it is the one a mis-ordered pipeline
+    # trips: sign first, rewrite the asset afterwards, ship something whose
+    # signature is over different bytes.
+    cp "$DIST"/ppkg-windows-x86_64.msi "$WORK/tampered.msi"
+    printf 'XXXX' | dd of="$WORK/tampered.msi" bs=1 seek=2048 conv=notrunc status=none
+    out="$(osslsigncode verify -ignore-cdp -ignore-crl -in "$WORK/tampered.msi" 2>&1 || true)"
+    cur="$(digest_of Current "$out")"
+    calc="$(digest_of Calculated "$out")"
+    if [ -n "$cur" ] && [ "$cur" != "$calc" ]; then
+      ok "a file changed after signing is caught"
+    else
+      bad "a file changed after signing is caught" "a tampered .msi verified clean"
+    fi
+
+    # Signing is idempotent, which it is not by default: jsign APPENDS unless
+    # told to replace, so an asset signed twice carries two signatures and a
+    # re-run of the packaging step would ship a stale one beside the current.
+    sign msi "$DIST"/ppkg-windows-x86_64.msi >/dev/null
+    out="$(osslsigncode verify -ignore-cdp -ignore-crl -in "$DIST"/ppkg-windows-x86_64.msi 2>&1 || true)"
+    n="$(digest_of Current "$out" | wc -l | tr -d ' ')"
+    same "signing twice leaves ONE signature, not two" \
+         "it left $n — jsign appended instead of replacing" "1" "$n"
+  fi
+  unset WINDOWS_PFX_BASE64 WINDOWS_PFX_PASSWORD
+fi
+
+# ── 3. the .rpm ──────────────────────────────────────────────────────────────
+if ls "$DIST"/*.rpm >/dev/null 2>&1 && command -v rpm >/dev/null; then
+  echo
+  echo "── rpm --addsign"
+  rpms=()
+  for a in "$DIST"/*.rpm; do [ -f "$a" ] && rpms+=("$a"); done
+  sign rpm "${rpms[@]}"
+  info="$(rpm -qpi "${rpms[0]}" 2>/dev/null || true)"
+  if grep -qiE "^Signature *: *\(none\)" <<<"$info" || ! grep -q "Key ID" <<<"$info"; then
+    bad "the .rpm reports a signature" "rpm still says it is unsigned"
+  else
+    ok "the .rpm reports a signature"
+  fi
+fi
+
+# ── 4. the macOS archives, where codesign exists ─────────────────────────────
+if [ "$(uname -s)" = Darwin ] && ls "$DIST"/ppkg-macos-*.tar.gz >/dev/null 2>&1; then
+  echo
+  echo "── Developer ID (self-signed stand-in)"
+  export MACOS_CERT_P12_BASE64="$P12_B64" MACOS_CERT_PASSWORD=selftest
+  MACOS_SIGN_IDENTITY="ppkg CI self-test (NOT A REAL CERTIFICATE)"
+  export MACOS_SIGN_IDENTITY
+  t="$(find "$DIST" -name 'ppkg-macos-*.tar.gz' -type f | sort | head -1)"
+  before="$(cksum < "$t")"
+  shape_before="$(tar -tzf "$t" | sort)"
+
+  sign archives "$DIST"
+
+  differs "the macOS archive was repacked" "the bytes are identical" \
+          "$before" "$(cksum < "$t")"
+  same "the archive has the same layout as before" "repacking changed what is inside it" \
+       "$shape_before" "$(tar -tzf "$t" | sort)"
+
+  u="$WORK/unpack"; mkdir -p "$u"; tar -C "$u" -xzf "$t"
+  bin="$(find "$u" -name ppkg -type f | head -1)"
+  dsc="$(codesign --display --verbose=4 "$bin" 2>&1 || true)"
+  hasnt "the ad-hoc signature was replaced" \
+        "it still carries only Zig's ad-hoc signature" "$dsc" "^Signature=adhoc"
+  has   "the binary names a certificate authority" \
+        "no Authority line in the signature" "$dsc" "^Authority="
+  has   "the hardened runtime is on (notarisation requires it)" \
+        "no runtime flag" "$dsc" "runtime"
+  try   "the signed binary still runs" "it will not execute after signing" -- "$bin" --version
+  unset MACOS_CERT_P12_BASE64 MACOS_CERT_PASSWORD MACOS_SIGN_IDENTITY
+fi
+
+# ── 5. the checksum file, last, because signing changed the assets ───────────
+echo
+echo "── the detached signature over SHA256SUMS"
+bash "$ROOT/.github/scripts/checksums.sh" "$DIST" >/dev/null
+sign checksums "$DIST/SHA256SUMS"
+
+# Verified the way a USER verifies it: a keyring holding only the public key.
+export GNUPGHOME="$WORK/gnupg-verify"
+mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
+gpg --batch --quiet --import "$WORK/public.asc"
+try "it verifies with only the public key" "the signature does not check out" -- \
+    gpg --batch --verify "$DIST/SHA256SUMS.asc" "$DIST/SHA256SUMS"
+
+cp "$DIST/SHA256SUMS" "$WORK/doctored"
+echo "0000000000000000000000000000000000000000000000000000000000000000  ppkg-evil.tar.gz" >> "$WORK/doctored"
+deny "a doctored SHA256SUMS is rejected" "the signature matched a file with an extra line" -- \
+     gpg --batch --verify "$DIST/SHA256SUMS.asc" "$WORK/doctored"
+unset GNUPGHOME
+
+# The release's own checksums must be the ones over the SIGNED assets. Leaving
+# the self-test's signatures in place would hand `assemble` a dist whose
+# checksums describe files signed by a throwaway certificate, so clear them.
+rm -f "$DIST/SHA256SUMS.asc"
+
+echo
+echo "$pass checks passed — the signing path works end to end on this runner."
+echo "(With a certificate nobody trusts, on purpose: what is proven is the"
+echo " pipeline, not the trust.)"
