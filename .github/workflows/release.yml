@@ -107,8 +107,33 @@ jobs:
           # ubuntu-26.04, which is what `ubuntu-latest` now resolves to.
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends dpkg-dev rpm wixl msitools nsis
+          # osslsigncode is the independent reader sign.sh verifies with — a
+          # different implementation than the one that writes the signature.
+          # It IS an Ubuntu package; jsign is not, which is why that one comes
+          # from install-jsign.sh and not from this line.
+          sudo apt-get install -y --no-install-recommends osslsigncode
+
+      - name: Install jsign
+        run: bash .github/scripts/install-jsign.sh
 
       - name: Package
+        # Signing happens INSIDE package.sh, at the two points where it has to:
+        # the Windows binary before the archive and the installers are built
+        # from it, and the .msi/.exe/.rpm/.deb after. With none of these secrets
+        # set — a fork, or a pull request — every call prints SKIPPED and the
+        # job produces exactly the assets it produced before.
+        env:
+          AZURE_SIGN_ENDPOINT: ${{ secrets.AZURE_SIGN_ENDPOINT }}
+          AZURE_SIGN_ACCOUNT: ${{ secrets.AZURE_SIGN_ACCOUNT }}
+          AZURE_SIGN_PROFILE: ${{ secrets.AZURE_SIGN_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
         run: bash .github/scripts/package.sh "${{ needs.verify.outputs.version }}" dist
 
       - uses: actions/upload-artifact@v7
@@ -131,8 +156,38 @@ jobs:
         with: { ref: "${{ env.RELEASE_REF }}" }
       - uses: actions/download-artifact@v8
         with: { name: dist-main, path: dist }
+
+      # BEFORE the .pkg is built, because the .pkg wraps the binary out of the
+      # tarball: signing here is what keeps "the binary a .pkg installs is the
+      # one in the tarball" true once either of them is signed. The tarballs are
+      # repacked in place and re-uploaded below.
+      - name: Sign the macOS binaries inside their archives
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          MACOS_NOTARY_KEY_BASE64: ${{ secrets.MACOS_NOTARY_KEY_BASE64 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: bash .github/scripts/sign.sh archives dist
+
       - name: Package
         run: bash .github/scripts/package-native.sh "${{ needs.verify.outputs.version }}" dist pkg
+
+      # Developer ID Installer, then Apple's notary service, then the ticket is
+      # stapled into the file. This is the one signature in the whole release
+      # that actually removes a warning rather than just naming the publisher:
+      # a stapled .pkg installs on a double-click, and an unsigned one does not
+      # install at all without a right-click → Open.
+      - name: Sign, notarise and staple the .pkg
+        env:
+          MACOS_INSTALLER_P12_BASE64: ${{ secrets.MACOS_INSTALLER_P12_BASE64 }}
+          MACOS_INSTALLER_PASSWORD: ${{ secrets.MACOS_INSTALLER_PASSWORD }}
+          MACOS_INSTALLER_IDENTITY: ${{ secrets.MACOS_INSTALLER_IDENTITY }}
+          MACOS_NOTARY_KEY_BASE64: ${{ secrets.MACOS_NOTARY_KEY_BASE64 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: bash .github/scripts/sign.sh pkg dist/*.pkg
       - name: Assert what the .pkg contains
         # Only the .pkg, named explicitly: this job was never asked to build a
         # .deb, so a missing one here is not a defect and must not read as one.
@@ -141,9 +196,14 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: dist-pkg
-          # Only the new files. The archives came from the other job and must
-          # not be uploaded twice under a second name.
-          path: dist/*.pkg
+          # The .pkg, plus the macOS archives — which this job REWROTE to put a
+          # signed binary inside them. `assemble` downloads dist-main first and
+          # dist-pkg second, so these are the copies that reach the release and
+          # the ones SHA256SUMS is computed over. With no certificate the step
+          # above skips and these are byte-identical to dist-main's.
+          path: |
+            dist/*.pkg
+            dist/ppkg-macos-*.tar.gz
           if-no-files-found: error
 
   # ── Assemble: one directory, one checksum file ────────────────────────────
@@ -155,6 +215,13 @@ jobs:
     name: Assemble dist
     needs: [verify, build, build-pkg]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Both are for attest-build-provenance and nothing else: id-token to get
+      # the short-lived Sigstore identity, attestations to record the statement
+      # against the repository.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
         with: { ref: "${{ env.RELEASE_REF }}" }
@@ -178,6 +245,40 @@ jobs:
         run: .github/scripts/inspect-packages.sh "${{ needs.verify.outputs.version }}" dist deb rpm msi exe pkg
       - name: Checksums over every asset
         run: .github/scripts/checksums.sh dist
+
+      # The one signature that covers the WHOLE release, and the only one a user
+      # can check with a single command. It is signed here and not in `build`
+      # because the .pkg arrives after that job and SHA256SUMS is rewritten to
+      # include it — a signature made earlier would be over a file that no
+      # longer exists.
+      - name: Sign SHA256SUMS
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+        run: bash .github/scripts/sign.sh checksums dist/SHA256SUMS
+
+      # Provenance, which needs no certificate and costs nothing: GitHub signs a
+      # statement that these exact bytes came out of this workflow at this
+      # commit, against a short-lived Sigstore identity. A user checks it with
+      #   gh attestation verify <file> --repo AlfaCode-Team/hkm-ppkg
+      # and it is the only attestation here that works on all ten platforms,
+      # including the six no runner can execute. It is not a substitute for
+      # Authenticode or Developer ID — neither Windows nor macOS reads it — but
+      # it is the strongest thing this release can say for free.
+      - name: Attest what built these
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.deb
+            dist/*.rpm
+            dist/*.msi
+            dist/*.exe
+            dist/*.pkg
+            dist/SHA256SUMS
+
       - name: What this release contains
         run: ls -l dist
       - uses: actions/upload-artifact@v7

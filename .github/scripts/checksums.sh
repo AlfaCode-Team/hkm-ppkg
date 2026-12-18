@@ -12,7 +12,12 @@
 # it, so a missing line is a download that cannot be verified.
 #
 # Idempotent: any existing SHA256SUMS is removed first, so re-running does not
-# hash the previous one into the new one.
+# hash the previous one into the new one. `SHA256SUMS.asc` is left out for the
+# same reason and a sharper one — a signature OVER this file cannot be listed
+# INSIDE it. The release writes a signature in the build job, rewrites the
+# checksums here once the macOS .pkg has arrived, and signs again; listing the
+# first signature would record a hash the second one invalidates, and
+# `sha256sum --check` would then fail on the release's own signature file.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -23,8 +28,14 @@ cd "$DIST"
 rm -f SHA256SUMS
 
 shopt -s nullglob
-assets=(*)
-[ "${#assets[@]}" -gt 0 ] || { echo "::error::$DIST is empty — nothing to checksum" >&2; exit 1; }
+assets=()
+for a in *; do
+  case "$a" in
+    SHA256SUMS|SHA256SUMS.asc) ;;
+    *) assets+=("$a") ;;
+  esac
+done
+[ "${#assets[@]}" -gt 0 ] || { echo "::error::$DIST has no assets to checksum" >&2; exit 1; }
 
 if command -v sha256sum >/dev/null 2>&1; then
   sha256sum -- "${assets[@]}" > SHA256SUMS

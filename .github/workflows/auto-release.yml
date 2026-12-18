@@ -17,9 +17,14 @@ name: Auto Release
 
 # Kept in step with the `release` job's block below — a called workflow cannot
 # be granted more than its caller holds, and asking for more than that rejects
-# the whole file before any job starts.
+# the whole file before any job starts. That cap is why id-token and
+# attestations appear HERE as well: release.yml's `assemble` job needs them for
+# the build provenance, and on this path the token it gets is the one this
+# workflow hands down.
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 concurrency:
   group: auto-release
@@ -84,5 +89,15 @@ jobs:
     uses: ./.github/workflows/release.yml
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     with:
       version: ${{ needs.detect.outputs.version }}
+    # WITHOUT THIS, EVERY SIGNATURE IS SILENTLY SKIPPED. A called workflow sees
+    # none of the caller's secrets unless they are passed, and sign.sh reads an
+    # absent secret as "this release is not signed" — which is the correct
+    # reading for a fork, and catastrophic here: the release would publish,
+    # every check would be green, and nothing would be signed. This is the
+    # normal release path; the tag-push path gets the repository's secrets
+    # directly.
+    secrets: inherit
