@@ -29,7 +29,21 @@ DIST="${1:?usage: sign-selftest.sh DIST}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 [ -d "$DIST" ] || { echo "::error::no such directory: $DIST" >&2; exit 1; }
 
-# The guard that keeps a throwaway certificate away from anything real.
+# `sed -n 1p` and never `head -1`, throughout this script and sign.sh.
+#
+# `head` EXITS after its line, so the command feeding it gets EPIPE and fails,
+# and under `pipefail` that fails the whole script. GNU tar reports it —
+# "tar: stdout: write error", exit 2 — and BSD tar, which is what macOS ships,
+# exits 0 without a word. So `tar -tzf x | head -1` passed every local run and
+# killed this script on the ubuntu runner before a single check had run.
+# Measured on ubuntu-26.04 against macOS 27. `sed -n 1p` reads to EOF, so
+# nothing upstream ever sees a closed pipe.
+#
+# That is the THIRD platform-difference of this shape in this one change: bash
+# 5.2 tilde-expanding a replacement where 3.2 does not, `\|` alternation working
+# in GNU sed and not BSD, and now this. Two of the three were invisible locally.
+#
+# ── The guard that keeps a throwaway certificate away from anything real.
 #
 # The version is read from the FOLDER INSIDE an archive, not from a file name:
 # asset names carry no version on purpose — `ppkg-linux-x86_64.tar.gz`, so that
@@ -37,9 +51,9 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 # this guard looked for `ppkg-0.0.0-*` in the directory, matched nothing, and
 # would have refused every dist it was ever given. The archive's top-level
 # folder is `ppkg-<version>-<platform>/`, which is where the version actually is.
-probe="$(find "$DIST" -name 'ppkg-*.tar.gz' -type f | sort | head -1)"
+probe="$(find "$DIST" -name 'ppkg-*.tar.gz' -type f | sort | sed -n '1p')"
 if [ -n "$probe" ]; then
-  inside="$(tar -tzf "$probe" | head -1)"
+  inside="$(tar -tzf "$probe" | sed -n '1p')"
   case "$inside" in
     ppkg-0.0.0*) ;;
     *) echo "::error::$DIST holds $inside — that is not a 0.0.0 CI build, and this script signs with a certificate nobody trusts. Refusing." >&2
@@ -261,7 +275,7 @@ if [ "$(uname -s)" = Darwin ] && ls "$DIST"/ppkg-macos-*.tar.gz >/dev/null 2>&1;
   export MACOS_CERT_P12_BASE64="$P12_B64" MACOS_CERT_PASSWORD=selftest
   MACOS_SIGN_IDENTITY="ppkg CI self-test (NOT A REAL CERTIFICATE)"
   export MACOS_SIGN_IDENTITY
-  t="$(find "$DIST" -name 'ppkg-macos-*.tar.gz' -type f | sort | head -1)"
+  t="$(find "$DIST" -name 'ppkg-macos-*.tar.gz' -type f | sort | sed -n '1p')"
   before="$(cksum < "$t")"
   shape_before="$(tar -tzf "$t" | sort)"
 
@@ -273,7 +287,7 @@ if [ "$(uname -s)" = Darwin ] && ls "$DIST"/ppkg-macos-*.tar.gz >/dev/null 2>&1;
        "$shape_before" "$(tar -tzf "$t" | sort)"
 
   u="$WORK/unpack"; mkdir -p "$u"; tar -C "$u" -xzf "$t"
-  bin="$(find "$u" -name ppkg -type f | head -1)"
+  bin="$(find "$u" -name ppkg -type f | sed -n '1p')"
   dsc="$(codesign --display --verbose=4 "$bin" 2>&1 || true)"
   hasnt "the ad-hoc signature was replaced" \
         "it still carries only Zig's ad-hoc signature" "$dsc" "^Signature=adhoc"

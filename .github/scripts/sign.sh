@@ -475,7 +475,7 @@ notarize_files() {
       # The submit output says only that it was rejected. WHY is in the log,
       # which has to be fetched by submission id, or a rejection is
       # unactionable from the CI output alone.
-      id="$(sed -n 's/^ *id: \([0-9a-f-]*\)$/\1/p' "$WORK/notary.log" | head -1)"
+      id="$(sed -n 's/^ *id: \([0-9a-f-]*\)$/\1/p' "$WORK/notary.log" | sed -n '1p')"
       if [ -n "$id" ]; then
         xcrun notarytool log "$id" --key "$WORK/notary.p8" \
           --key-id "$MACOS_NOTARY_KEY_ID" --issuer "$MACOS_NOTARY_ISSUER_ID" >&2 || true

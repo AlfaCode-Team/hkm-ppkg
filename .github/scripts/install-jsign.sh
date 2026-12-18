@@ -29,7 +29,7 @@ JSIGN_DEB_SHA256="0fef4c11fde986d04134bd59d9bb241226170c84fd14c5285811ca27ee0c6d
 die() { echo "::error::install-jsign: $*" >&2; exit 1; }
 
 if command -v jsign >/dev/null; then
-  echo "jsign already on PATH: $(jsign --version 2>&1 | head -1)"
+  echo "jsign already on PATH: $(jsign --version 2>&1 | sed -n '1p')"
   exit 0
 fi
 
@@ -60,4 +60,4 @@ A release asset is immutable, so this is a tampered or truncated download. Refus
 esac
 
 command -v jsign >/dev/null || die "installed, but jsign is still not on PATH"
-echo "jsign: $(jsign --version 2>&1 | head -1)"
+echo "jsign: $(jsign --version 2>&1 | sed -n '1p')"
