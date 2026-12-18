@@ -177,8 +177,27 @@ GPG_KEY_ID="$GPG_FPR"
 sign() { bash "$ROOT/.github/scripts/sign.sh" "$@"; }
 
 # osslsigncode labels the digest pair differently per format: "message digest"
-# in a PE, "DigitalSignature" in an MSI — and prints a third, unrelated
-# "Calculated simple message digest" line in an MSI that must not be caught.
+# in a PE, "DigitalSignature" in an MSI. The label is therefore chosen per
+# output, by asking the output, and NOT alternated over — alternating matches a
+# third, unrelated line that an MSI also carries:
+#
+#     Calculated DigitalSignature      : 1C9C8216…   ← the one that must match
+#     Calculated message digest        : D1646C1D…   ← a digest of something else
+#
+# so `Calculated` came back with two values and `Current` with one, and the
+# comparison below failed on a perfectly good .msi. The local osslsigncode 2.16
+# labels that second line "Calculated simple message digest", which the
+# alternation did not match, so this passed every local run and failed on the
+# ubuntu runner — the same divergence, and the same osslsigncode line, that
+# sign.sh's own copy of this logic was fixed for. Two copies, one bug, fixed
+# once each.
+digest_label() {
+  if grep -q "^Current DigitalSignature" <<<"$1"; then
+    echo "DigitalSignature"
+  else
+    echo "message digest"
+  fi
+}
 digest_of() {
   # awk, not sed: `\|` alternation in a sed BRE is a GNU EXTENSION. BSD sed, which
   # is what macOS ships, treats it as a literal and matches nothing — so this
@@ -187,9 +206,13 @@ digest_of() {
   # (The mirror image of the bash-5 tilde bug, which went the other way: right
   # on macOS, wrong in CI.)
   #
+  # EVERY match is printed, not just the first, because the idempotence check
+  # below counts the lines to count the signatures. With an exact label there is
+  # one line per signature, which is what makes that count meaningful.
+  #
   # $NF rather than a capture group, because the digest is the last field and
-  # the two formats pad the label to different widths.
-  awk -v w="$1" '$0 ~ "^" w " (message digest|DigitalSignature) *:" { print $NF }' <<<"$2"
+  # the formats pad the label to different widths.
+  awk -v w="$1" -v l="$2" '$0 ~ "^" w " " l " *:" { print $NF }' <<<"$3"
 }
 
 # The certificate above is self-signed, so the chain will not verify and MUST
@@ -237,8 +260,9 @@ if ls "$DIST"/*.msi >/dev/null 2>&1 && command -v jsign >/dev/null; then
     # is the claim that matters and that the chain cannot fake: the two digests.
     for a in "${win[@]}"; do
       out="$(osslsigncode verify -ignore-cdp -ignore-crl -in "$a" 2>&1 || true)"
-      cur="$(digest_of Current "$out")"
-      calc="$(digest_of Calculated "$out")"
+      lbl="$(digest_label "$out")"
+      cur="$(digest_of Current "$lbl" "$out")"
+      calc="$(digest_of Calculated "$lbl" "$out")"
       if [ -n "$cur" ] && [ "$cur" = "$calc" ]; then
         ok "$(basename "$a") carries a signature over its own bytes"
       else
@@ -256,8 +280,9 @@ if ls "$DIST"/*.msi >/dev/null 2>&1 && command -v jsign >/dev/null; then
     cp "$DIST"/ppkg-windows-x86_64.msi "$WORK/tampered.msi"
     printf 'XXXX' | dd of="$WORK/tampered.msi" bs=1 seek=2048 conv=notrunc status=none
     out="$(osslsigncode verify -ignore-cdp -ignore-crl -in "$WORK/tampered.msi" 2>&1 || true)"
-    cur="$(digest_of Current "$out")"
-    calc="$(digest_of Calculated "$out")"
+    lbl="$(digest_label "$out")"
+    cur="$(digest_of Current "$lbl" "$out")"
+    calc="$(digest_of Calculated "$lbl" "$out")"
     if [ -n "$cur" ] && [ "$cur" != "$calc" ]; then
       ok "a file changed after signing is caught"
     else
@@ -269,7 +294,7 @@ if ls "$DIST"/*.msi >/dev/null 2>&1 && command -v jsign >/dev/null; then
     # re-run of the packaging step would ship a stale one beside the current.
     sign msi "$DIST"/ppkg-windows-x86_64.msi >/dev/null
     out="$(osslsigncode verify -ignore-cdp -ignore-crl -in "$DIST"/ppkg-windows-x86_64.msi 2>&1 || true)"
-    n="$(digest_of Current "$out" | wc -l | tr -d ' ')"
+    n="$(digest_of Current "$(digest_label "$out")" "$out" | wc -l | tr -d ' ')"
     same "signing twice leaves ONE signature, not two" \
          "it left $n — jsign appended instead of replacing" "1" "$n"
   fi
