@@ -66,7 +66,8 @@ point a sceptical user at.
 
 ## macOS — $99/year, and it genuinely fixes the warning
 
-Start here if you only do one platform.
+Start here if you only do one platform. **[SIGNING-APPLE.md](SIGNING-APPLE.md)**
+is the step-by-step for everything below, with the commands.
 
 **Join the [Apple Developer Program](https://developer.apple.com/programs/)**
 ($99/year). Then, in Xcode or on the developer portal, create **two** separate

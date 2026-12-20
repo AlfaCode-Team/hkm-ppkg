@@ -12,6 +12,17 @@ because that is the change that matters to a consumer.
 
 ## [Unreleased]
 
+### Documented
+
+- **`docs/SIGNING-APPLE.md`** — the step-by-step for the macOS path, which
+  `SIGNING.md` describes but does not walk through: enrolment, one CSR for two
+  certificates, reading the identity strings, exporting both `.p12`, the App
+  Store Connect key, the nine `gh secret set` calls, and verifying the shipped
+  `.pkg` the way a user would rather than the way the pipeline does. It leads
+  with the part worth knowing before starting: `productsign`, notarisation and
+  stapling have never executed, cannot be rehearsed without a real Apple
+  account, and the first signed release is the first time they run.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added
