@@ -81,6 +81,32 @@ pub const Package = struct {
     pub fn installDir(self: Package, allocator: std.mem.Allocator) ![]const u8 {
         return std.fmt.allocPrint(allocator, "{s}", .{self.name});
     }
+
+    /// The version `extra.branch-alias` says this dev branch IS, or null.
+    ///
+    /// Composer builds every locked package through `ArrayLoader`, which turns
+    /// this field into an `AliasPackage`, so a package locked as `dev-master`
+    /// and declaring `{"dev-master": "2.0.x-dev"}` satisfies `2.0.x-dev` as
+    /// well as `dev-master`. Anything deciding whether a locked version meets a
+    /// constraint has to ask this too, or it contradicts Composer on a shape
+    /// that is common in the wild — `psr/http-message` is locked exactly this
+    /// way.
+    ///
+    /// Lives on `Package` rather than in one command's file because two callers
+    /// need it: `install` records it as `aliases` in the generated metadata,
+    /// and `validate` needs it to avoid reporting a false mismatch.
+    pub fn branchAlias(self: Package) ?[]const u8 {
+        if (self.raw != .object) return null;
+        const extra = self.raw.object.get("extra") orelse return null;
+        if (extra != .object) return null;
+        const aliases = extra.object.get("branch-alias") orelse return null;
+        if (aliases != .object) return null;
+        const hit = aliases.object.get(self.version) orelse return null;
+        return switch (hit) {
+            .string => |str| str,
+            else => null,
+        };
+    }
 };
 
 pub const Lock = struct {

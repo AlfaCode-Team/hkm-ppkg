@@ -12,6 +12,36 @@ because that is the change that matters to a consumer.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-20
+
+### Fixed
+
+- **`validate` called a correctly locked dev branch an error.** A package locked
+  at a dev version was matched against the root constraint on that version
+  string alone, so `extra.branch-alias` was ignored. Composer loads every locked
+  package through `ArrayLoader`, which turns that field into an `AliasPackage`,
+  so the aliased version is one the package genuinely has for constraint
+  purposes. The shape is common: a project requiring `psr/http-message` at
+  `2.0.x-dev` locks it as `dev-master` with
+  `{"dev-master": "2.0.x-dev"}`, and `ppkg validate` reported
+
+      - Required package "psr/http-message" is in the lock file as "dev-master"
+        but that does not satisfy your constraint "2.0.x-dev".
+
+  where `composer validate` reported no lock error at all. Only the read-only
+  `validate` surface was affected — `install` and `update` never consulted this
+  check, so no vendor tree was ever wrong because of it. The alias is now
+  *checked* against the constraint rather than merely accepted, so a lock whose
+  alias does not cover the requirement is still reported.
+
+### Changed
+
+- `extra.branch-alias` is read in one place. The reader moved from `install.zig`
+  to a `branchAlias` method on `lock.Package`, where both callers reach it:
+  `install`, which records it as `aliases` in the generated metadata, and
+  `validate`. The duplicate it would otherwise have needed is how the two
+  surfaces came to disagree in the first place.
+
 ## [0.2.0] - 2026-12-13
 
 ### Fixed

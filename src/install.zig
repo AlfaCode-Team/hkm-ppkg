@@ -2398,26 +2398,13 @@ fn writeRootVersionEntry(
 /// recorded, so `InstalledVersions::satisfies('^1.0')` is true for `dev-master`
 /// when the package says the branch IS 1.0.
 fn writeAliases(allocator: std.mem.Allocator, out: *std.ArrayList(u8), pkg: lockfile.Package) !void {
-    const alias = branchAlias(pkg) orelse {
+    const alias = pkg.branchAlias() orelse {
         try out.appendSlice(allocator, "            'aliases' => array(),\n");
         return;
     };
     try out.appendSlice(allocator, "            'aliases' => array(\n                0 => ");
     try phpString(allocator, out, alias);
     try out.appendSlice(allocator, ",\n            ),\n");
-}
-
-fn branchAlias(pkg: lockfile.Package) ?[]const u8 {
-    if (pkg.raw != .object) return null;
-    const extra = pkg.raw.object.get("extra") orelse return null;
-    if (extra != .object) return null;
-    const aliases = extra.object.get("branch-alias") orelse return null;
-    if (aliases != .object) return null;
-    const hit = aliases.object.get(pkg.version) orelse return null;
-    return switch (hit) {
-        .string => |s| s,
-        else => null,
-    };
 }
 
 const RootInfo = struct {
@@ -2632,7 +2619,7 @@ test "a branch alias is recorded so version constraints can match a dev branch" 
         \\{"name":"acme/lib","extra":{"branch-alias":{"dev-master":"1.0.x-dev"}}}
     );
     const pkg = lockfile.Package{ .name = "acme/lib", .version = "dev-master", .raw = raw };
-    try testing.expectEqualStrings("1.0.x-dev", branchAlias(pkg).?);
+    try testing.expectEqualStrings("1.0.x-dev", pkg.branchAlias().?);
 
     var out: std.ArrayList(u8) = .empty;
     try writeAliases(a, &out, pkg);
@@ -2644,7 +2631,7 @@ test "a package with no branch alias gets an empty alias array" {
     defer arena.deinit();
 
     const pkg = lockfile.Package{ .name = "acme/lib", .version = "1.0.0", .raw = .null };
-    try testing.expect(branchAlias(pkg) == null);
+    try testing.expect(pkg.branchAlias() == null);
 
     var out: std.ArrayList(u8) = .empty;
     try writeAliases(arena.allocator(), &out, pkg);

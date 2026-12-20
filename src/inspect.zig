@@ -1510,6 +1510,23 @@ fn missingRequirements(
                 if (std.ascii.eqlIgnoreCase(pkg.name, dep.name)) {
                     if (name_seen == null) name_seen = pkg.version;
                     if (acceptsVersion(allocator, dep.constraint, pkg.version)) satisfied = true;
+                    // And the version `extra.branch-alias` says the branch IS.
+                    //
+                    // Composer loads every locked package through `ArrayLoader`,
+                    // which makes an `AliasPackage` out of this field, so the
+                    // alias is a version the package genuinely has as far as any
+                    // constraint is concerned. Comparing only `pkg.version`
+                    // contradicted Composer on a shape that is common in the
+                    // wild: the kernel locks `psr/http-message` as `dev-master`
+                    // with `{"dev-master": "2.0.x-dev"}` against a `2.0.x-dev`
+                    // constraint, and `ppkg validate` called that an error while
+                    // `composer validate` reported none. Measured on this
+                    // repository's own superproject.
+                    if (!satisfied) {
+                        if (pkg.branchAlias()) |alias| {
+                            if (acceptsVersion(allocator, dep.constraint, alias)) satisfied = true;
+                        }
+                    }
                 }
                 if (!satisfied and providesOrReplaces(pkg.raw, dep.name, allocator, dep.constraint)) satisfied = true;
             }
@@ -1903,6 +1920,51 @@ test "a locked version outside the constraint is named with its version" {
     try missingRequirements(a, m, lock, &out);
     try testing.expectEqualStrings(
         "- Required package \"vendor/x\" is in the lock file as \"1.9.0\" but that does not satisfy your constraint \"^2.0\".",
+        out.items[0],
+    );
+}
+
+test "a dev branch satisfies the constraint its branch-alias names" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // The shape this repository's own superproject locks `psr/http-message` in,
+    // and the one that made `validate` disagree with `composer validate`.
+    const m: manifest.Manifest = .{ .require = &.{.{ .name = "psr/http-message", .constraint = "2.0.x-dev" }} };
+    const spec = "{\"name\":\"psr/http-message\",\"version\":\"dev-master\"," ++
+        "\"extra\":{\"branch-alias\":{\"dev-master\":\"2.0.x-dev\"}}}";
+    const pkg = try std.json.parseFromSliceLeaky(std.json.Value, a, spec, .{});
+    const lock: lockfile.Lock = .{
+        .packages = &.{.{ .name = "psr/http-message", .version = "dev-master", .raw = pkg }},
+        .content_hash = "x",
+    };
+    var out: std.ArrayList([]const u8) = .empty;
+    try missingRequirements(a, m, lock, &out);
+    try testing.expectEqual(@as(usize, 0), out.items.len);
+}
+
+test "a branch-alias that does not cover the constraint is still an error" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // The alias must be CHECKED, not merely present: an alias naming 1.0.x-dev
+    // does nothing for a `2.0.x-dev` requirement, and reporting it as satisfied
+    // would trade a false positive for a false negative — the worse of the two,
+    // because it hides a lock that really is wrong.
+    const m: manifest.Manifest = .{ .require = &.{.{ .name = "acme/lib", .constraint = "2.0.x-dev" }} };
+    const spec = "{\"name\":\"acme/lib\",\"version\":\"dev-master\"," ++
+        "\"extra\":{\"branch-alias\":{\"dev-master\":\"1.0.x-dev\"}}}";
+    const pkg = try std.json.parseFromSliceLeaky(std.json.Value, a, spec, .{});
+    const lock: lockfile.Lock = .{
+        .packages = &.{.{ .name = "acme/lib", .version = "dev-master", .raw = pkg }},
+        .content_hash = "x",
+    };
+    var out: std.ArrayList([]const u8) = .empty;
+    try missingRequirements(a, m, lock, &out);
+    try testing.expectEqualStrings(
+        "- Required package \"acme/lib\" is in the lock file as \"dev-master\" but that does not satisfy your constraint \"2.0.x-dev\".",
         out.items[0],
     );
 }
