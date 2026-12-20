@@ -12,6 +12,70 @@ because that is the change that matters to a consumer.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-20
+
+### Added
+
+- **A release can now be signed on every platform it ships to**, through one
+  credential-gated script, `.github/scripts/sign.sh`. Authenticode on the
+  Windows binary, the `.msi` and the setup `.exe` via `jsign` — which signs PE
+  and MSI alike on Linux, so the assets are signed in the job that cross-builds
+  them rather than shipped to a Windows runner and back. Developer ID on the
+  macOS binary inside its tarball, then `productsign`, Apple's notary service
+  and a stapled ticket on the `.pkg`. `rpm --addsign` on the `.rpm`, and a
+  detached GPG signature over `SHA256SUMS`, which is the one signature that
+  covers the whole release at once.
+
+  With no credentials set, every call prints a `SKIPPED` line and exits 0, so a
+  fork, a pull request and a local `package.sh` produce exactly the assets they
+  produced before. With a credential group HALF set it fails the release
+  instead: an Azure endpoint with no client secret is a misconfigured release,
+  not an unsigned one, and shipping unsigned bytes quietly is how that goes
+  unnoticed for a version or two. Every signature is read back with a different
+  tool than the one that wrote it, and a signature that does not verify fails
+  the release.
+
+  What each certificate costs and what it does and does not buy is in
+  `docs/SIGNING.md`, including the part worth knowing before buying one:
+  **Authenticode does not clear SmartScreen.** Microsoft removed every EV
+  code-signing OID from its Trusted Root Program in August 2024, so OV and EV
+  now accrue reputation identically — by download volume against that exact
+  certificate — and a renewal starts over. macOS is the platform where signing
+  really does remove the warning.
+
+- **Build provenance on every asset**, which needs no certificate and costs
+  nothing: GitHub signs a statement that these exact bytes came out of this
+  workflow at this commit, verifiable with
+  `gh attestation verify <asset> --repo AlfaCode-Team/hkm-ppkg`. It is the only
+  attestation here that covers all ten platforms, the six with no runner to
+  execute them included. Neither Windows nor macOS reads it, so it removes no
+  warning — it is a stronger claim about origin than a checksum, and it is free.
+
+### Changed
+
+- **`SHA256SUMS` no longer lists `SHA256SUMS.asc`.** A signature over the
+  checksum file cannot be listed inside it: the release writes a signature in
+  the build job, rewrites the checksums once the macOS `.pkg` arrives, and signs
+  again — so the first signature's hash would be recorded and then invalidated,
+  and `sha256sum --check` would fail on the release's own signature file.
+
+- **The release notes now report what the release actually carries** instead of
+  asserting it. `release-notes.sh` reads the asset list, so the day a signing
+  key lands in the repository secrets the notes stop saying the release is
+  unsigned, with no second edit anywhere. The previous wording was a sentence
+  that would have gone stale the moment signing was wired in.
+
+### Fixed
+
+- **The normal release path would have silently skipped every signature.**
+  `auto-release.yml` calls `release.yml` through `workflow_call`, which passes
+  **no secrets** unless told to, and `sign.sh` correctly reads an absent secret
+  as "this release is not signed" — the right reading for a fork, and
+  catastrophic here. The release would have published, every check would have
+  been green, and nothing would have been signed. The call now passes
+  `secrets: inherit`, and the `id-token`/`attestations` scopes the provenance
+  needs, which a called workflow cannot hold unless its caller does.
+
 ## [0.2.1] - 2026-12-20
 
 ### Fixed

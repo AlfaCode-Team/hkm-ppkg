@@ -16,11 +16,16 @@
 #   .exe   x64, arm64                     makensis    (NSIS — no Windows needed)
 #   .pkg   x86_64, aarch64                pkgbuild    (macOS ONLY; skipped elsewhere)
 #
-# NOTHING HERE IS SIGNED. No Authenticode certificate, no Apple Developer ID, no
-# GPG key for the apt/dnf metadata. SmartScreen will warn on the `.exe`,
-# Gatekeeper will refuse the `.pkg` without a right-click → Open, and `apt`/`dnf`
-# treat these as local files rather than a repository. Signing is a key-custody
-# decision, not a packaging one, so it is declared rather than faked.
+# NOTHING HERE SIGNS ANYTHING, and that is a division of labour rather than a
+# gap: sign.sh does the signing, and package.sh calls it at the two points where
+# the order matters — the Windows binary BEFORE this script wraps it in a .msi
+# and a setup .exe, and those installers after. Signing anything here would do it
+# in the wrong order or twice.
+#
+# Whether a given build IS signed depends on the credentials in the environment
+# and on nothing in this file; with none set, sign.sh prints SKIPPED and the
+# packages are exactly what they were before it existed. docs/SIGNING.md has the
+# whole story, including what each certificate does and does not buy.
 #
 # Every Linux binary is static musl, so `Depends:`/`Requires:` are empty by fact
 # and not by omission.
@@ -99,9 +104,17 @@ binary_for() {
         # `tar --strip-components=1` does not care what the directory is called
         # and the tar path never noticed a mismatch, so naming it here made the
         # Windows path the only one that broke when the two disagreed.
+        #
+        # `sed -n 1p` below, and not `head -1`: this script runs under
+        # `pipefail`, and `head` exits after its line, so `find` gets EPIPE and
+        # the whole pipeline fails. It survives today only because there is
+        # exactly one directory to list and find has nothing more to write; a
+        # second one would break the Windows .msi and .exe, intermittently. The
+        # same shape in sign-selftest.sh DID fail, on the ubuntu runner only —
+        # GNU tar reports it and BSD tar does not, so it passed every local run.
         ( cd "$dir" \
           && unzip -qo "$zip" \
-          && top=$(find . -mindepth 1 -maxdepth 1 -type d | head -1) \
+          && top=$(find . -mindepth 1 -maxdepth 1 -type d | sed -n '1p') \
           && [ -n "$top" ] \
           && mv "$top"/* . \
           && rmdir "$top" )
