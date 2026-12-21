@@ -132,9 +132,8 @@ test "the options shapes PathRepository actually builds" {
     try testing.expectEqualStrings(
         "a:4:{s:7:\"symlink\";b:1;s:9:\"reference\";s:6:\"config\";s:8:\"versions\";" ++
             "a:2:{s:3:\"a/b\";s:3:\"2.0\";s:3:\"c/d\";s:8:\"dev-main\";}s:8:\"relative\";b:0;}",
-        try recorded(a,
-            "{\"symlink\":true,\"reference\":\"config\"," ++
-                "\"versions\":{\"a/b\":\"2.0\",\"c/d\":\"dev-main\"},\"relative\":false}"),
+        try recorded(a, "{\"symlink\":true,\"reference\":\"config\"," ++
+            "\"versions\":{\"a/b\":\"2.0\",\"c/d\":\"dev-main\"},\"relative\":false}"),
     );
     try testing.expectEqualStrings("a:0:{}", try recorded(a, "{}"));
 }
@@ -148,9 +147,8 @@ test "every scalar PHP can reach through json_decode" {
         "a:6:{s:1:\"n\";N;s:1:\"i\";i:42;s:3:\"neg\";i:-7;s:1:\"f\";d:1.5;" ++
             "s:4:\"list\";a:2:{i:0;s:1:\"a\";i:1;s:1:\"b\";}" ++
             "s:6:\"nested\";a:1:{s:1:\"k\";a:1:{s:4:\"deep\";b:1;}}}",
-        try recorded(a,
-            "{\"n\":null,\"i\":42,\"neg\":-7,\"f\":1.5,\"list\":[\"a\",\"b\"]," ++
-                "\"nested\":{\"k\":{\"deep\":true}}}"),
+        try recorded(a, "{\"n\":null,\"i\":42,\"neg\":-7,\"f\":1.5,\"list\":[\"a\",\"b\"]," ++
+            "\"nested\":{\"k\":{\"deep\":true}}}"),
     );
 }
 

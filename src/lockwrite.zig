@@ -123,15 +123,15 @@ const dropped = [_][]const u8{ "version_normalized", "installation-source", "min
 /// Two orders for what looks like the same object, and getting them confused
 /// produces two files that are each individually plausible.
 const installed_order = [_][]const u8{
-    "name",              "version",          "version_normalized",  "target-dir",
-    "source",            "dist",             "require",             "conflict",
-    "provide",           "replace",          "require-dev",         "suggest",
-    "time",              "published-time",   "default-branch",      "bin",
-    "type",              "extra",            "installation-source", "autoload",
-    "autoload-dev",      "notification-url", "include-path",        "php-ext",
-    "archive",           "scripts",          "license",             "authors",
-    "description",       "homepage",         "keywords",            "repositories",
-    "support",           "funding",          "abandoned",           "transport-options",
+    "name",         "version",          "version_normalized",  "target-dir",
+    "source",       "dist",             "require",             "conflict",
+    "provide",      "replace",          "require-dev",         "suggest",
+    "time",         "published-time",   "default-branch",      "bin",
+    "type",         "extra",            "installation-source", "autoload",
+    "autoload-dev", "notification-url", "include-path",        "php-ext",
+    "archive",      "scripts",          "license",             "authors",
+    "description",  "homepage",         "keywords",            "repositories",
+    "support",      "funding",          "abandoned",           "transport-options",
     "install-path",
 };
 
