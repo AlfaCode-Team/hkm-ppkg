@@ -438,7 +438,7 @@ Composer's `vcs-repository` type enum, verbatim:
 
 | Type | Status |
 |---|---|
-| `path` | ✅ byte-identical tree, symlink + mirror |
+| `path` | ✅ byte-identical tree and lock, symlink + mirror, and **`options` fixed 2026-12-22** — see the table below |
 | `vcs`/`git`/`github` | ✅ GitHub over static endpoints, no API quota |
 | `vcs` → any other git host | ✅ bare mirror in the cache, one clone |
 | `hg`/`mercurial` | ✅ `--noupdate` clone |
@@ -453,6 +453,57 @@ Composer's `vcs-repository` type enum, verbatim:
 | `security-advisories` · `filter` | ✅ **acted on** — advisories are fetched (`api-url` by POST in batches of 500, else each package's metadata document) and the malware list is enforced on `install`, `update` and `audit`. Both were WARNED as unsupported until 2026-12-13; see the audit note below |
 | `mirrors` · `providers-api` · `includes` (beside a v2 layout) | 🚫 warned per repository, one finding each, naming what that key costs |
 | `metadata-changes-url` · `list` · `search` · `notify-batch` POST | ◐ not acted on and no longer warned about: Composer 2.11.2 does not read `metadata-changes-url` either, and `list`/`search` reach no surface here — resolution never enumerates a repository. `notify-batch` POST is sent (`install.zig`), so only the row's old placement was wrong |
+
+#### `path` repository `options` — fixed 2026-12-22
+
+`repositories[].options` was never read: the string `"options"` appeared nowhere in
+`src/`. All four keys `PathRepository` honours were therefore absent, and `compat`
+answered "Nothing in this composer.json is unsupported" for a project using any of
+them — an R8 breach, since the resolver knew something the gate did not. The hkm
+kernel's own `composer.json` pins `alfacode-team/http` with `options.versions`, so
+`update` REFUSED a project Composer locks without complaint.
+
+| key | what it does | status |
+|---|---|---|
+| `versions` | `$package['version']` for a named package, overriding even a declared `version` | ✅ |
+| `symlink` | `false` mirrors instead of linking; rides into the lock as `transport-options.symlink` | ✅ — dropping it from a written lock made the next `install` SYMLINK a tree the project asked to have mirrored |
+| `relative` | appended by `__construct` when absent (`!isAbsolutePath($url)`); `false` stores the absolute symlink target | ✅ |
+| `reference` | `none` omits `dist.reference`; `config`/`auto` hash it; `auto` on a git working copy takes HEAD instead | ✅ — `auto` reads `.git/HEAD` plus loose and packed refs, and keeps the hash for a submodule or worktree, where Composer's `is_dir('.git')` is false too |
+
+The reference is `sha1($json . serialize($this->options))`, so EVERY option key is part
+of it whether the installer reads that key or not: `phpserialize.zig` reproduces PHP's
+`serialize()` for the json-decoded value space, including the numeric-string-to-int key
+rule, against a corpus recorded from PHP 8.5. Verified end to end on the kernel's own
+`modules/http`: `6c8541d7534fa6e21b7d7acaa70867359f37a139`, the reference in its
+committed lock.
+
+The version a path package gets has three more sources, and only the first was read.
+`PathRepository::initialize` takes them in this order, each one only when nothing
+earlier named a version: the declared `version`, `options.versions`,
+`COMPOSER_ROOT_VERSION` **when `git rev-parse HEAD` answers the same commit in the
+package directory and in the project** — the monorepo shape — and finally
+`VersionGuesser`. Both middle sources are now implemented, and the suite carries the
+negative control: the same variable with the package in its OWN git repository, where
+the HEADs differ and Composer ignores it.
+
+The guess itself was wrong in the same shape. Composer guesses by running git **inside
+the package directory**, and git walks up, so a `packages/x` with no `.git` of its own
+is named after the branch of the repository it sits in. This package stopped at the
+directory: measured on a project repository checked out at `topic`, Composer said
+`dev-topic` and this said `dev-main` — a wrong version written to the lock, silently,
+for every path package in a monorepo not on `main`. Fixed; row `enclosing`. A submodule
+or worktree is unaffected either way, because `.git` there is a file holding a
+`gitdir:` pointer that was already followed.
+
+Three further divergences fell out of the same work, each recorded in
+`test/parity/path-options/`:
+
+* a path package with **no version and no git anywhere above it** locked as
+  `dev-master`; Composer's `PathRepository::initialize` ends at `dev-main`;
+* **`minimum-stability`** declared by a path package reached the lock and
+  `installed.json`. `ArrayDumper::dump` writes it only for a `RootPackageInterface`;
+* **`scripts`** were copied raw. `ArrayLoader` casts each entry with `(array)`, so
+  `"test": "phpunit"` is `["phpunit"]` in both files.
 
 **The eight "ignored key" warnings were audited one by one on 2026-12-13, and five of
 them were wrong.** `compat` raised a single finding that named every unsupported key it
@@ -521,10 +572,23 @@ All 13 root keys from `composer-lock-schema.json` are written in Composer's orde
 `platform-dev` `platform-overrides` `plugin-api-version`. ✅ — 76 real locks re-render
 unchanged; Composer installs from a lock this wrote without reporting it out of date.
 
-**Gap:** the `aliases` array is only ever populated from `extra.branch-alias`. The
-**inline alias** syntax — `"vendor/pkg": "dev-feature as 1.2.x-dev"` — is handled
-nowhere in `src/`. It is the documented way a fork satisfies a `^1.2` constraint, and a
-project using it resolves as though the constraint were `dev-feature` ⇒ band 3, silent.
+`plugin-api-version` is **not** derived from the baseline at build time — it is a
+constant in `platform.zig`, and on 2026-12-22 it still read `2.9.0`, the value from
+Composer 2.10.3. `PluginInterface::PLUGIN_API_VERSION` in the pinned 2.11.2 is `2.11.0`,
+so every lock this wrote named an older plugin API than the Composer it claims parity
+with. Re-derived to `2.11.0`. **Re-derive it whenever `.composer-baseline` moves**:
+`php -r 'echo Composer\Plugin\PluginInterface::PLUGIN_API_VERSION;'` against the phar.
+`runtime-api-version` was re-checked at the same time and is unchanged at `2.2.2`.
+
+Two values a path package put in the lock were wrong and are fixed: `minimum-stability`,
+which `ArrayDumper::dump` writes only for a `RootPackageInterface`, and a scalar
+`scripts` entry, which `ArrayLoader` `(array)`-casts. See §2.4.
+
+**Closed.** This said the `aliases` array came only from `extra.branch-alias` and that
+the **inline alias** syntax — `"vendor/pkg": "dev-feature as 1.2.x-dev"` — was handled
+nowhere in `src/`. It is read (`manifest.zig`, `solver.zig`), a malformed one refuses the
+project in Composer's own wording, and `test/parity/aliases/` compares what each tool's
+lock SAYS — packages, packages-dev, aliases, stability-flags — for both.
 
 ### 2.6 Events — 24
 
@@ -611,7 +675,9 @@ agreeing with `composer show --platform` on 31 libraries and with
 `autoload_namespaces.php` `autoload_psr4.php` `autoload_classmap.php`
 `autoload_files.php` `autoload_static.php` `autoload_real.php` `autoload.php`
 `include_paths.php` `platform_check.php` `InstalledVersions.php` `installed.php`
-`installed.json` · `ClassLoader.php` embedded from Composer 2.10.3.
+`installed.json` · `ClassLoader.php` and `InstalledVersions.php` embedded verbatim.
+Both were re-hashed against the pinned 2.11.2 phar on 2026-12-22 and are byte-identical
+to it (`7f146de6…`, `83f18357…`), so the embedded copies are current for this baseline.
 
 Open: `--strict-psr-autoloader` / `--strict-ambiguous` (diagnostics, band 4) and
 `--apcu-prefix` as a flag.
@@ -1252,7 +1318,7 @@ at the point of use ([R14](#r14--divergence-is-declared-in-the-readme-before-it-
 
 | Divergence | Why it is right |
 |---|---|
-| **No plugin execution** | [2.14](#214-the-plugin-api). The alternative is depending on the tool being replaced |
+| **No `composer/composer` for plugins** | [2.14](#214-the-plugin-api). Plugins RUN, against a shim that holds a handle and no logic. The divergence is the shim's surface: a plugin reaching for a member it does not implement is refused BY NAME before it executes a line, where Composer would have run it. This row read "No plugin execution" until 2026-12-22; that stopped being true when §2.14 moved from ⛔ to ◐ |
 | **Metadata without the GitHub API** | `git ls-remote` + `raw.githubusercontent.com` answer the same questions with no quota. This is the 375.6s → 1.67s row and the reason the project exists |
 | **`exhausted` ≠ `unsatisfiable`** | A backtracking search that admits giving up is more honest than a SAT solver's "impossible" would be if this one claimed it |
 | **`compat` as a first-class command** | Composer has no equivalent. A tool that does less must be able to say so **before** touching a file |

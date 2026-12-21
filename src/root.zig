@@ -47,6 +47,8 @@ pub const lockwrite = @import("lockwrite.zig");
 pub const contenthash = @import("contenthash.zig");
 /// PHP's json_encode itself, in both the configurations Composer uses.
 pub const phpjson = @import("phpjson.zig");
+/// PHP's serialize(), for the options a path repository hashes into a reference.
+pub const phpserialize = @import("phpserialize.zig");
 /// Editing composer.json in place — `require` / `remove` without reformatting.
 pub const jsonedit = @import("jsonedit.zig");
 /// Credentials — auth.json, COMPOSER_AUTH, and the config credential blocks.

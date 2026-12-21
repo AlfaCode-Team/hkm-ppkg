@@ -1,0 +1,16 @@
+none: lock                                           ok  {"version":"dev-main","dist":{"type":"path","url":"lib","reference":"b480ec5329f5f1c06ad5ba2503e21698332f7b02"},"transport-options":{"relative":true},"scripts":{"test":["phpunit"],"check":["@test"]},"minimum-stability":"<absent>"}
+none: tree                                           ok  symlink -> ../../lib/
+versions: lock                                       ok  {"version":"1.0.1","dist":{"type":"path","url":"lib","reference":"99e7ca515f9cbe36ca28cb172269c4c2c535e477"},"transport-options":{"relative":true},"scripts":{"test":["phpunit"],"check":["@test"]},"minimum-stability":"<absent>"}
+versions: tree                                       ok  symlink -> ../../lib/
+symlink: lock                                        ok  {"version":"dev-main","dist":{"type":"path","url":"lib","reference":"aa591170a7fadd79a4f53ffea9ee1e256e55fd1b"},"transport-options":{"symlink":false,"relative":true},"scripts":{"test":["phpunit"],"check":["@test"]},"minimum-stability":"<absent>"}
+symlink: tree                                        ok  directory (2 files)
+reference: lock                                      ok  {"version":"2.0.0","dist":{"type":"path","url":"lib"},"transport-options":{"relative":true},"scripts":{"test":["phpunit"],"check":["@test"]},"minimum-stability":"<absent>"}
+reference: tree                                      ok  symlink -> ../../lib/
+absolute: lock                                       ok  {"version":"1.0.1","dist":{"type":"path","url":"<project>/lib","reference":"08d2c9d0b209bd71e99f67b390c768e3c8ec1520"},"transport-options":{"relative":false},"scripts":{"test":["phpunit"],"check":["@test"]},"minimum-stability":"<absent>"}
+absolute: tree                                       ok  symlink -> <project>/lib/
+rootversion: lock                                    ok  {"version":"1.4.0","dist":{"type":"path","url":"lib","reference":"b480ec5329f5f1c06ad5ba2503e21698332f7b02"},"transport-options":{"relative":true},"scripts":{"test":["phpunit"],"check":["@test"]},"minimum-stability":"<absent>"}
+rootversion: tree                                    ok  symlink -> ../../lib/
+rootversion-sep: lock                                ok  {"version":"dev-main","dist":{"type":"path","url":"lib","reference":"965ffb2c11885426ced5f281b757190de4a769d1"},"transport-options":{"relative":true},"scripts":{"test":["phpunit"],"check":["@test"]},"minimum-stability":"<absent>"}
+rootversion-sep: tree                                ok  symlink -> ../../lib/
+enclosing: lock                                      ok  {"version":"dev-topic","dist":{"type":"path","url":"lib","reference":"b480ec5329f5f1c06ad5ba2503e21698332f7b02"},"transport-options":{"relative":true},"scripts":{"test":["phpunit"],"check":["@test"]},"minimum-stability":"<absent>"}
+enclosing: tree                                      ok  symlink -> ../../lib/
