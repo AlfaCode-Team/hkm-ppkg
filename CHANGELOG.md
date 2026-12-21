@@ -12,6 +12,97 @@ because that is the change that matters to a consumer.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
+### Added
+
+- **A `path` repository's `options` are read.** All four keys
+  `PathRepository::initialize` honours, none of which this package parsed
+  before — the string `"options"` appeared nowhere in `src/`:
+
+  - `versions` pins a named package, overriding even a declared `version`. The
+    hkm kernel uses it for `alfacode-team/http`, so `update` REFUSED a project
+    that Composer locks without complaint.
+  - `symlink: false` mirrors instead of linking, and rides into the lock as
+    `transport-options.symlink`.
+  - `relative` is appended by `__construct` when absent; `false` stores the
+    absolute symlink target.
+  - `reference` chooses what `dist.reference` is: `none` omits the key,
+    `config` hashes, `auto` takes the git HEAD of a working copy and keeps the
+    hash for a submodule or a worktree, where Composer's `is_dir('.git')` is
+    false too.
+
+  The reference is `sha1($json . serialize($this->options))`, so every option
+  key is inside it whether the installer reads that key or not. `phpserialize`
+  — a new public module on `root.zig` — reproduces PHP's `serialize()` over the
+  json-decoded value space, numeric-string array keys included, against a
+  corpus recorded from PHP 8.5. It reproduces the reference in the hkm kernel's
+  committed lock exactly.
+
+- **`test/parity/path-options/`**, eight shapes over one fixture, each tool
+  writing its OWN lock and then installing it, so a row that agrees proves the
+  writer and the reader agree. 16 rows, no differences.
+
+### Changed
+
+Each of these produces a **different lock, and so a different vendor tree**,
+for a project that was already resolving without an error.
+
+- **A path package's version has four sources, and three were missing.** In
+  `PathRepository::initialize`'s order, each only when nothing earlier named
+  one: the declared `version`, `options.versions`, `COMPOSER_ROOT_VERSION`
+  when `git rev-parse HEAD` answers the same commit in the package and in the
+  project — the monorepo shape — and finally the guess.
+
+- **The guess reads the repository the package BELONGS to.** Composer guesses
+  by running git inside the package directory, and git walks up, so a
+  `packages/x` with no `.git` of its own is named after the branch of the
+  repository it sits in. This package stopped at the directory: measured on a
+  project checked out at `topic`, Composer said `dev-topic` and this said
+  `dev-main`. That was a wrong version in the lock, silently, for every path
+  package in a monorepo not on `main`. With no git anywhere above it the
+  answer is `dev-main`, not `dev-master`.
+
+- **`plugin-api-version` is `2.11.0`.** It was `2.9.0`, the value from Composer
+  2.10.3, against a 2.11.2 baseline — every lock this wrote named an older
+  plugin API than the Composer it claims parity with. Re-derived from the
+  pinned phar, where `runtime-api-version` was re-checked and is unchanged.
+  Re-derive both whenever `.composer-baseline` moves.
+
+- **A path package's `minimum-stability` no longer reaches the lock or
+  `installed.json`.** `ArrayDumper::dump` writes it only for a
+  `RootPackageInterface`.
+
+- **A scalar `scripts` entry is `(array)`-cast**, as `ArrayLoader` casts it, so
+  `"test": "phpunit"` is `["phpunit"]` in both files.
+
+### Fixed
+
+- An **absolute `url`** on a `path` repository was joined onto the project
+  root, producing a path that does not exist — and so a repository that was
+  silently empty rather than one that failed.
+
+- A symlinked path package now gets Composer's exact link: the target
+  `realpath`ed with a trailing `/`, relative or absolute according to
+  `transport-options.relative`, which defaults to true the way Composer's
+  `+ ['relative' => true]` does.
+
+- `audit`, `show`, `why`, `licenses`, `status`, `outdated`, `fund`, `suggests`
+  and `prohibits` resolved the layout with a null environment, so
+  `COMPOSER_VENDOR_DIR` and `COMPOSER_BIN_DIR` reached none of them. They read
+  the tree the project configured.
+
+### Documented
+
+- `docs/COMPOSER-PARITY.md` records the `path` `options` table, the four
+  version sources and the `plugin-api-version` re-derivation — and two rows of
+  it that had gone stale are corrected: **"No plugin execution"** in Part 5,
+  which stopped being true when §2.14 moved out of the blocked column, and the
+  **inline-alias gap** in §2.5, which has had its own parity suite since.
+
+- The embedded `ClassLoader.php` and `InstalledVersions.php` were re-hashed
+  against the pinned 2.11.2 phar and are byte-identical to it.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added
