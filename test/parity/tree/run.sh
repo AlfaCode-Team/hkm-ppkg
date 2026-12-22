@@ -75,6 +75,10 @@ expect_both() {
 # A recorded DIVERGENCE: the two tools differ, deliberately, and the row fails
 # if either side stops being what was recorded — so a divergence cannot quietly
 # become a different one. $1 = what, $2/$3 = recorded, $4/$5 = actual.
+#
+# No caller since 0.4.0, when the symlink trailing slash became an agreement:
+# kept because it is how this fixture records the next one, and because a row
+# that turns into a divergence should be written this way rather than relaxed.
 expect_pair() {
     local mark="composer=$4 ppkg=$5 (recorded divergence)"
     if [ "$2" != "$4" ] || [ "$3" != "$5" ]; then
@@ -278,11 +282,11 @@ link_target() {              # $1 = tool
     readlink "$work/$1/proj/vendor/acme/pathlib" 2>/dev/null || echo "(not a symlink)"
 }
 # Composer symlinks with a TRAILING SLASH — `symlink($shortestPath.'/', $path)`
-# in `PathDownloader::install` — and this package does not. Both links resolve
-# to the same directory, which the next row checks by resolving them; the
-# difference is in the link's own string and `diff -r` cannot see it, so it is
-# pinned here.
-expect_pair "path repo symlink target" "../../../pathlib/" "../../../pathlib" \
+# in `PathDownloader::install`. This package did not until 0.4.0, and the row
+# was a recorded divergence; it is an agreement now. The string is still pinned
+# rather than merely compared, because `diff -r` cannot see a link's own text
+# and the next row — which resolves both links — passes either way.
+expect_both "path repo symlink target" "../../../pathlib/" \
     "$(link_target composer)" "$(link_target ppkg)"
 check "the symlink resolves to the same package" \
     "$(cd "$work/composer/proj/vendor/acme/pathlib" && pwd -P | sed "s|$work/composer||")" \
@@ -447,10 +451,11 @@ That is what a `package` repository, an `artifact` repository and an svn
 revision all produce, and it is what caught a dist cache keyed on the reference
 alone handing one package's archive to the other. Keep it identical.
 
-The divergence: composer's symlink for a path repository carries a trailing
-slash (`symlink($shortestPath.'/', $path)`) and this package's does not. Both
-resolve to the same directory, which is asserted; the string is pinned so the
-difference cannot quietly become a different one.
+The symlink a path repository gets carries a trailing slash
+(`symlink($shortestPath.'/', $path)`). This was a recorded divergence until
+0.4.0 — composer's link had the slash and this package's did not — and both
+resolve to the same directory either way, so only the pinned string says which
+is true. It is an agreement now; the pin stays.
 NOTE
     } > RECORDED.txt
     echo "RECORDED.txt rewritten."

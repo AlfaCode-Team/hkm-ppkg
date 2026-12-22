@@ -85,7 +85,11 @@ for a project that was already resolving without an error.
 - A symlinked path package now gets Composer's exact link: the target
   `realpath`ed with a trailing `/`, relative or absolute according to
   `transport-options.relative`, which defaults to true the way Composer's
-  `+ ['relative' => true]` does.
+  `+ ['relative' => true]` does. The trailing slash was a **recorded
+  divergence** in `test/parity/tree/` — both links resolved to the same
+  directory, so only the pinned string said which was true — and that row is an
+  agreement now, asserted against the exact text rather than against the other
+  tool.
 
 - `audit`, `show`, `why`, `licenses`, `status`, `outdated`, `fund`, `suggests`
   and `prohibits` resolved the layout with a null environment, so
