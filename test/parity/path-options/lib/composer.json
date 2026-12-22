@@ -1,0 +1,10 @@
+{
+    "name": "acme/lib",
+    "description": "A path package with no version of its own.",
+    "minimum-stability": "stable",
+    "scripts": {
+        "test": "phpunit",
+        "check": ["@test"]
+    },
+    "autoload": { "psr-4": { "Acme\\": "src/" } }
+}

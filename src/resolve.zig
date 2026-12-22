@@ -31,6 +31,7 @@ const repo_mod = @import("repo.zig");
 const git = @import("git.zig");
 const auth = @import("auth.zig");
 const platform_mod = @import("platform.zig");
+const phpserialize = @import("phpserialize.zig");
 const settings = @import("settings.zig");
 const policy = @import("policy.zig");
 
@@ -99,6 +100,12 @@ const ProjectPool = struct {
     root_dir: []const u8,
     cache_dir: []const u8,
     locals: []const Local,
+    /// `COMPOSER_ROOT_VERSION`, already through `rootVersionFromEnv` (so PHP's
+    /// falsy values are null here). `PathRepository::initialize` gives this to
+    /// a path package that declares no version when the package's git HEAD is
+    /// the SAME commit as the project's — the monorepo case, where the path
+    /// entries are directories of the repository being built.
+    root_version_env: ?[]const u8 = null,
     /// `package`, `artifact`, `vcs`, `hg` and `svn` entries, read up front and
     /// kept PER DECLARED ENTRY.
     ///
@@ -210,13 +217,144 @@ const ProjectPool = struct {
     };
 
     /// `hash('sha1', $json . serialize($this->options))`.
-    fn pathReference(allocator: std.mem.Allocator, composer_json: []const u8) ![]const u8 {
+    fn pathReference(
+        allocator: std.mem.Allocator,
+        composer_json: []const u8,
+        options: std.json.ObjectMap,
+    ) ![]const u8 {
         var digest: [20]u8 = undefined;
         var h = std.crypto.hash.Sha1.init(.{});
         h.update(composer_json);
-        h.update("a:1:{s:8:\"relative\";b:1;}");
+        h.update(try phpserialize.serialize(allocator, .{ .object = options }));
         h.final(&digest);
         return std.fmt.allocPrint(allocator, "{x}", .{&digest});
+    }
+
+    /// `$this->options` for a path repository.
+    ///
+    /// `PathRepository::__construct` takes the entry's `options` object as
+    /// declared and appends `relative` when it is absent, its value being
+    /// whether the url is NOT absolute. The append order is load-bearing: this
+    /// map is PHP-serialised into `dist.reference`, and a map that put
+    /// `relative` first would hash differently from Composer's for every
+    /// project that declares any other option.
+    fn pathOptions(allocator: std.mem.Allocator, local: Local) !std.json.ObjectMap {
+        var out: std.json.ObjectMap = .empty;
+
+        if (local.entry.raw) |raw| {
+            if (raw == .object) {
+                if (raw.object.get("options")) |o| {
+                    if (o == .object) {
+                        var it = o.object.iterator();
+                        while (it.next()) |e| try out.put(allocator, e.key_ptr.*, e.value_ptr.*);
+                    }
+                }
+            }
+        }
+
+        if (out.get("relative") == null) {
+            try out.put(allocator, "relative", .{ .bool = !isAbsolutePath(local.url) });
+        }
+        return out;
+    }
+
+    /// `Filesystem::isAbsolutePath`, plus the `~` that `Platform::expandPath`
+    /// turns into one before the check ever runs.
+    fn isAbsolutePath(url: []const u8) bool {
+        if (url.len == 0) return false;
+        if (url[0] == '/' or url[0] == '\\') return true;
+        if (url[0] == '~') return true;
+        // `C:\…` — a drive letter, which is what Composer tests for.
+        if (url.len > 1 and url[1] == ':') return true;
+        return std.mem.startsWith(u8, url, "file://");
+    }
+
+    /// The commit `HEAD` names, when `dir` is its OWN git working copy.
+    ///
+    /// Composer replaces the options hash with this for `reference: auto`, but
+    /// only behind `is_dir($path . '/.git')` — so a submodule or a linked
+    /// worktree, where `.git` is a file holding `gitdir:`, is deliberately NOT
+    /// covered and keeps the hash. `resolveGitDir` is therefore the wrong
+    /// helper here: following the pointer would hand back a sha where Composer
+    /// records a hash, for every submodule in the project.
+    ///
+    /// Returns null when the repository cannot be read, which is the branch
+    /// Composer takes when its `git rev-list` fails: the hash stands.
+    fn gitHeadOfWorkingCopy(allocator: std.mem.Allocator, io: Io, dir: []const u8) !?[]const u8 {
+        const dot_git = try std.fs.path.join(allocator, &.{ dir, ".git" });
+        var d = Dir.cwd().openDir(io, dot_git, .{}) catch return null;
+        d.close(io);
+
+        return headSha(allocator, io, dot_git);
+    }
+
+    /// What `git rev-parse HEAD` would print in `dir`, or null if it would
+    /// fail. Unlike `gitHeadOfWorkingCopy` this FOLLOWS the `gitdir:` pointer,
+    /// because `git rev-parse` works in a submodule and in a worktree too —
+    /// this models the command, not Composer's `is_dir('.git')` test.
+    fn gitHead(allocator: std.mem.Allocator, io: Io, dir: []const u8) !?[]const u8 {
+        return headSha(allocator, io, try discoverGitDir(allocator, io, dir) orelse return null);
+    }
+
+    /// The git directory `dir` BELONGS to, found the way git finds it: look
+    /// for `.git` here, then in each parent. A directory of a repository is
+    /// not itself a repository, and `git rev-parse HEAD` run inside one still
+    /// answers — which is the command Composer runs, so stopping at `dir`
+    /// would make a path package in a monorepo look like no git at all.
+    fn discoverGitDir(allocator: std.mem.Allocator, io: Io, dir: []const u8) !?[]const u8 {
+        // Absolute, so the walk up terminates and does not depend on cwd.
+        var at: []const u8 = Dir.cwd().realPathFileAlloc(io, dir, allocator) catch dir;
+        while (true) {
+            const git_dir = try resolveGitDir(allocator, io, at);
+            const head = try std.fs.path.join(allocator, &.{ git_dir, "HEAD" });
+            if (Dir.cwd().access(io, head, .{})) |_| return git_dir else |_| {}
+            at = std.fs.path.dirname(at) orelse return null;
+            if (at.len == 0) return null;
+        }
+    }
+
+    /// The commit id HEAD names inside an already-resolved git directory.
+    /// Reads the ref files rather than spawning git: resolution is otherwise
+    /// process-free, and `git` need not be on PATH in a deployed tree.
+    fn headSha(allocator: std.mem.Allocator, io: Io, git_dir: []const u8) !?[]const u8 {
+        const head_path = try std.fs.path.join(allocator, &.{ git_dir, "HEAD" });
+        const head = Dir.cwd().readFileAlloc(io, head_path, allocator, .limited(4096)) catch return null;
+        const text = std.mem.trim(u8, head, " \n\r\t");
+
+        if (!std.mem.startsWith(u8, text, "ref: ")) {
+            return if (isObjectId(text)) text else null;
+        }
+        const ref = std.mem.trim(u8, text["ref: ".len..], " \n\r\t");
+
+        // A loose ref first, then packed-refs — the two places git keeps one.
+        const loose_path = try std.fs.path.join(allocator, &.{ git_dir, ref });
+        if (Dir.cwd().readFileAlloc(io, loose_path, allocator, .limited(4096))) |loose| {
+            const sha = std.mem.trim(u8, loose, " \n\r\t");
+            if (isObjectId(sha)) return sha;
+        } else |_| {}
+
+        const packed_path = try std.fs.path.join(allocator, &.{ git_dir, "packed-refs" });
+        const packed_text = Dir.cwd().readFileAlloc(io, packed_path, allocator, .limited(4 * 1024 * 1024)) catch return null;
+        var lines = std.mem.splitScalar(u8, packed_text, '\n');
+        while (lines.next()) |line| {
+            const row = std.mem.trim(u8, line, " \r\t");
+            if (row.len == 0 or row[0] == '#' or row[0] == '^') continue;
+            const sp = std.mem.indexOfScalar(u8, row, ' ') orelse continue;
+            if (!std.mem.eql(u8, row[sp + 1 ..], ref)) continue;
+            const sha = row[0..sp];
+            if (isObjectId(sha)) return sha;
+        }
+        return null;
+    }
+
+    /// A git object id: 40 hex characters for sha1, 64 for a sha256 repository.
+    fn isObjectId(s: []const u8) bool {
+        if (s.len != 40 and s.len != 64) return false;
+        for (s) |c| {
+            const hex = (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
     }
     const Memo = struct { name: []const u8, candidates: []const packagist.Candidate };
 
@@ -795,6 +933,19 @@ const ProjectPool = struct {
     }
 
     /// A path repository contributes exactly one candidate: whatever is on disk.
+    /// `COMPOSER_ROOT_VERSION` for a path package, when Composer would use it:
+    /// the variable is set to a truthy value AND `git rev-parse HEAD` answers
+    /// the same commit in the package directory and in the project root. Both
+    /// reads must succeed — Composer's condition is two successful `execute`
+    /// calls with equal output, so a directory with no git is not a match.
+    fn rootVersionForPath(self: *ProjectPool, allocator: std.mem.Allocator, dir: []const u8) !?[]const u8 {
+        const root_version = self.root_version_env orelse return null;
+        const here = (try gitHead(allocator, self.io, dir)) orelse return null;
+        const root = (try gitHead(allocator, self.io, self.root_dir)) orelse return null;
+        if (!std.mem.eql(u8, here, root)) return null;
+        return root_version;
+    }
+
     fn localCandidate(self: *ProjectPool, allocator: std.mem.Allocator, local: Local) ![]const packagist.Candidate {
         const path = try std.fs.path.join(allocator, &.{ local.dir, "composer.json" });
         const source = Dir.cwd().readFileAlloc(self.io, path, allocator, .limited(4 * 1024 * 1024)) catch {
@@ -804,13 +955,44 @@ const ProjectPool = struct {
         if (parsed != .object) return error.NotFound;
 
         var obj = try parsed.object.clone(allocator);
+
+        // `$this->options` as `PathRepository::__construct` builds it: the
+        // entry's `options` object exactly as declared, with `relative`
+        // APPENDED when the project did not set it. Everything below reads
+        // this and nothing else — each of the four keys Composer documents
+        // here changes what lands in the lock.
+        const options = try pathOptions(allocator, local);
+
+        // `options.versions[<name>]` wins over a declared `version`: the
+        // package is parsed first and the pin written over it afterwards.
+        // This is the key the kernel's own `alfacode-team/http` entry uses,
+        // and reading it as absent is what made this package REFUSE a project
+        // Composer locks without complaint.
+        const pinned: ?[]const u8 = blk: {
+            const v = options.get("versions") orelse break :blk null;
+            if (v != .object) break :blk null;
+            const pin = v.object.get(local.name) orelse break :blk null;
+            break :blk if (pin == .string) pin.string else null;
+        };
+
         // A path package has no version of its own; Composer gives it the branch
         // it is checked out on, and the branch-alias is what lets a numeric
         // constraint match it.
-        const version = if (obj.get("version")) |v| switch (v) {
+        //
+        // Before the guess there is one more source, and only when nothing has
+        // named a version yet: `COMPOSER_ROOT_VERSION`, when this package's git
+        // HEAD is the same commit as the project's own. That is the monorepo
+        // shape — `{"type":"path","url":"packages/*"}` over directories of the
+        // repository being built — where Composer names every path package
+        // after the root instead of after the branch.
+        const declared: ?[]const u8 = if (obj.get("version")) |v| switch (v) {
             .string => |s| s,
-            else => try branchVersion(allocator, self.io, local.dir),
-        } else try branchVersion(allocator, self.io, local.dir);
+            else => null,
+        } else null;
+
+        const version = pinned orelse declared orelse
+            (try self.rootVersionForPath(allocator, local.dir)) orelse
+            try branchVersion(allocator, self.io, local.dir);
 
         try obj.put(allocator, "version", .{ .string = version });
 
@@ -829,20 +1011,60 @@ const ProjectPool = struct {
         //
         //     dist.type      "path"
         //     dist.url       the url AS DECLARED, relative to the project
-        //     dist.reference sha1(composer.json bytes . serialize(options))
-        //
-        // The options of a plain path repository are `['relative' => true]`,
-        // whose PHP serialisation is the literal below — reproduced rather
-        // than computed because there is exactly one shape of it and a
-        // serialiser for one value is more code than the value.
+        //     dist.reference per `options.reference`, below
         var dist: std.json.ObjectMap = .empty;
         try dist.put(allocator, "type", .{ .string = "path" });
         try dist.put(allocator, "url", .{ .string = local.url });
-        try dist.put(allocator, "reference", .{ .string = try pathReference(allocator, source) });
+
+        // `options.reference` — default `auto`:
+        //
+        //     none            dist.reference is NULL
+        //     config | auto   sha1(composer.json bytes . serialize(options))
+        //     anything else   no `reference` key at all
+        //
+        // and then, for `auto` ONLY, a path that is its own git working copy
+        // replaces that hash with the commit HEAD points at. `is_dir` is the
+        // condition Composer uses, so a submodule or a worktree — where `.git`
+        // is a FILE — keeps the hash. Every module in the hkm kernel is a
+        // submodule, which is why its committed lock holds hashes.
+        const ref_mode: []const u8 = if (options.get("reference")) |r|
+            (if (r == .string) r.string else "")
+        else
+            "auto";
+
+        const is_auto = std.mem.eql(u8, ref_mode, "auto");
+        if (std.mem.eql(u8, ref_mode, "none")) {
+            // `$package['dist']['reference'] = null` — and then `ArrayDumper`
+            // writes `dist.reference` only `if (null !== $value)`, so the key
+            // is ABSENT from the lock rather than present and null. A null
+            // there would be a value `install` has to interpret.
+        } else if (is_auto or std.mem.eql(u8, ref_mode, "config")) {
+            const hashed = try pathReference(allocator, source, options);
+            const head: ?[]const u8 = if (is_auto)
+                try gitHeadOfWorkingCopy(allocator, self.io, local.dir)
+            else
+                null;
+            try dist.put(allocator, "reference", .{ .string = head orelse hashed });
+        }
         try obj.put(allocator, "dist", .{ .object = dist });
 
+        // `array_intersect_key($this->options, ['symlink' => true, 'relative'
+        // => true])` — only those two keys, in the order `$this->options`
+        // holds them, and `versions` deliberately not among them.
+        //
+        // Dropping `symlink: false` here is not a cosmetic lock diff: it is
+        // the flag `install` reads to decide between a symlink and a copy, so
+        // a lock written without it makes the next install SYMLINK a tree the
+        // project asked to have mirrored — silently, and in the direction
+        // where an edit under vendor/ writes through to the source.
         var transport: std.json.ObjectMap = .empty;
-        try transport.put(allocator, "relative", .{ .bool = true });
+        var opt_it = options.iterator();
+        while (opt_it.next()) |e| {
+            const k = e.key_ptr.*;
+            if (std.mem.eql(u8, k, "symlink") or std.mem.eql(u8, k, "relative")) {
+                try transport.put(allocator, k, e.value_ptr.*);
+            }
+        }
         try obj.put(allocator, "transport-options", .{ .object = transport });
 
         const one = try allocator.alloc(packagist.Candidate, 1);
@@ -865,11 +1087,22 @@ const ProjectPool = struct {
     /// finds nothing and silently falls back to `dev-master`, which then
     /// disagrees with the lock for every one of them.
     fn branchVersion(allocator: std.mem.Allocator, io: Io, dir: []const u8) ![]const u8 {
-        const git_dir = try resolveGitDir(allocator, io, dir);
+        // The repository the package BELONGS to, not one it must itself be:
+        // Composer guesses by running git inside the directory, and git walks
+        // up. A `packages/x` with no `.git` of its own in a monorepo is named
+        // after the branch the monorepo is on — measured, `test/parity/
+        // path-options/` row `enclosing`, where Composer says `dev-topic`
+        // and stopping at the directory said `dev-main`.
+        const git_dir = (try discoverGitDir(allocator, io, dir)) orelse return "dev-main";
         const head_path = try std.fs.path.join(allocator, &.{ git_dir, "HEAD" });
 
         const head = Dir.cwd().readFileAlloc(io, head_path, allocator, .limited(4096)) catch {
-            return "dev-master";
+            // No VCS at all. `PathRepository::initialize` ends with
+            // `$package['version'] = 'dev-main'` when `guessVersion` has
+            // nothing to say, so a path package in a plain directory locks as
+            // `dev-main` — not as the name of the branch git would have been
+            // on. Measured against Composer 2.11.2 on a fixture with no `.git`.
+            return "dev-main";
         };
         const trimmed = std.mem.trim(u8, head, " \n\r\t");
 
@@ -1169,7 +1402,7 @@ pub fn command(
     var locals: std.ArrayList(ProjectPool.Local) = .empty;
     for (root.repositories) |repo| {
         if (repo.kind != .path or repo.url.len == 0) continue;
-        const dir = try std.fs.path.join(allocator, &.{ root_dir, repo.url });
+        const dir = try util.resolveRepoPath(allocator, root_dir, repo.url);
         if (try manifest.read(allocator, io, dir)) |m| {
             if (m.name.len > 0) try locals.append(allocator, .{
                 .name = m.name,
@@ -1230,6 +1463,7 @@ pub fn command(
         .root_dir = root_dir,
         .cache_dir = try fetch.cacheRoot(allocator, env, root_dir),
         .locals = locals.items,
+        .root_version_env = try manifest.rootVersionFromEnv(allocator, env.get("COMPOSER_ROOT_VERSION")),
         .meta = .{ .dev = need_dev },
     };
 

@@ -1,4 +1,4 @@
-Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-12.
+Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-22.
 Regenerate with ./run.sh --record.
 
 the lock's target-dir for acme/legacy                    Acme/Legacy
@@ -11,7 +11,7 @@ notify-on-install: the POST body                         ok
 htaccess-protect: which directories got one              ok
 htaccess-protect: the file's bytes                       ok
 COMPOSER_HTACCESS_PROTECT=0 writes nothing               ok
-path repo symlink target                                 composer=../../../pathlib/ ppkg=../../../pathlib (recorded divergence)
+path repo symlink target                                 ok (../../../pathlib/)
 the symlink resolves to the same package                 ok
 COMPOSER_MIRROR_PATH_REPOS='1' -> link or copy           ok
 COMPOSER_MIRROR_PATH_REPOS='0' -> link or copy           ok
@@ -48,7 +48,8 @@ That is what a `package` repository, an `artifact` repository and an svn
 revision all produce, and it is what caught a dist cache keyed on the reference
 alone handing one package's archive to the other. Keep it identical.
 
-The divergence: composer's symlink for a path repository carries a trailing
-slash (`symlink($shortestPath.'/', $path)`) and this package's does not. Both
-resolve to the same directory, which is asserted; the string is pinned so the
-difference cannot quietly become a different one.
+The symlink a path repository gets carries a trailing slash
+(`symlink($shortestPath.'/', $path)`). This was a recorded divergence until
+0.4.0 — composer's link had the slash and this package's did not — and both
+resolve to the same directory either way, so only the pinned string says which
+is true. It is an agreement now; the pin stays.

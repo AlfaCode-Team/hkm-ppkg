@@ -201,6 +201,18 @@ property a package manager can be shipped with:
   of a zip and a tarball plus an inline definition: same lock, same `vendor/`,
   same `installed.json` — including that an artifact records a sha1 and no
   `reference`, and that a `package` entry records neither.
+- **A `path` repository's `options` are read, and so is the version a path
+  package gets when nothing declares one.** All four keys `PathRepository`
+  honours — `versions`, `symlink`, `relative`, `reference` — plus the three
+  other things that decide the entry: `COMPOSER_ROOT_VERSION` when the package
+  shares the project's git HEAD, the branch of the repository the package
+  merely SITS IN when it has none of its own, and `dev-main` when there is no
+  git at all. Eight shapes in `test/parity/path-options/`, each tool writing
+  its own lock and then installing it. `dist.reference` is
+  `sha1($json . serialize($options))`, so every option key is in it whether the
+  installer reads that key or not — which is why PHP's `serialize()` had to be
+  reproduced, numeric-string array keys included.
+
 - **`extra.installer-paths` places packages exactly where Composer's
   `composer/installers` places them.** Same tree under `web/app/`, same
   `install-path` in `installed.json`, and the same `$baseDir`-anchored rules in

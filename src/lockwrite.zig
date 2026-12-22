@@ -97,13 +97,20 @@ const canonical_order = [_][]const u8{
     "support",
     "funding",
     "abandoned",
-    "minimum-stability",
     "transport-options",
     // `time` is appended after everything, by lockPackages.
 };
 
 /// Keys the lock does not carry, however they arrive.
-const dropped = [_][]const u8{ "version_normalized", "installation-source" };
+///
+/// `minimum-stability` is here because `ArrayDumper::dump` writes it ONLY for
+/// a `RootPackageInterface`, and neither `packages[]` nor `installed.json`
+/// ever holds the root. It is invisible on a package from a repository —
+/// packagist's metadata has been through the dumper already — and shows up
+/// only on a `path` package, whose composer.json is read raw: the kernel's own
+/// `modules/http` declares `"minimum-stability": "stable"`, and carrying it
+/// through put a key in the lock that Composer never writes there.
+const dropped = [_][]const u8{ "version_normalized", "installation-source", "minimum-stability" };
 
 /// `vendor/composer/installed.json`'s key order.
 ///
@@ -116,16 +123,16 @@ const dropped = [_][]const u8{ "version_normalized", "installation-source" };
 /// Two orders for what looks like the same object, and getting them confused
 /// produces two files that are each individually plausible.
 const installed_order = [_][]const u8{
-    "name",              "version",          "version_normalized",  "target-dir",
-    "source",            "dist",             "require",             "conflict",
-    "provide",           "replace",          "require-dev",         "suggest",
-    "time",              "published-time",   "default-branch",      "bin",
-    "type",              "extra",            "installation-source", "autoload",
-    "autoload-dev",      "notification-url", "include-path",        "php-ext",
-    "archive",           "scripts",          "license",             "authors",
-    "description",       "homepage",         "keywords",            "repositories",
-    "support",           "funding",          "abandoned",           "minimum-stability",
-    "transport-options", "install-path",
+    "name",         "version",          "version_normalized",  "target-dir",
+    "source",       "dist",             "require",             "conflict",
+    "provide",      "replace",          "require-dev",         "suggest",
+    "time",         "published-time",   "default-branch",      "bin",
+    "type",         "extra",            "installation-source", "autoload",
+    "autoload-dev", "notification-url", "include-path",        "php-ext",
+    "archive",      "scripts",          "license",             "authors",
+    "description",  "homepage",         "keywords",            "repositories",
+    "support",      "funding",          "abandoned",           "transport-options",
+    "install-path",
 };
 
 /// The link maps `ArrayDumper` ksorts on the way out.
@@ -332,6 +339,29 @@ fn acceptsPublishedTime(v: std.json.Value) bool {
     };
 }
 
+/// PHP's `(array)` cast applied to every value of a map.
+///
+/// A scalar becomes a one-element list; an array or an object (which is what
+/// an associative PHP array decodes to) is left exactly as it is; `null`
+/// becomes the empty list, because `(array) null` is `[]`.
+fn arrayCastValues(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !std.json.ObjectMap {
+    var out: std.json.ObjectMap = .empty;
+    var it = obj.iterator();
+    while (it.next()) |e| {
+        const v = e.value_ptr.*;
+        switch (v) {
+            .array, .object => try out.put(allocator, e.key_ptr.*, v),
+            .null => try out.put(allocator, e.key_ptr.*, .{ .array = .init(allocator) }),
+            else => {
+                var one: std.json.Array = .init(allocator);
+                try one.append(v);
+                try out.put(allocator, e.key_ptr.*, .{ .array = one });
+            },
+        }
+    }
+    return out;
+}
+
 /// One package object, reordered into `ArrayDumper`'s sequence.
 fn canonicalise(
     allocator: std.mem.Allocator,
@@ -383,6 +413,16 @@ fn canonicalise(
             var one: std.json.Array = .init(allocator);
             try one.append(v);
             try out.put(allocator, key, .{ .array = one });
+            continue;
+        }
+        // `ArrayLoader`: `$config['scripts'][$event] = (array) $listeners`.
+        // PHP's array cast wraps a scalar and leaves an array alone, so
+        // `"test": "phpunit"` is `["phpunit"]` everywhere Composer writes it —
+        // in the lock and in installed.json alike. Same reason as `license`
+        // above: only a manifest read raw off a disk reaches this, which for
+        // this package means a `path` repository.
+        if (std.mem.eql(u8, key, "scripts") and v == .object) {
+            try out.put(allocator, key, .{ .object = try arrayCastValues(allocator, v.object) });
             continue;
         }
         try out.put(allocator, key, v);
