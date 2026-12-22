@@ -169,15 +169,42 @@ pub fn linkTo(
     dest: []const u8,
     target_abs: []const u8,
     vendor_dir: []const u8,
+    relative: bool,
 ) !void {
     const parent = util.parentOf(dest) orelse return Error.ExtractFailed;
     try Dir.cwd().createDirPath(io, parent);
     Dir.cwd().deleteTree(io, dest) catch {};
 
-    // Relative, like Composer's, so the whole tree can be relocated or shared
-    // without every link breaking.
-    const rel = try relativeFrom(allocator, parent, target_abs, vendor_dir);
-    Dir.cwd().symLink(io, rel, dest, .{ .is_directory = true }) catch return Error.ExtractFailed;
+    // `PathDownloader::install`, both branches:
+    //
+    //     symlink($shortestPath . '/', $path)   relative === true
+    //     symlink($realUrl . '/', $path)        otherwise
+    //
+    // Relative is the default and the better behaviour — the whole tree can be
+    // relocated or shared without every link breaking — but a project that
+    // sets `"relative": false` gets the absolute target it asked for, and the
+    // difference is visible in `ls -l` and in any archive of the tree.
+    //
+    // The trailing slash is Composer's, in both branches. It changes nothing
+    // about where the link points and everything about whether a `diff -r` of
+    // two vendor trees is clean.
+    // `realpath($url)` — Composer resolves the SOURCE before it links to it,
+    // so on a machine where /var is a symlink to /private/var the stored
+    // target is the resolved one. The destination is not resolved: Composer
+    // only makes `$path` absolute.
+    const real = Dir.cwd().realPathFileAlloc(io, target_abs, allocator) catch target_abs;
+    // For the relative form BOTH sides have to be resolved the same way, or a
+    // `/var` that is a symlink to `/private/var` makes the two paths share no
+    // prefix and the result is a `../` chain back to the filesystem root.
+    // Composer avoids it by realpathing the project root once
+    // (`Platform::getCwd(true)`) so everything downstream is already resolved.
+    const real_parent = Dir.cwd().realPathFileAlloc(io, parent, allocator) catch parent;
+    const body = if (relative)
+        try relativeFrom(allocator, real_parent, real, vendor_dir)
+    else
+        real;
+    const link = try std.fmt.allocPrint(allocator, "{s}/", .{body});
+    Dir.cwd().symLink(io, link, dest, .{ .is_directory = true }) catch return Error.ExtractFailed;
 }
 
 /// A `../`-prefixed path from `from_dir` to `target`, both absolute.

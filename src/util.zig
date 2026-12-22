@@ -229,3 +229,40 @@ pub fn utcRfc3339(allocator: std.mem.Allocator, epoch: i64) ![]const u8 {
         day_secs.getSecondsIntoMinute(),
     });
 }
+
+/// A `path` repository's `url`, resolved against the project root.
+///
+/// `std.fs.path.join` is NOT enough on its own: handed an absolute url it
+/// produces `<root>/<abs>`, a path that exists nowhere, and a path repository
+/// that resolves to nothing does not fail — it silently contributes no
+/// candidate, and the package is then served by whatever else is in the pool.
+/// Composer accepts an absolute `url` (`Platform::expandPath` runs first and
+/// `realpath` follows), so a project that writes one must not quietly resolve
+/// against packagist here.
+///
+/// This is the FILESYSTEM question. `options.relative`'s default answers a
+/// different one — what Composer's own `Filesystem::isAbsolutePath` says about
+/// the url it is going to hash — and the two must not be merged.
+pub fn resolveRepoPath(
+    allocator: std.mem.Allocator,
+    root_dir: []const u8,
+    url: []const u8,
+) ![]const u8 {
+    if (std.fs.path.isAbsolute(url)) return allocator.dupe(u8, url);
+    return std.fs.path.join(allocator, &.{ root_dir, url });
+}
+
+test "an absolute path repository url is not joined onto the project root" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try std.testing.expectEqualStrings(
+        "/srv/libs/acme",
+        try resolveRepoPath(a, "/home/project", "/srv/libs/acme"),
+    );
+    try std.testing.expectEqualStrings(
+        "/home/project/libs/acme",
+        try resolveRepoPath(a, "/home/project", "libs/acme"),
+    );
+}

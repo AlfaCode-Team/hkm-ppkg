@@ -948,11 +948,11 @@ fn place(
     // operator asked for a copy, which changes the tree and so is decided here
     // rather than inside the linker.
     if (pkg.dist.kind == .path) {
-        const target = std.fs.path.join(allocator, &.{ root_dir, pkg.dist.url }) catch return .failed;
+        const target = util.resolveRepoPath(allocator, root_dir, pkg.dist.url) catch return .failed;
         switch (pathStrategy(env, pkg)) {
             .symlink => {
                 if (opts.dry_run) return .linked;
-                archive.linkTo(allocator, io, dest, target, vendor_dir) catch return .failed;
+                archive.linkTo(allocator, io, dest, target, vendor_dir, pathRelative(pkg)) catch return .failed;
                 return .linked;
             },
             .mirror => {
@@ -1090,6 +1090,21 @@ fn pathStrategy(env: *EnvMap, pkg: lockfile.Package) PathStrategy {
 /// Composer puts the repository entry's `options` object here, and for a `path`
 /// repository that is where `symlink` and `relative` land — so the install can
 /// honour a per-repository decision without re-reading `repositories`.
+/// `$transportOptions['relative'] === true`, with Composer's default.
+///
+/// `getTransportOptions() + ['relative' => true]` fills the key only when it
+/// is ABSENT, and the test that follows is identity against `true` — so a
+/// present-but-not-boolean value (`"relative": "yes"`) takes the absolute
+/// branch rather than the default. Collapsing the two into `orelse true`
+/// would link relatively for a project whose lock says otherwise.
+fn pathRelative(pkg: lockfile.Package) bool {
+    if (pkg.raw != .object) return true;
+    const opts = pkg.raw.object.get("transport-options") orelse return true;
+    if (opts != .object) return true;
+    const v = opts.object.get("relative") orelse return true;
+    return v == .bool and v.bool;
+}
+
 fn transportOption(pkg: lockfile.Package, key: []const u8) ?bool {
     if (pkg.raw != .object) return null;
     const opts = pkg.raw.object.get("transport-options") orelse return null;

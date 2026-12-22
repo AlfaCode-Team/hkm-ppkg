@@ -42,14 +42,28 @@ const EnvMap = std.process.Environ.Map;
 
 /// The Composer APIs this package reports itself as providing.
 ///
-/// Read from Composer 2.10.3's own source (`Composer::RUNTIME_API_VERSION` and
-/// `PluginInterface::PLUGIN_API_VERSION`) rather than invented, because a
-/// package that requires `composer-runtime-api ^2.2` is asking whether
-/// `InstalledVersions` has the methods it is about to call — and this package
-/// installs Composer's own `InstalledVersions.php`, so the honest answer is
-/// whatever that file's Composer release provides.
+/// Both read from the PINNED baseline's own source rather than invented:
+/// Composer 2.11.2, the version `.composer-baseline` names and every
+/// `test/parity/` suite runs against. Re-derived, not edited — the plugin
+/// value sat at 2.10.3's `2.9.0` after the baseline moved, which put a
+/// one-line difference into every lock this package wrote and refused any
+/// plugin asking for `composer-plugin-api ^2.10`.
+///
+///   * `runtime_api_version` — `Composer::RUNTIME_API_VERSION`. A package
+///     requiring `composer-runtime-api ^2.2` is asking whether
+///     `InstalledVersions` has the methods it is about to call, and this
+///     package installs Composer's own `InstalledVersions.php`, so the honest
+///     answer is whatever that file's release provides. Unchanged from
+///     2.10.3 to 2.11.2.
+///   * `plugin_api_version` — `PluginInterface::PLUGIN_API_VERSION`, which
+///     2.11.2 declares as `2.11.0`. The claim is safe to make here because
+///     the shim does not GUESS at an API it lacks: a plugin reaching for a
+///     member `bridge.zig` has no handler for stops the run and is named
+///     (`bridge.test.a plugin that calls an unimplemented member stops the
+///     run and names it`), so the failure is loud and attributable rather
+///     than a wrong tree.
 pub const runtime_api_version = "2.2.2";
-pub const plugin_api_version = "2.9.0";
+pub const plugin_api_version = "2.11.0";
 
 pub const Error = error{
     ProbeFailed,

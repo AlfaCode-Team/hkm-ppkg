@@ -82,7 +82,13 @@ fn load(allocator: std.mem.Allocator, io: Io, env: *EnvMap, root_dir: []const u8
     // asking `vendor/` in a project that moved it reports "nothing installed"
     // about a directory that is fully populated.
     const declared = (manifest.readRoot(allocator, io, env, root_dir) catch null) orelse manifest.Manifest{};
-    const lay = try layout.resolve(allocator, null, root_dir, declared);
+    // `env`, not null: `COMPOSER_VENDOR_DIR` moves the tree for `install` and
+    // `autoload`, so a reader that ignores it answers about a DIFFERENT tree
+    // than the one the same shell just built. `audit` is the one that matters
+    // — it reported advisories for the packages in `vendor/` while the
+    // operator was asking about the tree in `$COMPOSER_VENDOR_DIR`, and both
+    // answers look equally plausible.
+    const lay = try layout.resolve(allocator, env, root_dir, declared);
     const path = try std.fs.path.join(allocator, &.{ lay.vendor, "composer", "installed.json" });
 
     const source = Dir.cwd().readFileAlloc(io, path, allocator, .limited(32 * 1024 * 1024)) catch {
@@ -347,7 +353,7 @@ pub fn rootName(allocator: std.mem.Allocator, io: Io, env: *EnvMap, root_dir: []
 /// the directory is not there.
 fn installPath(allocator: std.mem.Allocator, io: Io, env: *EnvMap, root_dir: []const u8, name: []const u8) !?[]const u8 {
     const declared = (manifest.readRoot(allocator, io, env, root_dir) catch null) orelse manifest.Manifest{};
-    const lay = try layout.resolve(allocator, null, root_dir, declared);
+    const lay = try layout.resolve(allocator, env, root_dir, declared);
     const joined = try std.fs.path.join(allocator, &.{ lay.vendor, name });
     const real = Dir.cwd().realPathFileAlloc(io, joined, allocator) catch return null;
     return real;
