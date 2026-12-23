@@ -12,6 +12,61 @@ because that is the change that matters to a consumer.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
+### Changed
+
+- **`init` is `composer init`.** It was a one-shot writer: `--name` required,
+  no questions, and a refusal to overwrite. That is a defensible command and it
+  is not the one people have in their fingers, so it now follows Composer
+  instead of improving on it.
+
+  - **Interactive by default**, with Composer's questions in Composer's order
+    and Composer's wording — name, description, author, minimum stability, type,
+    license, the two dependency loops, the PSR-4 mapping — then the document and
+    `Do you confirm generation [yes]?`. `-n`/`--no-interaction` takes every
+    default, and so does a stdin that is not a terminal, which is the rule
+    Symfony applies and therefore the rule a script already depends on.
+  - **`--name` is optional**, guessed as `<vendor>/<directory>` from
+    `COMPOSER_DEFAULT_VENDOR`, git's `github.user`, `$USERNAME` or `$USER`, with
+    the directory name put through Composer's own sanitiser (camelCase splits on
+    a hyphen BEFORE lowercasing, so `MyCoolApp` is `my-cool-app`). `--author`
+    is guessed from `COMPOSER_DEFAULT_AUTHOR`/`COMPOSER_DEFAULT_EMAIL` or git's
+    `user.name`/`user.email`, and offered only when both halves are known.
+  - **The whole option set**, short forms and `--flag=value` included: `-l`,
+    `-a`, `-s`, and `--repository` (a URL, a `.json` path or a JSON object),
+    which was the one flag missing. `--require` takes all three spellings
+    Composer documents — `foo/bar:1.0`, `foo/bar=1.0` and `"foo/bar 1.0"`.
+  - **The same refusals, with the same messages and exit statuses**: the
+    lowercase-only name pattern (and its quirk — a double hyphen is legal in the
+    package half, not the vendor half), `Option <pkg> is missing a version
+    constraint` for a bare `--require`, `Invalid email` and `Invalid author
+    string` told apart, and a bad `minimum-stability` caught after the write by
+    the schema's enum, which deletes the file again as Composer does.
+  - **The same file**, down to key order — which is not alphabetical, not the
+    documented option order, and puts an EMPTY `require: {}` last while a
+    non-empty one sits sixth. It also creates the autoload directory, appends
+    `/vendor/` to `.gitignore` and `composer.lock export-ignore` to
+    `.gitattributes` when asked, and offers to install what was just required.
+  - **`--force` is now inert.** `composer init` has no such flag and overwrites
+    without one, so honouring it would have been the single difference that
+    breaks a line moved across. It is still accepted, so an invocation written
+    against the older behaviour still runs.
+
+  Two differences remain and are deliberate. After `init` in an empty
+  directory there is no `vendor/autoload.php`: Composer dumps one, and
+  `ppkg autoload` maintains an installed tree rather than inventing one, so the
+  dump is skipped until there is a tree — `ppkg install` writes it. And the
+  interactive package search prints what it found and asks for the name, where
+  Composer offers a numbered list to pick from.
+
+### Added
+
+- **`report.ask` and `report.confirm`**, and an `ask` member on the sink. The
+  package still never touches stdin: a host supplies the reader, exactly as it
+  supplies the writer, and a host that supplies neither gets a tool where every
+  question takes its default.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

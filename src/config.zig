@@ -12,7 +12,11 @@
 //! a list would make `config` useless the day Composer adds one.
 
 const std = @import("std");
+const advisory = @import("advisory.zig");
 const auth = @import("auth.zig");
+const edit = @import("edit.zig");
+const fetch = @import("fetch.zig");
+const git = @import("git.zig");
 const rootfile = @import("rootfile.zig");
 const jsonedit = @import("jsonedit.zig");
 const manifest = @import("manifest.zig");
@@ -349,6 +353,10 @@ fn absoluteUnder(allocator: std.mem.Allocator, base: []const u8, value: []const 
 // ── init ──────────────────────────────────────────────────────────────────────
 
 pub const InitOptions = struct {
+    /// Empty means "not given" throughout. Composer distinguishes a null option
+    /// from an empty string, but only to turn `''` straight back into null for
+    /// every one of these except `--author`, where `''` is an error; one spelling
+    /// of absent is enough here.
     name: []const u8 = "",
     description: []const u8 = "",
     kind: []const u8 = "",
@@ -358,39 +366,86 @@ pub const InitOptions = struct {
     /// `--require vendor/pkg:^1.0`, already split.
     require: []const manifest.Dep = &.{},
     require_dev: []const manifest.Dep = &.{},
+    /// `--repository` — a URL, a `.json` path, or a JSON object, as given.
+    repositories: []const []const u8 = &.{},
     /// `--autoload src/` → a psr-4 rule for a namespace derived from the name.
     autoload: []const u8 = "",
     stability: []const u8 = "",
-    /// Overwrite an existing composer.json.
+    /// Accepted and inert. `composer init` has no such flag and overwrites, so
+    /// honouring it would be the one difference that breaks a script moved
+    /// across; it stays only so that an invocation written against the older
+    /// `ppkg init`, which REQUIRED it to overwrite, still runs.
     force: bool = false,
+};
+
+/// What `init` has decided must happen next but cannot do itself.
+///
+/// Composer's `init` ends by running two OTHER commands — `dump-autoload` when
+/// a PSR-4 mapping was set and nothing was required, and `update` when the
+/// person answers yes to installing what they just required. Running them from
+/// here would mean this module reaching the resolver, the layout and the
+/// loader writer; the command line already has all three, so it is told what to
+/// run instead. That is also what Composer does: `$this->getApplication()
+/// ->find('dump-autoload')`.
+pub const Followup = struct {
+    /// Regenerate the autoloader: a mapping was written and nothing required.
+    dump_autoload: bool = false,
+    /// Resolve and install: something was required and the person said yes.
+    install: bool = false,
+    /// The relative path the mapping points at, for the closing hint lines.
+    autoload_path: []const u8 = "",
+    /// The namespace it maps, already stripped of its trailing separator.
+    namespace: []const u8 = "",
 };
 
 /// `hkm ppkg init` — write a new `composer.json`.
 ///
-/// Composer's `init` is interactive and guesses the vendor name from the
-/// directory and the author from `git config`. This writes exactly what it is
-/// given, and refuses to overwrite: a project's manifest is the one file whose
-/// accidental replacement loses information nothing else holds.
+/// This follows `composer init` rather than improving on it, because the whole
+/// value of the command is that someone who knows Composer already knows this.
+/// So: interactive by default, the same questions in the same order, the same
+/// guesses for the name and the author, and the same silent overwrite. `-n`
+/// takes every default without asking, which is what a script wants.
+///
+/// The one safeguard kept over Composer: when a manifest is already there, the
+/// confirmation says it will be REPLACED. That is additive — Composer asks for
+/// the same confirmation, just without saying what it costs — so a script,
+/// which never reaches a prompt, behaves identically either way.
 pub fn init(
     allocator: std.mem.Allocator,
     io: Io,
     env: ?*EnvMap,
     root_dir: []const u8,
-    opts: InitOptions,
+    opts_in: InitOptions,
+    /// Filled in with what the caller should run once this returns 0.
+    followup: ?*Followup,
 ) !u8 {
+    var opts = opts_in;
     const target = try path_of(allocator, env, root_dir);
-    if (!opts.force and util.fileExists(io, target)) {
-        prompt.err(try std.fmt.allocPrint(
-            allocator,
-            "{s} already exists here. Pass --force to replace it.",
-            .{rootfile.manifestName(env)},
-        ));
-        return 1;
+    const existed = util.fileExists(io, target);
+
+    // Composer's `initialize()`: the two guesses are made when NOT interactive.
+    // Interactively they are offered as the default of their question instead,
+    // which is the same value arrived at one step later.
+    const guessed_name = try defaultPackageName(allocator, io, env, root_dir);
+    const guessed_author = try defaultAuthor(allocator, io, env);
+
+    if (!prompt.isInteractive()) {
+        if (opts.name.len == 0) opts.name = guessed_name;
+        if (opts.author.len == 0) opts.author = guessed_author orelse "";
+    } else {
+        const code = try interact(allocator, io, env, root_dir, &opts, guessed_name, guessed_author);
+        if (code != 0) return code;
     }
 
-    if (opts.name.len == 0 or std.mem.indexOfScalar(u8, opts.name, '/') == null) {
-        prompt.err("init: --name must be given as vendor/package.");
-        return 2;
+    // Composer validates `--name` in `execute` too, so a bad one given on the
+    // command line is refused in both modes.
+    if (!validPackageName(opts.name)) {
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "The package name {s} is invalid, it should be lowercase and have a vendor name, a forward slash, and a package name, matching: [a-z0-9_.-]+/[a-z0-9_.-]+",
+            .{opts.name},
+        ));
+        return 1;
     }
 
     // Built as a value and pretty-printed, NOT assembled with `jsonedit`.
@@ -398,10 +453,25 @@ pub fn init(
     // not exist yet has no formatting to preserve, and Composer's own `init`
     // writes through `JsonFile::encode` for the same reason.
     //
-    // The key ORDER below is Composer's, recorded from `composer init -n` with
-    // every option supplied. It is not the order the options are documented in,
-    // and it is not alphabetical — `license` lands after `require-dev` and
-    // `minimum-stability` last — so it is copied rather than reasoned about.
+    // The key ORDER below is Composer's, and it is neither the order the options
+    // are documented in nor alphabetical. It falls out of how
+    // `InitCommand::execute` builds the array, and the only way to get it right
+    // is to follow those steps:
+    //
+    //   * the keys start in the order the OPTIONS WERE DEFINED, which is
+    //     name, description, author, type, homepage, require, require-dev,
+    //     stability, license, repository, autoload — so `homepage` lands before
+    //     `license`, and `autoload` after it;
+    //   * `author`, `repository` and `stability` are then each unset and
+    //     re-added under another name, and in PHP that moves a key to the END.
+    //     Hence `authors`, `repositories`, `minimum-stability`, in that order;
+    //   * `require` is assigned LAST of all. An assignment to a key that is
+    //     still there keeps its position, so a non-empty `require` stays up at
+    //     position six — but an EMPTY one was dropped by the `array_filter`
+    //     above (`$val !== []`), so assigning it appends, and `{}` comes out
+    //     after `minimum-stability`.
+    //
+    // That last point is why this cannot be one `put` in one place.
     var root: std.json.ObjectMap = .empty;
     try root.put(allocator, "name", .{ .string = opts.name });
     if (opts.description.len > 0) try root.put(allocator, "description", .{ .string = opts.description });
@@ -424,8 +494,18 @@ pub fn init(
     }
 
     if (opts.author.len > 0) {
+        const parsed = splitAuthor(opts.author) catch |e| {
+            prompt.err(switch (e) {
+                AuthorError.BadEmail => try std.fmt.allocPrint(
+                    allocator,
+                    "Invalid email \"{s}\"",
+                    .{bracketedEmail(std.mem.trim(u8, opts.author, " \t")) orelse opts.author},
+                ),
+                AuthorError.BadShape => "Invalid author string.  Must be in the formats: Jane Doe or John Smith <john@example.com>",
+            });
+            return 1;
+        };
         var author: std.json.ObjectMap = .empty;
-        const parsed = splitAuthor(opts.author);
         try author.put(allocator, "name", .{ .string = parsed.name });
         if (parsed.email.len > 0) try author.put(allocator, "email", .{ .string = parsed.email });
         var arr: std.ArrayList(std.json.Value) = .empty;
@@ -433,7 +513,28 @@ pub fn init(
         try root.put(allocator, "authors", .{ .array = .fromOwnedSlice(allocator, try arr.toOwnedSlice(allocator)) });
     }
 
+    if (opts.repositories.len > 0) {
+        var arr: std.ArrayList(std.json.Value) = .empty;
+        for (opts.repositories) |spec| {
+            const entry = repositoryFromString(allocator, io, env, root_dir, spec) catch {
+                prompt.err(try std.fmt.allocPrint(
+                    allocator,
+                    "Invalid repository url ({s}) given. Has to be a .json file, an http url or a JSON object.",
+                    .{spec},
+                ));
+                return 1;
+            };
+            try arr.append(allocator, entry);
+        }
+        try root.put(allocator, "repositories", .{ .array = .fromOwnedSlice(allocator, try arr.toOwnedSlice(allocator)) });
+    }
+
     if (opts.stability.len > 0) try root.put(allocator, "minimum-stability", .{ .string = opts.stability });
+
+    // See the note above: an empty `require` is written HERE, at the end, and
+    // it is always written. A manifest with no `require` key at all is a file
+    // whose owner's next act is to hand-edit one in.
+    if (opts.require.len == 0) try root.put(allocator, "require", try linkObject(allocator, opts.require));
 
     var out: std.ArrayList(u8) = .empty;
     try phpjson.encode(allocator, &out, .{ .object = root }, .{
@@ -443,23 +544,616 @@ pub fn init(
     });
     try out.append(allocator, '\n');
 
+    // Composer shows the document and asks before writing it.
+    if (prompt.isInteractive()) {
+        prompt.blank();
+        prompt.raw(out.items);
+        prompt.blank();
+        const question = if (existed)
+            try std.fmt.allocPrint(allocator, "Do you confirm generation, REPLACING the {s} already here [yes]? ", .{rootfile.manifestName(env)})
+        else
+            try allocator.dupe(u8, "Do you confirm generation [yes]? ");
+        if (!prompt.confirm(question, true)) {
+            prompt.err("Command aborted");
+            return 1;
+        }
+    } else {
+        prompt.note(try std.fmt.allocPrint(allocator, "Writing {s}", .{target}));
+    }
+
     try ensureParentDir(allocator, io, target);
     try util.writeFileAtomic(io, target, out.items);
-    prompt.ok(try std.fmt.allocPrint(allocator, "Wrote {s}", .{target}));
-    prompt.raw(out.items);
+
+    // Composer writes the file, validates it against the manifest SCHEMA, and
+    // on failure deletes it again and exits 1. That order is observable — the
+    // message says "Writing …" before it says the document is wrong — so it is
+    // kept, rather than checking first and never writing.
+    //
+    // This is NOT a general schema validator. `init` writes free-form strings,
+    // objects of strings and arrays, and `minimum-stability` is the only key
+    // among them that a schema can reject: its value is an ENUM. Anything else
+    // the schema would catch cannot be produced from these options.
+    if (opts.stability.len > 0 and !schemaStability(opts.stability)) {
+        prompt.err("Schema validation error, aborting");
+        prompt.err(try std.fmt.allocPrint(
+            allocator,
+            "\"{s}\" does not match the expected JSON schema:\n - minimum-stability : Does not have a value in the enumeration [\"dev\",\"alpha\",\"beta\",\"rc\",\"RC\",\"stable\"]",
+            .{target},
+        ));
+        Dir.cwd().deleteFile(io, target) catch {};
+        return 1;
+    }
+
+    if (!prompt.isInteractive()) prompt.raw(out.items);
+
+    const has_dependencies = opts.require.len > 0 or opts.require_dev.len > 0;
+
+    if (opts.autoload.len > 0) {
+        // Composer's `ensureDirectoryExists($autoloadPath)`. A PSR-4 rule
+        // pointing at a directory that is not there makes `dump-autoload`
+        // map nothing, silently.
+        const dir = try absoluteUnder(allocator, root_dir, opts.autoload);
+        Dir.cwd().createDirPath(io, util.trimSlash(dir)) catch {};
+        if (followup) |f| {
+            f.autoload_path = opts.autoload;
+            f.namespace = std.mem.trimEnd(u8, try namespaceFor(allocator, opts.name), "\\");
+            // Only when nothing was required: with dependencies the install
+            // that follows writes the loader anyway.
+            f.dump_autoload = !has_dependencies;
+        }
+    }
+
+    // The two offers Composer makes to a project that is under git, in its
+    // order. Both only ever APPEND a line, and only when the line is not
+    // already there.
+    if (prompt.isInteractive() and util.dirExists(Dir.cwd(), io, try absoluteUnder(allocator, root_dir, ".git"))) {
+        const ignore_file = try absoluteUnder(allocator, root_dir, ".gitignore");
+        if (!hasLineMatching(allocator, io, ignore_file, isVendorIgnoreLine)) {
+            if (prompt.confirm("Would you like the vendor directory added to your .gitignore [yes]? ", true)) {
+                appendLine(allocator, io, ignore_file, "/vendor/") catch
+                    prompt.warn("Could not write .gitignore.");
+            }
+        }
+
+        // Composer asks this one only for a library, which is what an absent
+        // `type` also means.
+        if (opts.kind.len == 0 or std.mem.eql(u8, opts.kind, "library")) {
+            const attributes_file = try absoluteUnder(allocator, root_dir, ".gitattributes");
+            if (!hasLineMatching(allocator, io, attributes_file, isLockExportIgnoreLine)) {
+                if (prompt.confirm("Would you like composer.lock marked as export-ignore in your .gitattributes [yes]? ", true)) {
+                    appendLine(allocator, io, attributes_file, "composer.lock export-ignore") catch
+                        prompt.warn("Could not write .gitattributes.");
+                }
+            }
+        }
+    }
+
+    if (prompt.isInteractive() and has_dependencies) {
+        if (prompt.confirm("Would you like to install dependencies now [yes]? ", true)) {
+            if (followup) |f| f.install = true;
+        }
+    }
+
     return 0;
 }
 
-/// `acme/my-app` → `Acme\MyApp\` — each `-` or `_` separated word capitalised.
+/// True when `path` already holds a line that `matches`. A file that is not
+/// there holds no such line, which is not an error.
+fn hasLineMatching(
+    allocator: std.mem.Allocator,
+    io: Io,
+    path: []const u8,
+    matches: *const fn ([]const u8) bool,
+) bool {
+    const text = Dir.cwd().readFileAlloc(io, path, allocator, .limited(1024 * 1024)) catch return false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        if (matches(std.mem.trimEnd(u8, raw, "\r"))) return true;
+    }
+    return false;
+}
+
+/// Composer's `{^/?vendor(/\*?)?$}` — `vendor`, `/vendor`, `vendor/`, `vendor/*`
+/// and the slashed forms of those.
+fn isVendorIgnoreLine(line: []const u8) bool {
+    var rest = line;
+    if (rest.len > 0 and rest[0] == '/') rest = rest[1..];
+    if (!std.mem.startsWith(u8, rest, "vendor")) return false;
+    rest = rest["vendor".len..];
+    return rest.len == 0 or std.mem.eql(u8, rest, "/") or std.mem.eql(u8, rest, "/*");
+}
+
+/// Composer's `{^/?composer\.lock\s.*(?<!\S)export-ignore(?!\S)\s*$}` — the
+/// lockfile, whitespace, and `export-ignore` as a whole word somewhere after.
+fn isLockExportIgnoreLine(line: []const u8) bool {
+    var rest = line;
+    if (rest.len > 0 and rest[0] == '/') rest = rest[1..];
+    if (!std.mem.startsWith(u8, rest, "composer.lock")) return false;
+    rest = rest["composer.lock".len..];
+    if (rest.len == 0 or !isSpace(rest[0])) return false;
+    var words = std.mem.tokenizeAny(u8, rest, " \t");
+    while (words.next()) |w| {
+        if (std.mem.eql(u8, w, "export-ignore")) return true;
+    }
+    return false;
+}
+
+/// Append `line` to `path`, creating it if need be, and adding the newline the
+/// file is missing first — Composer's `addVendorIgnore`, which exists because a
+/// file not ending in a newline would otherwise have two rules spliced into one.
+fn appendLine(allocator: std.mem.Allocator, io: Io, path: []const u8, line: []const u8) !void {
+    const existing = Dir.cwd().readFileAlloc(io, path, allocator, .limited(1024 * 1024)) catch "";
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(allocator, existing);
+    if (out.items.len > 0 and out.items[out.items.len - 1] != '\n') try out.append(allocator, '\n');
+    try out.appendSlice(allocator, line);
+    try out.append(allocator, '\n');
+    try util.writeFileAtomic(io, path, out.items);
+}
+
+/// Composer's `interact()` — the guided sequence, in its order, with its
+/// wording, each question defaulting to what the non-interactive run would have
+/// used. Non-zero is a refusal that should end the command.
+fn interact(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: ?*EnvMap,
+    root_dir: []const u8,
+    opts: *InitOptions,
+    guessed_name: []const u8,
+    guessed_author: ?[]const u8,
+) !u8 {
+    var buf: [4096]u8 = undefined;
+
+    prompt.blank();
+    prompt.section("Welcome to the ppkg config generator");
+    prompt.note("This command will guide you through creating your composer.json config.");
+    prompt.blank();
+
+    // 1. Package name. Re-asked until valid, which is `askAndValidate`.
+    {
+        const current: []const u8 = if (opts.name.len > 0) opts.name else guessed_name;
+        while (true) {
+            const q = try std.fmt.allocPrint(allocator, "Package name (<vendor>/<name>) [{s}]: ", .{current});
+            const answer = prompt.ask(q, &buf) orelse {
+                opts.name = current;
+                break;
+            };
+            const typed = try allocator.dupe(u8, answer);
+            if (validPackageName(typed)) {
+                opts.name = typed;
+                break;
+            }
+            prompt.err(try std.fmt.allocPrint(
+                allocator,
+                "The package name {s} is invalid, it should be lowercase and have a vendor name, a forward slash, and a package name, matching: [a-z0-9_.-]+/[a-z0-9_.-]+",
+                .{typed},
+            ));
+            // `current` is deliberately NOT replaced with what was typed: the
+            // question keeps offering the guess, which is what `askAndValidate`
+            // does with a default it was given once.
+        }
+    }
+
+    // 2. Description.
+    {
+        const q = try std.fmt.allocPrint(allocator, "Description [{s}]: ", .{opts.description});
+        if (prompt.ask(q, &buf)) |answer| opts.description = try allocator.dupe(u8, answer);
+    }
+
+    // 3. Author, with `n` to skip — the only question whose skip word is not a
+    //    blank line, because blank means "take the git identity".
+    {
+        const current = if (opts.author.len > 0) opts.author else (guessed_author orelse "");
+        const q = if (current.len > 0)
+            try std.fmt.allocPrint(allocator, "Author [{s}, n to skip]: ", .{current})
+        else
+            try allocator.dupe(u8, "Author [n to skip]: ");
+        if (prompt.ask(q, &buf)) |answer| {
+            if (eqIgnoreCase(answer, "n") or eqIgnoreCase(answer, "no")) {
+                opts.author = "";
+            } else {
+                opts.author = try allocator.dupe(u8, answer);
+            }
+        } else {
+            opts.author = current;
+        }
+    }
+
+    // 4. Minimum stability.
+    {
+        const q = try std.fmt.allocPrint(allocator, "Minimum Stability [{s}]: ", .{opts.stability});
+        while (prompt.ask(q, &buf)) |answer| {
+            if (validStability(answer)) {
+                opts.stability = try allocator.dupe(u8, answer);
+                break;
+            }
+            prompt.err(try std.fmt.allocPrint(
+                allocator,
+                "Invalid minimum stability \"{s}\". Must be empty or one of: stable, RC, beta, alpha, dev",
+                .{answer},
+            ));
+        }
+    }
+
+    // 5. Type.
+    {
+        const q = try std.fmt.allocPrint(
+            allocator,
+            "Package Type (e.g. library, project, metapackage, composer-plugin) [{s}]: ",
+            .{opts.kind},
+        );
+        if (prompt.ask(q, &buf)) |answer| opts.kind = try allocator.dupe(u8, answer);
+    }
+
+    // 6. License. `COMPOSER_DEFAULT_LICENSE` seeds the default, as in Composer.
+    {
+        var current = opts.license;
+        if (current.len == 0) {
+            if (env) |e| current = e.get("COMPOSER_DEFAULT_LICENSE") orelse "";
+        }
+        const q = try std.fmt.allocPrint(allocator, "License [{s}]: ", .{current});
+        opts.license = if (prompt.ask(q, &buf)) |answer| try allocator.dupe(u8, answer) else current;
+    }
+
+    prompt.blank();
+    prompt.note("Define your dependencies.");
+    prompt.blank();
+
+    // 7/8. Dependencies. A list given on the command line is taken as already
+    //      answered, exactly as Composer does.
+    if (opts.require.len == 0) {
+        if (prompt.confirm("Would you like to define your dependencies (require) interactively [yes]? ", true)) {
+            opts.require = try askRequirements(allocator, io, env, root_dir, opts.stability, &buf);
+        }
+    }
+    if (opts.require_dev.len == 0) {
+        if (prompt.confirm("Would you like to define your dev dependencies (require-dev) interactively [yes]? ", true)) {
+            opts.require_dev = try askRequirements(allocator, io, env, root_dir, opts.stability, &buf);
+        }
+    }
+
+    // 9. PSR-4 mapping, defaulting to `src/` rather than to nothing.
+    {
+        const current = if (opts.autoload.len > 0) opts.autoload else "src/";
+        const ns = try namespaceFor(allocator, opts.name);
+        const q = try std.fmt.allocPrint(
+            allocator,
+            "Add PSR-4 autoload mapping? Maps namespace \"{s}\" to the entered relative path. [{s}, n to skip]: ",
+            .{ std.mem.trimEnd(u8, ns, "\\"), current },
+        );
+        if (prompt.ask(q, &buf)) |answer| {
+            if (eqIgnoreCase(answer, "n") or eqIgnoreCase(answer, "no")) {
+                opts.autoload = "";
+            } else {
+                opts.autoload = try allocator.dupe(u8, answer);
+            }
+        } else {
+            opts.autoload = current;
+        }
+    }
+
+    return 0;
+}
+
+/// Composer's `Search for a package: ` loop, until a blank answer ends it.
+///
+/// Where Composer prints numbered search results and takes a number, this takes
+/// the name: a search term without a `/` runs the search and prints what it
+/// found, then asks again. The constraint question is Composer's, and a blank
+/// answer resolves the newest release the same way `ppkg require` does.
+fn askRequirements(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: ?*EnvMap,
+    root_dir: []const u8,
+    stability: []const u8,
+    buf: []u8,
+) ![]const manifest.Dep {
+    var deps: std.ArrayList(manifest.Dep) = .empty;
+    while (prompt.ask("Search for a package: ", buf)) |typed| {
+        const entry = try allocator.dupe(u8, typed);
+        const spec = edit.Spec.parse(entry);
+        if (std.mem.indexOfScalar(u8, spec.name, '/') == null) {
+            // Not a package name: treat it as Composer treats every answer here,
+            // as something to look up.
+            _ = advisory.search(allocator, io, spec.name, 15, advisory.default_repo) catch {};
+            continue;
+        }
+        if (spec.constraint) |c| {
+            try deps.append(allocator, .{ .name = spec.name, .constraint = c });
+            continue;
+        }
+        const answer = prompt.ask(
+            "Enter the version constraint to require (or leave blank to use the latest version): ",
+            buf,
+        );
+        if (answer) |c| {
+            try deps.append(allocator, .{ .name = spec.name, .constraint = try allocator.dupe(u8, c) });
+            continue;
+        }
+        const chosen = bestFor(allocator, io, env, root_dir, spec.name, stability) catch {
+            prompt.warn(try std.fmt.allocPrint(
+                allocator,
+                "Could not find a matching version of package {s}. Check the package spelling, your version constraint and that the package is available in a stability which matches your minimum-stability ({s}).",
+                .{ spec.name, if (stability.len > 0) stability else "stable" },
+            ));
+            continue;
+        };
+        try deps.append(allocator, .{ .name = spec.name, .constraint = chosen });
+    }
+    return deps.items;
+}
+
+/// The newest release of `name` as a caret constraint — `ppkg require`'s answer
+/// to a bare package name, reached through the same function so the two cannot
+/// disagree.
+fn bestFor(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: ?*EnvMap,
+    root_dir: []const u8,
+    name: []const u8,
+    stability: []const u8,
+) ![]const u8 {
+    const e = env orelse return error.NoEnvironment;
+    const cache_dir = try fetch.cacheRoot(allocator, e, root_dir);
+    // A manifest that does not exist yet still has a minimum-stability, and it
+    // decides whether a pre-release counts as the newest. Parsed rather than
+    // constructed so the struct's own defaults apply to every other field.
+    const synthetic = try std.fmt.allocPrint(
+        allocator,
+        "{{\"name\":\"ppkg/init\",\"minimum-stability\":\"{s}\"}}",
+        .{if (stability.len > 0) stability else "stable"},
+    );
+    const root = try manifest.parse(allocator, synthetic);
+    return edit.bestConstraint(allocator, io, cache_dir, name, root, false);
+}
+
+/// Composer's `getDefaultPackageName()` — `<vendor>/<directory>`.
+///
+/// The package half is the working directory's name; the vendor half is the
+/// first of `COMPOSER_DEFAULT_VENDOR`, git's `github.user`, `USERNAME`, `USER`,
+/// falling back to the package half so there is always something to show.
+fn defaultPackageName(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: ?*EnvMap,
+    root_dir: []const u8,
+) ![]const u8 {
+    const base = std.fs.path.basename(util.trimSlash(root_dir));
+    const name = try sanitizeNameComponent(allocator, if (base.len > 0) base else "project");
+
+    var vendor = name;
+    if (env) |e| {
+        if (nonEmpty(e.get("COMPOSER_DEFAULT_VENDOR"))) |v| {
+            vendor = v;
+        } else if (try gitConfigValue(allocator, io, e, "github.user")) |v| {
+            vendor = v;
+        } else if (nonEmpty(e.get("USERNAME"))) |v| {
+            vendor = v;
+        } else if (nonEmpty(e.get("USER"))) |v| {
+            vendor = v;
+        }
+    }
+
+    return std.fmt.allocPrint(allocator, "{s}/{s}", .{ try sanitizeNameComponent(allocator, vendor), name });
+}
+
+/// Composer's `getDefaultAuthor()` — `Name <email>`, or null unless BOTH halves
+/// are known. A name with no address is not offered, which is Composer's rule.
+fn defaultAuthor(allocator: std.mem.Allocator, io: Io, env: ?*EnvMap) !?[]const u8 {
+    const e = env orelse return null;
+    const name = nonEmpty(e.get("COMPOSER_DEFAULT_AUTHOR")) orelse
+        (try gitConfigValue(allocator, io, e, "user.name")) orelse return null;
+    const email = nonEmpty(e.get("COMPOSER_DEFAULT_EMAIL")) orelse
+        (try gitConfigValue(allocator, io, e, "user.email")) orelse return null;
+    return try std.fmt.allocPrint(allocator, "{s} <{s}>", .{ name, email });
+}
+
+/// One key out of `git config -l`, or null when git is absent, the key is unset,
+/// or git failed for any other reason — none of which is an error here, because
+/// every caller has a fallback.
+///
+/// The LAST occurrence wins, which is what git itself resolves a repeated key
+/// to and what Composer's loop over the same output arrives at.
+fn gitConfigValue(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    key: []const u8,
+) !?[]const u8 {
+    const out = git.run(allocator, io, env, &.{ "git", "config", "-l" }) catch return null;
+    var found: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, out, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const at = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        if (!std.mem.eql(u8, line[0..at], key)) continue;
+        const value = line[at + 1 ..];
+        if (value.len > 0) found = value;
+    }
+    return found;
+}
+
+fn nonEmpty(value: ?[]const u8) ?[]const u8 {
+    const v = value orelse return null;
+    return if (v.len > 0) v else null;
+}
+
+/// Composer's `sanitizePackageNameComponent()`, in its order: split camelCase
+/// with a `-`, lowercase, drop every character a package name may not hold and
+/// any separator at either end, then collapse a run of separators to its last.
+///
+/// The camelCase split comes FIRST, because after lowercasing there is no
+/// boundary left to find: `MyApp` is `my-app`, not `myapp`.
+fn sanitizeNameComponent(allocator: std.mem.Allocator, raw: []const u8) ![]const u8 {
+    var split: std.ArrayList(u8) = .empty;
+    for (raw, 0..) |c, i| {
+        // `([a-z])([A-Z])` → `my|App`, and `([A-Z])([A-Z][a-z])` → `HTML|Page`.
+        if (i > 0 and std.ascii.isUpper(c)) {
+            const prev = raw[i - 1];
+            const next: ?u8 = if (i + 1 < raw.len) raw[i + 1] else null;
+            const lower_then_upper = std.ascii.isLower(prev);
+            const upper_run_ending = std.ascii.isUpper(prev) and next != null and std.ascii.isLower(next.?);
+            if (lower_then_upper or upper_run_ending) try split.append(allocator, '-');
+        }
+        try split.append(allocator, std.ascii.toLower(c));
+    }
+
+    var kept: std.ArrayList(u8) = .empty;
+    for (split.items) |c| {
+        if ((c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '_' or c == '.' or c == '-') {
+            try kept.append(allocator, c);
+        }
+    }
+
+    var collapsed: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < kept.items.len) {
+        if (isSeparator(kept.items[i])) {
+            var j = i;
+            while (j < kept.items.len and isSeparator(kept.items[j])) j += 1;
+            // `$1` is the LAST capture of the repeated group, so a run becomes
+            // its final character — `a-_-b` is `a-b`, not `a--b`.
+            try collapsed.append(allocator, kept.items[j - 1]);
+            i = j;
+            continue;
+        }
+        try collapsed.append(allocator, kept.items[i]);
+        i += 1;
+    }
+
+    const trimmed = std.mem.trim(u8, collapsed.items, "_.-");
+    return allocator.dupe(u8, trimmed);
+}
+
+fn isSeparator(c: u8) bool {
+    return c == '_' or c == '.' or c == '-';
+}
+
+/// Composer's name pattern:
+/// `^[a-z0-9]([_.-]?[a-z0-9]++)*+/[a-z0-9](([_.]|-{1,2})?[a-z0-9]++)*+$`
+///
+/// Written out rather than matched, because the two halves differ in one way
+/// that is easy to miss: the package half admits a DOUBLE hyphen and the vendor
+/// half does not.
+pub fn validPackageName(name: []const u8) bool {
+    const slash = std.mem.indexOfScalar(u8, name, '/') orelse return false;
+    if (std.mem.indexOfScalar(u8, name[slash + 1 ..], '/') != null) return false;
+    return validNamePart(name[0..slash], false) and validNamePart(name[slash + 1 ..], true);
+}
+
+fn validNamePart(s: []const u8, double_hyphen: bool) bool {
+    if (s.len == 0 or !lowerAlnum(s[0])) return false;
+    var i: usize = 1;
+    while (i < s.len) {
+        var seps: usize = 0;
+        if (s[i] == '_' or s[i] == '.') {
+            seps = 1;
+        } else if (s[i] == '-') {
+            seps = 1;
+            if (double_hyphen and i + 1 < s.len and s[i + 1] == '-') seps = 2;
+        }
+        i += seps;
+        // A separator must be followed by at least one more character, so a
+        // name cannot end in one and cannot hold two in a row.
+        const start = i;
+        while (i < s.len and lowerAlnum(s[i])) i += 1;
+        if (i == start) return false;
+    }
+    return true;
+}
+
+fn lowerAlnum(c: u8) bool {
+    return (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9');
+}
+
+/// `BasePackage::STABILITIES` — what the interactive question accepts.
+///
+/// Case matters, and the two lists DISAGREE: these are the five keys of that
+/// constant, and the manifest schema's enum (see `schemaStability`) has a sixth
+/// spelling, lowercase `rc`. So `-s rc` is written by a non-interactive run and
+/// refused by the question. That inconsistency is Composer's, reproduced here
+/// because a tool that is right where Composer is wrong is a tool that behaves
+/// differently.
+fn validStability(s: []const u8) bool {
+    const known = [_][]const u8{ "stable", "RC", "beta", "alpha", "dev" };
+    for (known) |k| {
+        if (std.mem.eql(u8, s, k)) return true;
+    }
+    return false;
+}
+
+/// The `minimum-stability` enum as the published manifest schema spells it —
+/// `BasePackage::STABILITIES` and lowercase `rc` as well.
+fn schemaStability(s: []const u8) bool {
+    const known = [_][]const u8{ "dev", "alpha", "beta", "rc", "RC", "stable" };
+    for (known) |k| {
+        if (std.mem.eql(u8, s, k)) return true;
+    }
+    return false;
+}
+
+fn eqIgnoreCase(a: []const u8, b: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(a, b);
+}
+
+/// `RepositoryFactory::configFromString`, for the three forms `--repository`
+/// takes. The fourth — a `.json` file holding a package list, which Composer
+/// turns into a `filesystem` repository carrying the decoded file — is not
+/// built here; such a path is reported as invalid rather than written wrongly.
+fn repositoryFromString(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: ?*EnvMap,
+    root_dir: []const u8,
+    spec: []const u8,
+) !std.json.Value {
+    if (spec.len == 0) return error.InvalidRepository;
+
+    if (std.ascii.startsWithIgnoreCase(spec, "http")) {
+        var obj: std.json.ObjectMap = .empty;
+        try obj.put(allocator, "type", .{ .string = "composer" });
+        try obj.put(allocator, "url", .{ .string = spec });
+        return .{ .object = obj };
+    }
+
+    if (spec[0] == '{') {
+        const parsed = std.json.parseFromSlice(std.json.Value, allocator, spec, .{}) catch
+            return error.InvalidRepository;
+        return parsed.value;
+    }
+
+    if (std.mem.endsWith(u8, spec, ".json")) {
+        const abs = if (env) |e| try util.absPath(allocator, e, spec) else try absoluteUnder(allocator, root_dir, spec);
+        if (!util.fileExists(io, abs)) return error.InvalidRepository;
+        var obj: std.json.ObjectMap = .empty;
+        try obj.put(allocator, "type", .{ .string = "composer" });
+        try obj.put(allocator, "url", .{ .string = try std.fmt.allocPrint(allocator, "file://{s}", .{abs}) });
+        return .{ .object = obj };
+    }
+
+    return error.InvalidRepository;
+}
+
+/// `acme/my-app` → `Acme\MyApp\`.
+///
+/// Composer's `namespaceFromPackageName` replaces every NON-ALPHANUMERIC run
+/// with a space, capitalises each word and removes the spaces — so the split is
+/// not on a fixed list of separators.
 pub fn namespaceFor(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var segments = std.mem.splitScalar(u8, name, '/');
     while (segments.next()) |segment| {
-        var words = std.mem.splitAny(u8, segment, "-_.");
-        while (words.next()) |word| {
-            if (word.len == 0) continue;
-            try out.append(allocator, std.ascii.toUpper(word[0]));
-            try out.appendSlice(allocator, word[1..]);
+        var at_word_start = true;
+        for (segment) |c| {
+            if (!std.ascii.isAlphanumeric(c)) {
+                at_word_start = true;
+                continue;
+            }
+            try out.append(allocator, if (at_word_start) std.ascii.toUpper(c) else c);
+            at_word_start = false;
         }
         try out.appendSlice(allocator, "\\");
     }
@@ -475,15 +1169,108 @@ fn linkObject(allocator: std.mem.Allocator, deps: []const manifest.Dep) !std.jso
 
 const Author = struct { name: []const u8, email: []const u8 };
 
-/// `Jane Doe <jane@example.com>` — the form Composer's `--author` takes.
-fn splitAuthor(raw: []const u8) Author {
-    const open = std.mem.indexOfScalar(u8, raw, '<') orelse return .{ .name = raw, .email = "" };
-    const close = std.mem.lastIndexOfScalar(u8, raw, '>') orelse return .{ .name = raw, .email = "" };
-    if (close < open) return .{ .name = raw, .email = "" };
-    return .{
-        .name = std.mem.trim(u8, raw[0..open], " \t"),
-        .email = std.mem.trim(u8, raw[open + 1 .. close], " \t"),
-    };
+/// Why an author string was refused. Composer has two distinct messages for it,
+/// and they tell the person who typed it two different things.
+const AuthorError = error{
+    /// Not `Name`, and not `Name <email>` either.
+    BadShape,
+    /// The shape was right; what stood between the brackets was not an address.
+    BadEmail,
+};
+
+/// `Jane Doe <jane@example.com>`, or a bare `Jane Doe` — the two forms
+/// Composer's `parseAuthorString` accepts, and nothing else.
+///
+/// Its pattern carries three rules that are easy to miss:
+///
+///   * the name may hold letters, digits and `- .,'"()` and the typographic
+///     apostrophe — an UNDERSCORE is not a letter here, so `Jane_Doe` is
+///     refused;
+///   * the `<` must be preceded by WHITESPACE, so `Jane<a@b.com>` is refused
+///     whole rather than read as a name of `Jane`;
+///   * what is between the brackets is then checked as an address.
+fn splitAuthor(raw: []const u8) AuthorError!Author {
+    const trimmed = std.mem.trim(u8, raw, " \t");
+    if (trimmed.len == 0) return AuthorError.BadShape;
+
+    var name = trimmed;
+    var email: []const u8 = "";
+
+    if (bracketedEmail(trimmed)) |found| {
+        const open = std.mem.lastIndexOfScalar(u8, trimmed, '<').?;
+        if (open == 0 or !isSpace(trimmed[open - 1])) return AuthorError.BadShape;
+        name = std.mem.trim(u8, trimmed[0..open], " \t");
+        email = found;
+        if (name.len == 0 or email.len == 0) return AuthorError.BadShape;
+    }
+
+    if (!validAuthorName(name)) return AuthorError.BadShape;
+    if (email.len > 0 and !validEmail(email)) return AuthorError.BadEmail;
+    return .{ .name = name, .email = email };
+}
+
+/// The text between the last `<` and a closing `>` at the very end, or null
+/// when the string does not end in a bracketed address at all.
+fn bracketedEmail(trimmed: []const u8) ?[]const u8 {
+    if (!std.mem.endsWith(u8, trimmed, ">")) return null;
+    const open = std.mem.lastIndexOfScalar(u8, trimmed, '<') orelse return null;
+    if (open + 1 > trimmed.len - 1) return null;
+    return trimmed[open + 1 .. trimmed.len - 1];
+}
+
+fn isSpace(c: u8) bool {
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r';
+}
+
+/// The character class Composer's author pattern allows.
+///
+/// Any byte with its high bit set is taken as part of a multi-byte letter: this
+/// does not decode UTF-8 and ask the Unicode tables which category it is in, so
+/// a non-letter outside ASCII — an emoji, say — is accepted here and refused by
+/// Composer. Stated rather than hidden, because it IS a difference.
+fn validAuthorName(name: []const u8) bool {
+    if (name.len == 0) return false;
+    for (name) |c| {
+        if (c >= 0x80) continue;
+        if (std.ascii.isAlphanumeric(c)) continue;
+        if (std.mem.indexOfScalar(u8, "- .,'\"()", c) != null) continue;
+        return false;
+    }
+    return true;
+}
+
+/// An approximation of PHP's `filter_var($v, FILTER_VALIDATE_EMAIL)`, which is
+/// what Composer checks an address with.
+///
+/// Calibrated against that function rather than against the RFC, because it is
+/// what decides whether `composer init` accepts the string. Measured with PHP
+/// 8.6: `a@b` is refused (a domain needs a dot), `a@b_c.com` is refused (no
+/// underscore in a domain), `a..b@c.com` is refused, `a b@c.com` is refused,
+/// and a non-ASCII address is refused. It is an APPROXIMATION, and is not
+/// claimed to agree with filter_var on every possible input.
+fn validEmail(value: []const u8) bool {
+    const at = std.mem.lastIndexOfScalar(u8, value, '@') orelse return false;
+    const local = value[0..at];
+    const domain = value[at + 1 ..];
+    if (local.len == 0 or domain.len == 0) return false;
+
+    // Printable ASCII only, and no spaces — both ends of that range matter.
+    for (value) |c| {
+        if (c < 0x21 or c > 0x7e) return false;
+    }
+    if (local[0] == '.' or local[local.len - 1] == '.') return false;
+    if (std.mem.indexOf(u8, local, "..") != null) return false;
+
+    if (std.mem.indexOfScalar(u8, domain, '.') == null) return false;
+    var labels = std.mem.splitScalar(u8, domain, '.');
+    while (labels.next()) |label| {
+        if (label.len == 0) return false;
+        if (label[0] == '-' or label[label.len - 1] == '-') return false;
+        for (label) |c| {
+            if (!std.ascii.isAlphanumeric(c) and c != '-') return false;
+        }
+    }
+    return true;
 }
 
 // ── shared ────────────────────────────────────────────────────────────────────
@@ -605,11 +1392,131 @@ test "a namespace is derived from the package name the way init offers it" {
 }
 
 test "an author splits into name and email" {
-    const full = splitAuthor("Jane Doe <jane@example.com>");
+    const full = try splitAuthor("Jane Doe <jane@example.com>");
     try testing.expectEqualStrings("Jane Doe", full.name);
     try testing.expectEqualStrings("jane@example.com", full.email);
 
-    const bare = splitAuthor("Jane Doe");
+    const bare = try splitAuthor("Jane Doe");
     try testing.expectEqualStrings("Jane Doe", bare.name);
     try testing.expectEqualStrings("", bare.email);
+
+    // The punctuation Composer's name class allows.
+    const punct = try splitAuthor("O'Brien, Jane (Dev) <j@e.com>");
+    try testing.expectEqualStrings("O'Brien, Jane (Dev)", punct.name);
+
+    // A multi-byte name is accepted; the bytes pass through untouched.
+    const wide = try splitAuthor("日本語 <a@b.com>");
+    try testing.expectEqualStrings("日本語", wide.name);
+
+    // The two refusals, told apart — Composer prints a different message for
+    // each, and both were measured against `composer init -n --author …`.
+    try testing.expectError(AuthorError.BadShape, splitAuthor(""));
+    // No space before the bracket: refused WHOLE, not read as a name of "Jane".
+    try testing.expectError(AuthorError.BadShape, splitAuthor("Jane<a@b.com>"));
+    // An underscore is not in the name class.
+    try testing.expectError(AuthorError.BadShape, splitAuthor("Jane_Doe"));
+    // Right shape, wrong address.
+    try testing.expectError(AuthorError.BadEmail, splitAuthor("Jane <not-an-email>"));
+    try testing.expectError(AuthorError.BadEmail, splitAuthor("Jane <a@b>"));
+}
+
+test "an email is judged the way filter_var judges it" {
+    // Accepted — measured against PHP 8.6's FILTER_VALIDATE_EMAIL.
+    for ([_][]const u8{ "a@b.c", "jane@example.com", "a@b.c.d", "a.b@c.com", "a+b@c.com" }) |ok| {
+        try testing.expect(validEmail(ok));
+    }
+    // Refused, each for its own reason: no dot in the domain, a space, an
+    // underscore in the domain, doubled dots, a hyphen at a label edge, and
+    // bytes outside ASCII.
+    for ([_][]const u8{
+        "a@b",
+        "not-an-email",
+        "a b@c.com",
+        "a@b_c.com",
+        "a..b@c.com",
+        "a@-b.com",
+        "ünïcode@exämple.com",
+        "@b.com",
+        "a@",
+    }) |bad| {
+        try testing.expect(!validEmail(bad));
+    }
+}
+
+test "a package name is judged the way composer's pattern judges it" {
+    for ([_][]const u8{
+        "acme/x",
+        "acme/my-app",
+        "acme/my--app", // a DOUBLE hyphen is legal in the package half
+        "acme.co/my_app",
+        "a1/b2",
+        "psr/log",
+    }) |ok| {
+        try testing.expect(validPackageName(ok));
+    }
+    for ([_][]const u8{
+        "Acme/X", // uppercase
+        "acme", // no slash
+        "ac--me/x", // double hyphen is NOT legal in the vendor half
+        "acme-/x", // trailing separator
+        "acme /x", // a space
+        "/x",
+        "acme/",
+        "a/b/c", // two slashes
+        "",
+    }) |bad| {
+        try testing.expect(!validPackageName(bad));
+    }
+}
+
+test "a directory name is sanitised into a package name component" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // camelCase splits BEFORE lowercasing, or there is no boundary left.
+    try testing.expectEqualStrings("my-cool-app", try sanitizeNameComponent(a, "MyCoolApp"));
+    try testing.expectEqualStrings("html-parser", try sanitizeNameComponent(a, "HTMLParser"));
+    try testing.expectEqualStrings("upper", try sanitizeNameComponent(a, "UPPER"));
+    // A space is not in the allowed set, so it is dropped, not replaced.
+    try testing.expectEqualStrings("myapp", try sanitizeNameComponent(a, "my app"));
+    // Separators at the ends go; a run collapses to its LAST character.
+    try testing.expectEqualStrings("weird", try sanitizeNameComponent(a, "--weird--"));
+    try testing.expectEqualStrings("a.b", try sanitizeNameComponent(a, "a..b"));
+    try testing.expectEqualStrings("a-b", try sanitizeNameComponent(a, "a-_-b"));
+    try testing.expectEqualStrings("app2", try sanitizeNameComponent(a, "app2"));
+}
+
+test "the two stability lists disagree, as composer's do" {
+    // `rc` lowercase is in the schema enum and NOT in BasePackage::STABILITIES,
+    // so a non-interactive run writes it and the question refuses it.
+    try testing.expect(schemaStability("rc"));
+    try testing.expect(!validStability("rc"));
+    // `RC` is in both.
+    try testing.expect(schemaStability("RC"));
+    try testing.expect(validStability("RC"));
+    for ([_][]const u8{ "stable", "beta", "alpha", "dev" }) |both| {
+        try testing.expect(schemaStability(both));
+        try testing.expect(validStability(both));
+    }
+    try testing.expect(!schemaStability("nonsense"));
+    try testing.expect(!validStability("nonsense"));
+}
+
+test "the gitignore and gitattributes lines are recognised before being added" {
+    // Composer's `{^/?vendor(/\*?)?$}`.
+    for ([_][]const u8{ "vendor", "/vendor", "vendor/", "/vendor/", "vendor/*", "/vendor/*" }) |hit| {
+        try testing.expect(isVendorIgnoreLine(hit));
+    }
+    for ([_][]const u8{ "vendors", "vendor/foo", "# vendor", "", "node_modules" }) |miss| {
+        try testing.expect(!isVendorIgnoreLine(miss));
+    }
+
+    // `export-ignore` must be a whole word after whitespace.
+    try testing.expect(isLockExportIgnoreLine("composer.lock export-ignore"));
+    try testing.expect(isLockExportIgnoreLine("/composer.lock\texport-ignore"));
+    try testing.expect(isLockExportIgnoreLine("composer.lock -diff export-ignore"));
+    try testing.expect(!isLockExportIgnoreLine("composer.lock"));
+    try testing.expect(!isLockExportIgnoreLine("composer.lock export-ignored"));
+    try testing.expect(!isLockExportIgnoreLine("composer.json export-ignore"));
 }

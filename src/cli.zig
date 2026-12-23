@@ -226,6 +226,10 @@ fn takeGlobals(allocator: std.mem.Allocator, args: []const []const u8, g: *Globa
 
     report.setQuiet(g.quiet);
     report.setColor(g.ansi);
+    // Only ever switched OFF here. Whether there is a terminal at all is the
+    // host's finding, made before any command runs; `-n` is the user overruling
+    // it, and there is no flag that overrules the user back.
+    if (g.no_interaction) report.setInteractive(false);
     return rest.toOwnedSlice(allocator);
 }
 
@@ -1427,7 +1431,7 @@ fn usage() void {
     report.item("ppkg list", "this screen");
     if (host.extension) |ext| for (ext.usage) |row| report.item(row[0], row[1]);
     report.section("Manifest");
-    report.item("ppkg init --name v/p", "write a new composer.json");
+    report.item("ppkg init", "write a new composer.json, asking as composer init does");
     report.item("ppkg config <key> [val]", "read or write one composer.json key (--list, --unset)");
     report.item("ppkg repository <action>", "list/add/remove/set-url/get-url/enable/disable");
     report.item("ppkg policy add-source", "record a dependency-policy source (NOT enforced)");
@@ -2355,59 +2359,121 @@ fn configCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const [
     return ppkg.config.set(allocator, io, t, flags, positional.items[0], positional.items[1]);
 }
 
-/// `ppkg init --name vendor/package …`
+/// One `--require` value, in any of the three spellings Composer documents:
+/// `foo/bar:1.0.0`, `foo/bar=1.0.0`, and `"foo/bar 1.0.0"`.
+///
+/// `Spec.parse` covers the first two and says the rest is the caller's, because
+/// only the caller knows whether a space separates a name from a constraint or
+/// is just a space. Here it always separates: the value is one argument.
+///
+/// Composer's message and its exit status for a `--require` with no constraint.
+fn initNeedsConstraint(allocator: std.mem.Allocator, value: []const u8) !u8 {
+    const name = ppkg.edit.Spec.parse(value).name;
+    report.err(try std.fmt.allocPrint(
+        allocator,
+        "Option {s} is missing a version constraint, use e.g. {s}:^1.0",
+        .{ name, name },
+    ));
+    return 1;
+}
+
+/// A bare name is REFUSED, not resolved. `ppkg require psr/log` goes and finds
+/// the newest release, and that is the right answer there; `composer init
+/// --require psr/log` throws `Option psr/log is missing a version constraint`
+/// and writes no file at all, so answering it here would quietly turn a failing
+/// script into a manifest nobody asked for.
+fn initDep(value: []const u8) ?ppkg.manifest.Dep {
+    if (std.mem.indexOfScalar(u8, value, ':') == null and std.mem.indexOfScalar(u8, value, '=') == null) {
+        if (std.mem.indexOfScalar(u8, value, ' ')) |at| {
+            const name = std.mem.trim(u8, value[0..at], " ");
+            const constraint = std.mem.trim(u8, value[at + 1 ..], " ");
+            if (name.len > 0 and constraint.len > 0) return .{ .name = name, .constraint = constraint };
+        }
+    }
+    const spec = ppkg.edit.Spec.parse(value);
+    const constraint = spec.constraint orelse return null;
+    return .{ .name = spec.name, .constraint = constraint };
+}
+
+/// `ppkg init [--name vendor/package] …`
+///
+/// Composer's option set exactly, short forms included, and both spellings of
+/// every value flag: `--name x` and `--name=x`. A `composer init` line that
+/// works must work here unchanged, so an option is not left out because this
+/// tool has a better one, and none is added that Composer would reject.
 fn initCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []const u8) !u8 {
     var target: []const u8 = ".";
     var opts: ppkg.config.InitOptions = .{};
     var require: std.ArrayList(ppkg.manifest.Dep) = .empty;
     var require_dev: std.ArrayList(ppkg.manifest.Dep) = .empty;
+    var repositories: std.ArrayList([]const u8) = .empty;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
-        const next: ?[]const u8 = if (i + 1 < args.len) args[i + 1] else null;
+        // `--flag=value` and `--flag value` are one case: Symfony accepts both
+        // for every VALUE_REQUIRED option, and a script written either way has
+        // to run.
+        const base = if (std.mem.indexOfScalar(u8, a, '=')) |at| a[0..at] else a;
+        const inline_value: ?[]const u8 = if (std.mem.indexOfScalar(u8, a, '=')) |at| a[at + 1 ..] else null;
 
-        if (eq(a, "--name") and next != null) {
-            i += 1;
-            opts.name = next.?;
-        } else if (eq(a, "--description") and next != null) {
-            i += 1;
-            opts.description = next.?;
-        } else if (eq(a, "--type") and next != null) {
-            i += 1;
-            opts.kind = next.?;
-        } else if (eq(a, "--license") and next != null) {
-            i += 1;
-            opts.license = next.?;
-        } else if (eq(a, "--homepage") and next != null) {
-            i += 1;
-            opts.homepage = next.?;
-        } else if (eq(a, "--author") and next != null) {
-            i += 1;
-            opts.author = next.?;
-        } else if (eq(a, "--stability") or eq(a, "-s")) {
-            if (next) |v| {
+        const takes_value = eq(base, "--name") or eq(base, "--description") or eq(base, "--type") or
+            eq(base, "--homepage") or eq(base, "--author") or eq(base, "--require") or
+            eq(base, "--require-dev") or eq(base, "--repository") or
+            eq(base, "--stability") or eq(base, "-s") or
+            eq(base, "--license") or eq(base, "-l") or
+            eq(base, "--autoload") or eq(base, "-a");
+
+        var value: []const u8 = "";
+        if (takes_value) {
+            value = inline_value orelse blk: {
                 i += 1;
-                opts.stability = v;
-            }
-        } else if (eq(a, "--autoload") and next != null) {
-            i += 1;
-            opts.autoload = next.?;
-        } else if (eq(a, "--require") and next != null) {
-            i += 1;
-            const spec = ppkg.edit.Spec.parse(next.?);
-            try require.append(allocator, .{ .name = spec.name, .constraint = spec.constraint orelse "*" });
-        } else if (eq(a, "--require-dev") and next != null) {
-            i += 1;
-            const spec = ppkg.edit.Spec.parse(next.?);
-            try require_dev.append(allocator, .{ .name = spec.name, .constraint = spec.constraint orelse "*" });
+                if (i >= args.len) {
+                    report.err(try std.fmt.allocPrint(allocator, "The \"{s}\" option requires a value.", .{base}));
+                    return 2;
+                }
+                break :blk args[i];
+            };
+        }
+
+        if (eq(base, "--name")) {
+            opts.name = value;
+        } else if (eq(base, "--description")) {
+            opts.description = value;
+        } else if (eq(base, "--type")) {
+            opts.kind = value;
+        } else if (eq(base, "--license") or eq(base, "-l")) {
+            opts.license = value;
+        } else if (eq(base, "--homepage")) {
+            opts.homepage = value;
+        } else if (eq(base, "--author")) {
+            opts.author = value;
+        } else if (eq(base, "--stability") or eq(base, "-s")) {
+            opts.stability = value;
+        } else if (eq(base, "--autoload") or eq(base, "-a")) {
+            opts.autoload = value;
+        } else if (eq(base, "--repository")) {
+            try repositories.append(allocator, value);
+        } else if (eq(base, "--require")) {
+            try require.append(allocator, initDep(value) orelse return initNeedsConstraint(allocator, value));
+        } else if (eq(base, "--require-dev")) {
+            try require_dev.append(allocator, initDep(value) orelse return initNeedsConstraint(allocator, value));
         } else if (eq(a, "--force") or eq(a, "-f")) {
+            // Kept so an invocation written against the older `ppkg init` still
+            // runs; `composer init` has no such flag and needs none.
             opts.force = true;
-        } else if ((eq(a, "-d") or eq(a, "--working-dir")) and next != null) {
-            i += 1;
-            target = next.?;
+        } else if ((eq(base, "-d") or eq(base, "--working-dir"))) {
+            // Unreachable in practice: `-d` is a GLOBAL flag, taken and applied
+            // (as a chdir) before this loop ever sees the arguments. It stays
+            // for a host that calls this function directly.
+            if (inline_value) |v| {
+                target = v;
+            } else if (i + 1 < args.len) {
+                i += 1;
+                target = args[i];
+            }
         } else if (std.mem.startsWith(u8, a, "-")) {
-            report.err(try std.fmt.allocPrint(allocator, "Unknown option '{s}'.", .{a}));
+            report.err(try std.fmt.allocPrint(allocator, "The \"{s}\" option does not exist.", .{base}));
             return 2;
         } else {
             target = a;
@@ -2416,10 +2482,56 @@ fn initCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []c
 
     opts.require = require.items;
     opts.require_dev = require_dev.items;
+    opts.repositories = repositories.items;
 
     const root_dir = try util.absPath(allocator, env, target);
     report.intro("ppkg init");
-    return ppkg.config.init(allocator, io, env, root_dir, opts);
+
+    var followup: ppkg.config.Followup = .{};
+    const code = try ppkg.config.init(allocator, io, env, root_dir, opts, &followup);
+    if (code != 0) return code;
+
+    // What `composer init` does after writing the file, through the same two
+    // commands it uses: `dump-autoload` so a mapped namespace resolves straight
+    // away, or `update` to fetch what was just required.
+    if (followup.install) {
+        _ = updateCmd(allocator, io, env, &.{}) catch |e| {
+            report.warn(try std.fmt.allocPrint(
+                allocator,
+                "Could not install dependencies ({s}). Run `ppkg update` to see more information.",
+                .{@errorName(e)},
+            ));
+        };
+    } else if (followup.dump_autoload and
+        ppkg.util.fileExists(io, try std.fs.path.join(allocator, &.{ root_dir, "vendor", "composer", "installed.json" })))
+    {
+        // GUARDED, where Composer's is not. `composer init` can dump a loader
+        // for a project with no vendor tree at all; `ppkg autoload` refuses
+        // one, by design — it maintains an installed tree rather than inventing
+        // it. So the dump happens when there is a tree to read and is skipped
+        // silently otherwise, instead of ending a successful `init` with an
+        // error about a command the person never typed.
+        //
+        // The visible difference: after `ppkg init` in an empty directory,
+        // `vendor/autoload.php` is NOT there and `composer init` would have
+        // left one. `ppkg install` writes it.
+        _ = autoloadCmd(allocator, io, env, &.{}) catch {
+            report.warn("Could not run dump-autoload.");
+        };
+    }
+
+    // LAST, as in Composer: after the autoloader and after every question, so
+    // the two lines a person acts on are the two still on screen.
+    if (followup.autoload_path.len > 0) {
+        report.note(try std.fmt.allocPrint(
+            allocator,
+            "PSR-4 autoloading configured. Use \"namespace {s};\" in {s}",
+            .{ followup.namespace, followup.autoload_path },
+        ));
+        report.note("Include the Composer autoloader with: require 'vendor/autoload.php';");
+    }
+
+    return 0;
 }
 
 /// `ppkg audit [path]`

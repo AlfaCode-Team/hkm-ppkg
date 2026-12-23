@@ -54,6 +54,17 @@ pub const Sink = struct {
     /// `--ansi` / `--no-ansi`: force colour on or off; null returns to
     /// whatever the host detected.
     color: *const fn (choice: ?bool) void = ignoreChoice,
+    /// Ask the user something and read one line back.
+    ///
+    /// The package never touches stdin itself, for the same reason it never
+    /// touches stdout: a library that reads the terminal has decided the
+    /// host's interface for it. A host that has no terminal leaves this as the
+    /// default and every question takes its default answer.
+    ///
+    /// `buf` is the CALLER's, so there is no question of who frees the answer;
+    /// the return is a slice of it, trimmed, or null at EOF or when there is
+    /// nobody to ask. An answer longer than `buf` is truncated to it.
+    ask: *const fn (question: []const u8, buf: []u8) ?[]const u8 = ignoreAsk,
 };
 
 fn ignoreLine(_: []const u8) void {}
@@ -61,6 +72,9 @@ fn ignorePair(_: []const u8, _: []const u8) void {}
 fn ignoreNothing() void {}
 fn ignoreBool(_: bool) void {}
 fn ignoreChoice(_: ?bool) void {}
+fn ignoreAsk(_: []const u8, _: []u8) ?[]const u8 {
+    return null;
+}
 
 var sink: Sink = .{};
 
@@ -77,6 +91,7 @@ pub fn use(s: Sink) void {
 pub fn silence() void {
     sink = .{};
     program = "ppkg";
+    interactive_mode = false;
 }
 
 /// Spell the tool the way the user invokes it.
@@ -182,6 +197,48 @@ pub fn setQuiet(on: bool) void {
 }
 pub fn setColor(choice: ?bool) void {
     sink.color(choice);
+}
+
+/// Whether questions are asked at all.
+///
+/// Two things switch it off and either is enough: `-n` / `--no-interaction`,
+/// and a stdin that is not a terminal. The second is not politeness — a
+/// question written to a pipe is a hang, and `ppkg init < /dev/null` in a
+/// script must take the defaults and finish.
+var interactive_mode = false;
+
+/// The host says whether there is a user at the other end; the command line
+/// then ANDs in `-n`. Both are "can we ask?", so they share one answer.
+pub fn setInteractive(on: bool) void {
+    interactive_mode = on;
+}
+
+pub fn isInteractive() bool {
+    return interactive_mode;
+}
+
+/// Ask `question` and return the trimmed answer, or null for "took the
+/// default": no terminal, `-n`, EOF, or an empty line.
+///
+/// An empty line is null rather than "" because that is what every prompt here
+/// means by pressing return — Composer's `$io->ask($q, $default)` returns the
+/// default on an empty answer, and a caller that wants to tell "" from "not
+/// answered" has no prompt in this tool that needs the distinction.
+pub fn ask(question: []const u8, buf: []u8) ?[]const u8 {
+    if (!interactive_mode) return null;
+    const answer = sink.ask(question, buf) orelse return null;
+    const trimmed = std.mem.trim(u8, answer, " \t\r\n");
+    return if (trimmed.len == 0) null else trimmed;
+}
+
+/// A yes/no question. `default_yes` is the answer a bare return gives, and the
+/// one a non-interactive run takes without printing anything.
+pub fn confirm(question: []const u8, default_yes: bool) bool {
+    var buf: [64]u8 = undefined;
+    const answer = ask(question, &buf) orelse return default_yes;
+    // Composer's `askConfirmation` matches `^y` for yes and anything else for
+    // no, with the default applying only to an empty answer.
+    return answer[0] == 'y' or answer[0] == 'Y';
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────

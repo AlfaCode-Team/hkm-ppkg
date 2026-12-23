@@ -251,7 +251,7 @@ excluded because ppkg handles them centrally in `cli.zig:dispatch`.
 | `check-platform-reqs` | 3/3 | — |
 | `exec` · `fund` · `status` · `diagnose` · `about` · `global` | n/a | — |
 | `dump-autoload` | 10/11 | `--strict-ambiguous` |
-| `init` | 10/11 | `--repository` |
+| `init` | 11/11 | — |
 | `install` | 17/22 | `--audit` `--audit-format` `--no-blocking` `--no-security-blocking` `--strict-psr-autoloader` |
 | `repository` | 4/5 | `--global` (reachable as `ppkg global repository …`) |
 | `run-script` | 3/4 | `--timeout` |
@@ -1328,7 +1328,7 @@ at the point of use ([R14](#r14--divergence-is-declared-in-the-readme-before-it-
 | **`self-update` reports, never overwrites** | the binary belongs to Homebrew, an installer or a build tree, each of which owns it |
 | **`archive` is project-only** | archiving a named dependency means resolving and downloading it — a different command wearing the same name |
 | **No bookkeeping file under `vendor/`** | what makes `composer install` report "Nothing to install" on a tree this built |
-| **No interactive prompt, anywhere** | a missing credential fails and names the host. `store-auths` and `use-parent-dir` are out for the same reason |
+| **No interactive prompt except `init`'s** | `init` asks Composer's questions, in Composer's order, and `-n` or a non-tty stdin takes every default — the same rule Symfony applies. Everything else is silent: a missing credential fails and names the host rather than asking, and `store-auths` and `use-parent-dir` are out for that reason |
 | **Library-first, silent by default** | `report.zig`. Composer's IO is not separable like this |
 | **Repository order within a kind, not across kinds** | the pool is assembled path → `package`/`artifact` → `vcs` → `composer`, where Composer uses one global declaration order. Visible only when two entries of different kinds publish the same package name. Declared in the README |
 | **A Composer 1 repository is REFUSED, not read as empty** | Composer still reads the `providers` / `providers-url` layout. This reads v2 only, and the alternative to refusing is looking every one of that repository's packages up on packagist instead — a lock that looks ordinary and points somewhere else. Recorded in `test/parity/repositories/` as the one expected divergence. **Its limit:** the layout is only visible in the served `packages.json`, so `compat` — which answers from the manifest without touching the network — does not report it. A project with a v1 satis passes `compat` and is refused by `resolve` |

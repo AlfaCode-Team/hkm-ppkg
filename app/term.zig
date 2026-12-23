@@ -48,6 +48,7 @@ pub fn sink() ppkg.report.Sink {
         .raw = raw,
         .quiet = setQuiet,
         .color = setColor,
+        .ask = ask,
     };
 }
 
@@ -68,6 +69,85 @@ pub fn init(io: Io, env: *EnvMap) void {
     detected_err = !no_color and !dumb and colourCapable(io, std.Io.File.stderr());
     color_out = detected_out;
     color_err = detected_err;
+
+    // Whether there is anybody to answer a question: stdin must be a TERMINAL.
+    //
+    // stdin is the stream that decides it, not stdout — `ppkg init > log.txt`
+    // still has a person at the keyboard. And a redirected stdin means NOT
+    // interactive even though it can be read, which is the rule that matters
+    // for compatibility: `composer init` behind a pipe ignores what comes down
+    // it and takes every default, because Symfony's `isInteractive()` is false
+    // off a tty. Measured, not assumed — feeding answers to `composer init`
+    // through a pipe produces the same file as `composer init -n`.
+    //
+    // Treating a pipe as answerable, which this did at first, is worse than
+    // merely different: a script whose stdin happens to carry something else
+    // would have had that read as its answers.
+    ppkg.report.setInteractive(std.Io.File.stdin().isTty(io) catch false);
+}
+
+/// ONE reader over stdin for the whole process, created on first use.
+///
+/// Not one per question: a buffered read takes everything available, so a
+/// second reader over the same descriptor starts after what the first one
+/// swallowed. With a terminal that is invisible — a person answers one line at
+/// a time — and through a pipe it loses every answer but the first, which is
+/// how it was found. `File.Reader` holds no pointer into itself (its
+/// `interface.buffer` is the buffer handed in), so a global copy is sound.
+var stdin_buf: [4096]u8 = undefined;
+var stdin_reader: ?std.Io.File.Reader = null;
+
+fn stdinReader(io: Io) *std.Io.File.Reader {
+    if (stdin_reader == null) stdin_reader = std.Io.File.stdin().reader(io, &stdin_buf);
+    return &stdin_reader.?;
+}
+
+/// Read one line from stdin, having written the question to stderr.
+///
+/// stderr, not stdout, because the answer may be the thing being captured:
+/// Composer writes every prompt with `writeError` for the same reason, and a
+/// question in the middle of `ppkg config vendor-dir > path.txt` would corrupt
+/// the file it is being asked about.
+fn ask(question: []const u8, buf: []u8) ?[]const u8 {
+    const io = out_io orelse return null;
+
+    // The prompt is NOT routed through `emit`: it must appear before the read
+    // even though it has no newline to flush it, and `-q` must not swallow it.
+    // A silenced run that still asks a question would hang showing nothing.
+    const stderr = std.Io.File.stderr();
+    stderr.writeStreamingAll(io, question) catch {};
+
+    const reader = stdinReader(io);
+
+    // INCLUSIVE, so the newline is consumed with the line.
+    //
+    // `takeDelimiterExclusive` leaves the delimiter in place — it tosses only
+    // what it returns — so a second call sees the newline straight away and
+    // returns an empty slice, for ever. Every question after the first then
+    // took its default while still printing, which looked exactly like a
+    // terminal that was ignoring what was typed into it.
+    const line = reader.interface.takeDelimiterInclusive('\n') catch |e| switch (e) {
+        error.EndOfStream => blk: {
+            // A final line with no newline after it is still an answer; only an
+            // empty remainder means there is nobody there.
+            const rest = reader.interface.buffered();
+            if (rest.len == 0) {
+                // Latch it off, so the rest of a sequence of questions does not
+                // each re-read a closed stdin. Composer decides
+                // `isInteractive()` once, too.
+                ppkg.report.setInteractive(false);
+                return null;
+            }
+            reader.interface.toss(rest.len);
+            break :blk rest;
+        },
+        else => return null,
+    };
+
+    const trimmed = std.mem.trim(u8, line, "\r\n");
+    const n = @min(trimmed.len, buf.len);
+    @memcpy(buf[0..n], trimmed[0..n]);
+    return buf[0..n];
 }
 
 /// A terminal that will interpret escape sequences rather than print them.
