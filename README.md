@@ -186,7 +186,9 @@ property a package manager can be shipped with:
 - **`require`, `remove`, `bump` and `init` produce the same file Composer
   does.** Checked operation by operation against `composer require`,
   `composer remove`, `composer bump` and `composer init -n` on the same inputs,
-  manifest and lock both.
+  manifest and lock both. `init` is checked twice over: 48 non-interactive
+  invocations diffed byte-for-byte against `composer init -n`, and the guided
+  flow driven through a real pty with the same keystrokes as `composer init`.
 - **`audit` finds the same advisories, and the same malware.** Same 9 CVEs, same
   severities, same order as `composer audit --locked` on a deliberately
   vulnerable tree, and a package on Packagist's malware list now exits 1 as
