@@ -764,6 +764,12 @@ public issue.
   `Options.extension`. The hkm side is a page of code; nothing in this
   repository knows what an hkm plugin is.
 
+## Related
+
+- [hkm-string](https://github.com/AlfaCode-Team/hkm-string) — PHP's string
+  library in Zig, held to a running PHP 8.6.1 instead of to the manual, the
+  same way this repository is held to Composer instead of to its documentation.
+
 ## Licence
 
 MIT — see [LICENSE](LICENSE).
