@@ -1,0 +1,12 @@
+{
+    "name": "probe/root",
+    "version": "1.0.0",
+    "description": "a fixture whose lock gets edited out from under it",
+    "repositories": [
+        { "type": "path", "url": "pkgs/one" },
+        { "type": "path", "url": "pkgs/two" }
+    ],
+    "require": {
+        "probe/one": "^1.0"
+    }
+}

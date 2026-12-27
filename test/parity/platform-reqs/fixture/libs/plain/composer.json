@@ -1,0 +1,9 @@
+{
+    "name": "acme/plain",
+    "description": "a support.source and a homepage, both browsable",
+    "version": "1.0.0",
+    "license": "MIT",
+    "require": { "php": ">=8.0" },
+    "support": { "source": "https://example.test/plain/tree/1.0.0" },
+    "homepage": "https://example.test/plain-home"
+}

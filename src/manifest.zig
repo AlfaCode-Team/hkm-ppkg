@@ -27,6 +27,16 @@ const EnvMap = std.process.Environ.Map;
 pub const NamespaceRule = struct {
     prefix: []const u8,
     paths: []const []const u8,
+
+    /// The manifest wrote ONE path as a bare string rather than as a
+    /// one-element list.
+    ///
+    /// Read only by `show <package> --format json`, which re-encodes the block
+    /// and so must give back the shape it was given: Composer's
+    /// `appendAutoload` copies the raw value, so `"src"` stays a string and
+    /// `["src"]` stays a list. Everything else here treats the two alike,
+    /// which is why `paths` does not keep the distinction on its own.
+    scalar: bool = false,
 };
 
 /// A package's `autoload` (or `autoload-dev`) block.
@@ -36,6 +46,16 @@ pub const Autoload = struct {
     classmap: []const []const u8 = &.{},
     files: []const []const u8 = &.{},
     exclude: []const []const u8 = &.{},
+
+    /// The block's keys in the order the file declares them.
+    ///
+    /// Nothing in loading or generation reads this: `show <package>` does.
+    /// Composer prints the autoload section by WALKING the JSON object, so a
+    /// package declaring `{"files": …, "psr-4": …}` lists `files` first, and a
+    /// reader comparing two outputs sees a fixed order here as a difference.
+    /// The parsed fields above have no order to recover, which is why the
+    /// order is kept beside them rather than derived.
+    order: []const []const u8 = &.{},
 
     pub const empty: Autoload = .{};
 
@@ -558,6 +578,12 @@ pub const Manifest = struct {
     version: []const u8 = "",
     kind: []const u8 = "library",
 
+    /// `homepage` and `support.source` — read for `browse`, which needs a url
+    /// for the ROOT package too (Composer searches `RootPackageRepository`
+    /// first). Nothing in resolution reads either.
+    homepage: []const u8 = "",
+    support_source: []const u8 = "",
+
     require: []const Dep = &.{},
     require_dev: []const Dep = &.{},
 
@@ -687,6 +713,12 @@ pub fn fromObject(allocator: std.mem.Allocator, obj: std.json.ObjectMap) !Manife
     var m = Manifest{};
 
     if (strField(obj, "name")) |v| m.name = v;
+    if (strField(obj, "homepage")) |v| m.homepage = v;
+    if (obj.get("support")) |sup| {
+        if (sup == .object) {
+            if (strField(sup.object, "source")) |v| m.support_source = v;
+        }
+    }
     if (strField(obj, "version")) |v| m.version = v;
     if (strField(obj, "type")) |v| m.kind = v;
     if (strField(obj, "install-path")) |v| m.install_path = v;
@@ -866,7 +898,17 @@ pub fn autoloadOf(allocator: std.mem.Allocator, value: std.json.Value) !Autoload
         .classmap = try strList(allocator, obj, "classmap"),
         .files = try strList(allocator, obj, "files"),
         .exclude = try strList(allocator, obj, "exclude-from-classmap"),
+        .order = try declaredKeys(allocator, obj),
     };
+}
+
+/// A JSON object's keys, in the order it declares them. `std.json.ObjectMap` is
+/// an array hash map, so iteration order IS insertion order and the file's.
+fn declaredKeys(allocator: std.mem.Allocator, obj: std.json.ObjectMap) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = obj.iterator();
+    while (it.next()) |e| try out.append(allocator, e.key_ptr.*);
+    return out.toOwnedSlice(allocator);
 }
 
 /// psr-4 / psr-0: `{"Prefix\\": "src"}` or `{"Prefix\\": ["src", "lib"]}`.
@@ -895,7 +937,11 @@ fn namespaceRules(
             else => continue,
         };
         if (paths.len == 0) continue;
-        try out.append(allocator, .{ .prefix = entry.key_ptr.*, .paths = paths });
+        try out.append(allocator, .{
+            .prefix = entry.key_ptr.*,
+            .paths = paths,
+            .scalar = entry.value_ptr.* == .string,
+        });
     }
     return out.toOwnedSlice(allocator);
 }
@@ -1302,4 +1348,26 @@ test "target_dir is absent as null, and present as the normalised string, even w
     try testing.expectEqualStrings("", empty.target_dir.?);
     // A non-string value is not a target dir.
     try testing.expect((try parse(a, "{\"target-dir\":5}")).target_dir == null);
+}
+
+test "the autoload block keeps the key order the file declares" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // `show <package>` prints the autoload section by walking this order, so
+    // a package declaring `files` before `psr-4` must list it first. The
+    // parsed fields carry no order, which is why `order` exists at all.
+    const src =
+        \\{"files": ["bootstrap.php"], "psr-4": {"Acme\\": "src"}, "exclude-from-classmap": ["/tests/"]}
+    ;
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, src, .{});
+    const al = try autoloadOf(a, parsed);
+    try std.testing.expectEqual(@as(usize, 3), al.order.len);
+    try std.testing.expectEqualStrings("files", al.order[0]);
+    try std.testing.expectEqualStrings("psr-4", al.order[1]);
+    try std.testing.expectEqualStrings("exclude-from-classmap", al.order[2]);
+    // And the fields themselves are still parsed, whatever the order.
+    try std.testing.expectEqual(@as(usize, 1), al.psr4.len);
+    try std.testing.expectEqualStrings("Acme\\", al.psr4[0].prefix);
 }

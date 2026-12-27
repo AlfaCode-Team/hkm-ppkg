@@ -78,6 +78,18 @@ pub const rootfile = @import("rootfile.zig");
 
 /// Composer's constraint algebra — `^`, `~`, ranges, wildcards, stability.
 pub const constraint = @import("constraint.zig");
+
+/// Zig projects: build.zig.zon, read and edited the way zig edits it.
+pub const zigproj = @import("zigproj.zig");
+
+/// Zig projects: ppkg.json and ppkg.lock.
+pub const zigpkg = @import("zigpkg.zig");
+
+/// Zig projects: resolving a requirement to a locked package.
+pub const zigfetch = @import("zigfetch.zig");
+
+/// Zig projects: the require and install operations.
+pub const zigops = @import("zigops.zig");
 /// The packagist.org v2 metadata client, including the minified diff format.
 pub const packagist = @import("packagist.zig");
 /// `git` itself — the bare mirror that makes a non-GitHub host readable.
@@ -138,6 +150,14 @@ pub const autoload = @import("autoload.zig");
 
 /// show / why / licenses / validate / outdated.
 pub const inspect = @import("inspect.zig");
+
+/// The dependency walk behind `why`, `prohibits` and `show --tree` — one edge
+/// set, three renderings.
+pub const deptree = @import("deptree.zig");
+
+/// `bump`'s constraint rewriter — Composer's `VersionBumper`, transcribed.
+pub const bumper = @import("bumper.zig");
+pub const ambiguity = @import("ambiguity.zig");
 /// `create-project`, `global`, `browse`, `self-update`.
 pub const project = @import("project.zig");
 /// `diagnose` — is this machine, and this project, in a workable state.
@@ -198,6 +218,10 @@ test {
     _ = classmap;
     _ = autoload;
     _ = inspect;
+    _ = deptree;
+    _ = bumper;
+    _ = ambiguity;
+    _ = @import("ambiguity_corpus.zig");
     _ = project;
     _ = diagnose;
     _ = compat;

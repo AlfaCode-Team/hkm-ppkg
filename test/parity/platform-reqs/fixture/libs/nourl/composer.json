@@ -1,0 +1,6 @@
+{
+    "name": "acme/nourl",
+    "description": "no support block and no homepage: browse must refuse it",
+    "version": "1.0.0",
+    "license": "MIT"
+}

@@ -23,6 +23,8 @@ const lockfile = @import("lock.zig");
 const layout = @import("layout.zig");
 const jsonedit = @import("jsonedit.zig");
 const constraint = @import("constraint.zig");
+const bumper = @import("bumper.zig");
+const contenthash = @import("contenthash.zig");
 const fetch = @import("fetch.zig");
 const stamps = @import("stamps.zig");
 const util = @import("util.zig");
@@ -90,7 +92,7 @@ fn statusBody(
             "No {s} here.",
             .{try rootfile.lockName(allocator, env)},
         ));
-        return 1;
+        return error.NoLockFile;
     };
     const packages = try lock.selected(allocator, true);
 
@@ -154,21 +156,42 @@ fn shortRef(ref: []const u8) []const u8 {
 // ── bump ──────────────────────────────────────────────────────────────────────
 
 pub const BumpOptions = struct {
-    /// Only report; write nothing.
+    /// Only report; write nothing. Composer exits 1 from a dry run that found
+    /// something to change, so a CI job can fail on an un-bumped manifest.
     dry_run: bool = false,
-    /// Also bump `require-dev`. Composer's `--dev-only` inverts this; both
-    /// sections are bumped by default, as Composer does.
-    dev: bool = true,
+    /// `--dev-only` (`-D`): only `require-dev`.
+    dev_only: bool = false,
+    /// `--no-dev-only` (`-R`): only `require`.
+    no_dev_only: bool = false,
+    /// The `packages` argument: name patterns restricting what is bumped.
+    /// Empty means every requirement.
+    only: []const []const u8 = &.{},
+    /// The installed versions to bump TO, when the caller already knows them.
+    ///
+    /// `--bump-after-update --dry-run` writes no lock, so reading one back off
+    /// disk would bump to the versions that were there BEFORE the update —
+    /// which is to say, to nothing. Composer's own `doBump` reads the lock
+    /// TRANSACTION rather than the file for exactly this reason.
+    versions: []const Pinned = &.{},
+    /// What the library warning offers as the way to bump dev requirements
+    /// alone. Composer passes `--bump-after-update=dev` here when the updater
+    /// calls this, because `--dev-only` is not a flag `update` has.
+    dev_only_hint: []const u8 = "--dev-only",
 };
 
-/// `hkm ppkg bump` — raise each constraint's floor to the locked version.
+/// `ppkg bump` — raise each constraint's floor to the version the lock pins.
 ///
 /// `"^7.0"` with 7.9.2 locked becomes `"^7.9.2"`. What this buys is that a
 /// FRESH install of the project cannot silently resolve to an older version
 /// than the one that was tested; what it costs is that the manifest now
 /// describes the tested set rather than the supported range, which is wrong for
 /// a library and right for an application. Composer says the same in its own
-/// help, and the command exists for the application case.
+/// help, warns when the root `type` is not `project`, and the command exists
+/// for the application case.
+///
+/// The rewrite itself is `bumper.bumpRequirement` — NOT `"^" ++ version`, which
+/// is what this used to do and which got the constraint wrong four different
+/// ways. See that file.
 pub fn bump(
     allocator: std.mem.Allocator,
     io: Io,
@@ -176,108 +199,181 @@ pub fn bump(
     root_dir: []const u8,
     opts: BumpOptions,
 ) !u8 {
+    const display = try std.fmt.allocPrint(allocator, "./{s}", .{rootfile.manifestName(env)});
     const path = try rootfile.manifestPath(allocator, env, root_dir);
     const source = Dir.cwd().readFileAlloc(io, path, allocator, .limited(8 * 1024 * 1024)) catch {
-        prompt.err(try std.fmt.allocPrint(allocator, "No {s} here.", .{rootfile.manifestName(env)}));
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} is not readable.", .{display}));
         return 1;
     };
     const root = try manifest.parse(allocator, source);
 
-    const lock = lockfile.read(allocator, io, env, root_dir) catch {
-        prompt.err(try std.fmt.allocPrint(
-            allocator,
-            "No {s} here. `bump` raises constraints to the versions a lock pins.",
-            .{try rootfile.lockName(allocator, env)},
-        ));
-        return 1;
-    };
-    const locked = try lock.selected(allocator, true);
+    // Composer reads the LOCK when there is one, and the installed tree when
+    // there is not — and refuses outright when the lock no longer describes the
+    // manifest, because bumping to versions nobody has resolved writes a
+    // constraint the next install may not be able to satisfy.
+    var installed: []const Pinned = opts.versions;
+    if (lockfile.read(allocator, io, env, root_dir)) |lock| {
+        // The freshness gate runs even when the caller supplied the versions.
+        // MEASURED 2026-12-24: `composer update --bump-after-update --dry-run`
+        // after a manifest edit prints the update it WOULD make, then refuses
+        // to bump and exits 2 — because the dry run leaves the lock file
+        // untouched and `doBump` checks the FILE. Arguably a wart; reproducing
+        // it is the point.
+        if (lock.content_hash.len > 0) {
+            const want = contenthash.of(allocator, source) catch "";
+            if (want.len > 0 and !std.mem.eql(u8, lock.content_hash, want)) {
+                prompt.err("The lock file is not up to date with the latest changes in composer.json. Run the appropriate `update` to fix that before you use the `bump` command.");
+                return lock_outdated;
+            }
+        }
+        if (opts.versions.len == 0) {
+            const packages = try lock.selected(allocator, true);
+            var list: std.ArrayList(Pinned) = .empty;
+            for (packages) |p| try list.append(allocator, .{ .name = p.name, .version = p.version });
+            installed = try list.toOwnedSlice(allocator);
+        }
+    } else |_| {
+        if (opts.versions.len == 0) {
+            const lay = try layout.resolve(allocator, env, root_dir, root);
+            const manifests = manifest.readInstalled(allocator, io, lay.vendor) catch &.{};
+            var list: std.ArrayList(Pinned) = .empty;
+            for (manifests) |m| try list.append(allocator, .{ .name = m.name, .version = m.version });
+            installed = try list.toOwnedSlice(allocator);
+        }
+    }
+
+    // The library warning. `kind` defaults to "library", so whether the key was
+    // WRITTEN decides the two extra lines — Composer tests `isset($contents['type'])`
+    // on the raw document, not the loaded package.
+    if (!std.mem.eql(u8, root.kind, "project") and !opts.dev_only) {
+        prompt.warn("Warning: Bumping dependency constraints is not recommended for libraries as it will narrow down your dependencies and may cause problems for your users.");
+        if (!hasTopLevelKey(allocator, source, "type")) {
+            prompt.warn("If your package is not a library, you can explicitly specify the \"type\" by using \"composer config type project\".");
+            prompt.warn(try std.fmt.allocPrint(
+                allocator,
+                "Alternatively you can use {s} to only bump dependencies within \"require-dev\".",
+                .{opts.dev_only_hint},
+            ));
+        }
+    }
 
     var doc = try jsonedit.Document.init(allocator, source);
-    var bumped: usize = 0;
+    var changes: usize = 0;
+    var lines: std.ArrayList([]const u8) = .empty;
 
     const sections = [_]struct { name: []const u8, deps: []const manifest.Dep }{
-        .{ .name = "require", .deps = root.require },
-        .{ .name = "require-dev", .deps = if (opts.dev) root.require_dev else &.{} },
+        .{ .name = "require", .deps = if (opts.dev_only) &.{} else root.require },
+        .{ .name = "require-dev", .deps = if (opts.no_dev_only) &.{} else root.require_dev },
     };
 
     for (sections) |section| {
         for (section.deps) |dep| {
-            // A platform requirement has no locked version to bump to, and
+            // A platform requirement has no installed version to bump to, and
             // pinning `php` to the exact patch the developer happens to run is
             // how a project stops installing on every other machine.
             if (dep.isPlatform()) continue;
+            if (!selectedForBump(dep.name, opts.only)) continue;
 
-            const version = versionOf(locked, dep.name) orelse continue;
-            const want = try std.fmt.allocPrint(allocator, "^{s}", .{version});
-            if (std.mem.eql(u8, dep.constraint, want)) continue;
-
-            // Only ever RAISE. A constraint already narrower than the lock —
-            // an exact pin, or a branch — is the author's decision and is left
-            // alone; widening it would be the opposite of what was asked.
-            if (!widerThan(allocator, dep.constraint, version)) continue;
+            const version = versionOf(installed, dep.name) orelse continue;
+            const want = try bumper.bumpRequirement(allocator, dep.constraint, version);
+            if (std.mem.eql(u8, want, dep.constraint)) continue;
 
             _ = try doc.addLink(section.name, dep.name, want, false);
-            bumped += 1;
-            prompt.item(dep.name, try std.fmt.allocPrint(allocator, "{s}  →  {s}", .{ dep.constraint, want }));
+            changes += 1;
+            try lines.append(allocator, try std.fmt.allocPrint(
+                allocator,
+                " - {s}.{s}: {s}",
+                .{ section.name, dep.name, want },
+            ));
         }
     }
 
-    if (bumped == 0) {
-        prompt.ok("Every constraint already names its locked version.");
-        return 0;
-    }
-    if (opts.dry_run) {
-        prompt.note(try std.fmt.allocPrint(
-            allocator,
-            "--dry-run: {s} not written.",
-            .{rootfile.manifestName(env)},
-        ));
+    if (changes == 0) {
+        prompt.plain(try std.fmt.allocPrint(allocator, "No requirements to update in {s}.", .{display}));
         return 0;
     }
 
-    try util.writeFileAtomic(io, path, try doc.output());
-    prompt.blank();
-    prompt.ok(try std.fmt.allocPrint(allocator, "{d} constraint(s) raised.", .{bumped}));
+    if (opts.dry_run) {
+        prompt.plain(try std.fmt.allocPrint(allocator, "{s} would be updated with:", .{display}));
+        for (lines.items) |line| prompt.plain(line);
+        // A dry run with changes is a FAILURE exit, so `bump --dry-run` works
+        // as a CI gate. Composer: `return self::ERROR_GENERIC`.
+        return 1;
+    }
+
+    const updated = try doc.output();
+    try util.writeFileAtomic(io, path, updated);
+
+    // The manifest just changed, so the lock's content-hash no longer matches
+    // it. Composer calls `$locker->updateHash()` here: without it, the very
+    // next command refuses with "the lock file is not up to date".
+    try refreshLockHash(allocator, io, env, root_dir, updated);
+
+    prompt.plain(try std.fmt.allocPrint(
+        allocator,
+        "{s} has been updated ({d} changes).",
+        .{ display, changes },
+    ));
     return 0;
 }
 
-fn versionOf(packages: []const lockfile.Package, name: []const u8) ?[]const u8 {
+/// Composer's `BumpCommand::ERROR_LOCK_OUTDATED`. Distinct from the generic 1,
+/// so a caller can tell "nothing to do" from "your lock is stale".
+pub const lock_outdated: u8 = 2;
+
+/// A name and the version installed for it — the lock's rows, or the installed
+/// tree's when there is no lock.
+pub const Pinned = struct { name: []const u8, version: []const u8 };
+
+fn versionOf(packages: []const Pinned, name: []const u8) ?[]const u8 {
     for (packages) |p| {
-        if (std.ascii.eqlIgnoreCase(p.name, name)) {
-            // A branch has no numeric floor to raise to.
-            if (std.mem.startsWith(u8, p.version, "dev-")) return null;
-            if (std.mem.endsWith(u8, p.version, "-dev")) return null;
-            return std.mem.trimStart(u8, p.version, "v");
-        }
+        if (std.ascii.eqlIgnoreCase(p.name, name)) return p.version;
     }
     return null;
 }
 
-/// Does `text` admit anything OLDER than `version`?
+/// `BasePackage::packageNamesToRegexp` over the `packages` argument: a filter
+/// entry may carry a constraint (`acme/lib:^2`), which Composer strips before
+/// matching, so `ppkg bump acme/lib:^2` bumps `acme/lib` to whatever is
+/// installed rather than to `^2`.
+fn selectedForBump(name: []const u8, only: []const []const u8) bool {
+    if (only.len == 0) return true;
+    for (only) |raw| {
+        const pattern = raw[0 .. std.mem.indexOfAny(u8, raw, ":= ") orelse raw.len];
+        if (globMatch(pattern, name)) return true;
+    }
+    return false;
+}
+
+/// True when `key` is written at the top level of the document, however it is
+/// spelled — `"type": "library"` and no `type` at all load to the same package
+/// and print different warnings.
+fn hasTopLevelKey(allocator: std.mem.Allocator, source: []const u8, key: []const u8) bool {
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, source, .{}) catch return false;
+    if (parsed != .object) return false;
+    return parsed.object.get(key) != null;
+}
+
+/// Rewrite the lock's `content-hash` for a manifest that just changed.
 ///
-/// The test for "is there room to raise". An exact pin admits nothing older, a
-/// caret range on an earlier version does.
-fn widerThan(allocator: std.mem.Allocator, text: []const u8, version: []const u8) bool {
-    const c = constraint.parse(allocator, text) catch return false;
-    const target = constraint.parseVersion(version) orelse return false;
-    if (target.isBranch()) return false;
+/// Best effort: a project with no lock has nothing to refresh, and a lock this
+/// cannot parse is left exactly as it was rather than half-written.
+fn refreshLockHash(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    root_dir: []const u8,
+    manifest_source: []const u8,
+) !void {
+    const name = try rootfile.lockName(allocator, env);
+    const path = try std.fs.path.join(allocator, &.{ root_dir, name });
+    const source = Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024 * 1024)) catch return;
+    const hash = contenthash.of(allocator, manifest_source) catch return;
 
-    // Probe the version one patch below: if the constraint still accepts it,
-    // the floor is lower than the lock and raising it changes something.
-    var lower = target;
-    if (lower.parts[2] > 0) {
-        lower.parts[2] -= 1;
-    } else if (lower.parts[1] > 0) {
-        lower.parts[1] -= 1;
-        lower.parts[2] = 0;
-    } else if (lower.parts[0] > 0) {
-        lower.parts[0] -= 1;
-        lower.parts[1] = 0;
-        lower.parts[2] = 0;
-    } else return false;
-
-    return c.matches(lower);
+    var doc = jsonedit.Document.init(allocator, source) catch return;
+    _ = doc.addMainKey("content-hash", .{ .string = hash }) catch return;
+    const out = doc.output() catch return;
+    try util.writeFileAtomic(io, path, out);
 }
 
 // ── reinstall ─────────────────────────────────────────────────────────────────
@@ -290,16 +386,27 @@ fn widerThan(allocator: std.mem.Allocator, text: []const u8, version: []const u8
 /// removed tag) has taken a working tree apart; leaving the install as a
 /// separate step means the user sees the deletion succeed before anything
 /// depends on the network.
+/// Remove the packages a `reinstall` names, and report how many went.
+///
+/// Returns the COUNT rather than an exit code: Composer's `reinstall` removes
+/// and then puts back in one command (MEASURED 2026-12-23: `composer reinstall
+/// psr/log` prints "Removing" then "Installing" and leaves the tree whole), so
+/// the caller runs the installer afterwards. This used to end with "Run `ppkg
+/// install` to put them back", which left the operator with a deliberately
+/// broken tree and no indication that Composer would not have done that.
 pub fn reinstall(
     allocator: std.mem.Allocator,
     io: Io,
     env: *EnvMap,
     root_dir: []const u8,
     patterns: []const []const u8,
-) !u8 {
-    if (patterns.len == 0) {
-        prompt.err("Nothing to reinstall. Give at least one package name.");
-        return 2;
+    /// `--type` — reinstall every package of these types. Repeatable, and
+    /// usable instead of naming packages.
+    types: []const []const u8,
+) !usize {
+    if (patterns.len == 0 and types.len == 0) {
+        prompt.err("Nothing to reinstall. Give at least one package name, or --type.");
+        return 0;
     }
 
     const root = (try manifest.readRoot(allocator, io, env, root_dir)) orelse manifest.Manifest{};
@@ -313,7 +420,7 @@ pub fn reinstall(
             "No {s} here.",
             .{try rootfile.lockName(allocator, env)},
         ));
-        return 1;
+        return error.NoLockFile;
     };
     const packages = try lock.selected(allocator, true);
 
@@ -322,6 +429,12 @@ pub fn reinstall(
         var wanted = false;
         for (patterns) |p| {
             if (globMatch(p, pkg.name)) wanted = true;
+        }
+        // `--type` selects on the lock's own `type`, which is what Composer
+        // filters on. It is an OR with the names, so `reinstall --type library`
+        // needs no package argument at all.
+        for (types) |t| {
+            if (std.mem.eql(u8, t, pkg.kind)) wanted = true;
         }
         if (!wanted) continue;
 
@@ -345,15 +458,9 @@ pub fn reinstall(
 
     if (removed == 0) {
         prompt.note("Nothing matched.");
-        return 1;
+        return 0;
     }
-    prompt.blank();
-    prompt.ok(try std.fmt.allocPrint(
-        allocator,
-        "{d} package(s) removed. Run `ppkg install` to put them back.",
-        .{removed},
-    ));
-    return 0;
+    return removed;
 }
 
 // ── exec ──────────────────────────────────────────────────────────────────────
@@ -624,36 +731,39 @@ pub fn globMatch(pattern: []const u8, name: []const u8) bool {
 
 const testing = std.testing;
 
-test "bump only raises a constraint that admits something older" {
+test "a bump reads the version a lock pins, verbatim" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
 
-    // Room to raise: ^7.0 accepts 7.9.1, which is below the locked 7.9.2.
-    try testing.expect(widerThan(a, "^7.0", "7.9.2"));
-    try testing.expect(widerThan(a, ">=1.0", "2.5.0"));
-    try testing.expect(widerThan(a, "*", "3.0.0"));
+    const packages = [_]Pinned{
+        .{ .name = "a/stable", .version = "v7.9.2" },
+        .{ .name = "b/branch", .version = "dev-main" },
+        .{ .name = "c/branch", .version = "2.0.x-dev" },
+    };
 
-    // No room: already at the floor, or pinned.
-    try testing.expect(!widerThan(a, "^7.9.2", "7.9.2"));
-    try testing.expect(!widerThan(a, "7.9.2", "7.9.2"));
-    try testing.expect(!widerThan(a, "dev-main", "7.9.2"));
+    // Verbatim, leading `v` and all: normalising it is the bumper's job, and
+    // doing it twice is how `v7.9.2` became `^v7.9.2` once.
+    try testing.expectEqualStrings("v7.9.2", versionOf(&packages, "a/stable").?);
+    try testing.expect(versionOf(&packages, "nobody/here") == null);
+    // Package names are matched case-insensitively, as everywhere else.
+    try testing.expectEqualStrings("v7.9.2", versionOf(&packages, "A/Stable").?);
+
+    // And a branch lock leaves the constraint alone.
+    try testing.expectEqualStrings("^1.0", try bumper.bumpRequirement(a, "^1.0", "dev-main"));
 }
 
-test "a locked branch has no version to bump to" {
-    const packages = [_]lockfile.Package{
-        .{ .name = "a/stable", .version = "v7.9.2", .raw = .null },
-        .{ .name = "b/branch", .version = "dev-main", .raw = .null },
-        .{ .name = "c/branch", .version = "2.0.x-dev", .raw = .null },
-    };
-    // The leading `v` is stripped, because a constraint is written without one.
-    try testing.expectEqualStrings("7.9.2", versionOf(&packages, "a/stable").?);
-    try testing.expect(versionOf(&packages, "b/branch") == null);
-    try testing.expect(versionOf(&packages, "c/branch") == null);
-    try testing.expect(versionOf(&packages, "nobody/here") == null);
+test "the packages argument filters by pattern, constraint and all" {
+    try testing.expect(selectedForBump("acme/lib", &.{}));
+    try testing.expect(selectedForBump("acme/lib", &.{"acme/*"}));
+    try testing.expect(!selectedForBump("psr/log", &.{"acme/*"}));
 
-    // Package names are matched case-insensitively, as everywhere else.
-    try testing.expectEqualStrings("7.9.2", versionOf(&packages, "A/Stable").?);
+    // Composer strips `{[:= ].+}` from each filter before matching, so a
+    // constraint written there restricts WHICH package is bumped and never
+    // what it is bumped to.
+    try testing.expect(selectedForBump("acme/lib", &.{"acme/lib:^2.0"}));
+    try testing.expect(selectedForBump("acme/lib", &.{"acme/lib=^2.0"}));
+    try testing.expect(!selectedForBump("acme/other", &.{"acme/lib:^2.0"}));
 }
 
 test "a short reference is short, and a short one is left alone" {

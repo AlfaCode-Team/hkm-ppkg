@@ -296,6 +296,19 @@ pub const Flags = struct {
     /// `--no-audit` — skip the report that follows a successful resolve. It
     /// does NOT affect the gate; the two are separate in Composer too.
     no_audit: bool = false,
+    /// `install --audit`. Install is the ODD ONE OUT and the flag's own
+    /// description ("Run an audit after installation is complete") does not
+    /// say how: `InstallCommand` passes it to BOTH `createAuditConfig` and
+    /// `setErrorOnAudit`, so on install it decides whether the audit runs at
+    /// all AND whether a finding fails the command. `Installer::run` ends
+    /// `audit(...) > 0 && $this->errorOnAudit ? self::ERROR_AUDIT_FAILED : 0`,
+    /// and `ERROR_AUDIT_FAILED` is **5**.
+    ///
+    /// `update`, `require` and `remove` take the opposite default — they audit
+    /// unless `--no-audit` — and none of the three calls `setErrorOnAudit`, so
+    /// a finding prints there and changes nothing. Measured against Composer
+    /// 2.11.4, not read off the option descriptions, which mislead here.
+    audit: bool = false,
     /// `--audit-format`.
     audit_format: AuditFormat = .summary,
 
@@ -1170,7 +1183,22 @@ pub const Gate = struct {
     /// would block a package Composer installs.
     pub fn needsAdvisories(self: Gate) bool {
         if (!self.config.enabled) return false;
-        return self.config.advisories.list.blocksIn(self.scope);
+        if (self.config.advisories.list.blocksIn(self.scope)) return true;
+        // `--no-blocking` turns the GATE off, not the REPORT. MEASURED against
+        // Composer 2.11.4 on a tree pinned to guzzlehttp/guzzle 6.5.0:
+        // `composer update --no-blocking` still ends "Found 23 security
+        // vulnerability advisories affecting 2 packages", because
+        // `createPolicyConfig` and `createAuditConfig` are two separate calls
+        // and `--no-blocking` touches only the first. Keying this on `block`
+        // alone starved the audit of its data, so the one run where an
+        // operator has deliberately waved packages through was the one run
+        // that said nothing about them.
+        //
+        // The install scope is excluded on purpose: advisories are update-time
+        // only (`supportsInstall`), and `install --audit` goes through
+        // `advisory.audit`, which fetches for itself.
+        if (self.scope == .install) return false;
+        return self.config.advisories.list.audit != .ignore;
     }
 
     /// The first custom list that blocks in this scope and cannot be evaluated.

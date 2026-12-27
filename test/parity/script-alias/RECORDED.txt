@@ -1,0 +1,22 @@
+echoer x y                                               ok
+echoer, with nothing to pass                             ok
+middle: @additional_args                                 ok
+refer: a @script reference                               ok
+--dev is the command's, not the script's                 ok
+--no-dev likewise                                        ok
+al x                                                     ok
+a2 x: the second alias                                   ok
+echoer -- --filter=X                                     ok
+echoer -- --help                                         ok
+echoer -- -q x: even a global                            ok
+echoer -- --dev: even the command's own                  ok
+-d <dir> before the name                                 ok
+--working-dir= before the name                           ok
+-d after the name                                        ok
+a shadowed NAME: the command runs, the script does not   ok
+the index lists the scripts, and the aliases             ok
+validate asks nothing of the scripts block               ok
+status likewise                                          ok
+a shadowed ALIAS: rm resolves to remove                  ok
+an unknown option: dropped there, refused here           diverges as recorded: exit 0 vs 2
+a word that is neither command nor script                diverges as recorded: exit 1 vs 2

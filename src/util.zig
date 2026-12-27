@@ -39,7 +39,29 @@ pub fn writeFileAtomic(io: Io, path: []const u8, data: []const u8) !void {
         return Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
     };
 
+    // The TARGET's permissions, before it is replaced. A rename gives the
+    // target the staging file's mode, so without this every atomic rewrite
+    // widens a restricted file to the default — and the files this writes
+    // include `auth.json`, which holds tokens, and `$COMPOSER_HOME/config.json`,
+    // which Composer and ppkg both CREATE at 0600. MEASURED: `ppkg config
+    // --global vendor-dir x` twice left the second copy -rw-r--r--, where
+    // Composer's was -rw------- both times.
+    const keep: ?std.Io.File.Permissions = blk: {
+        const st = Dir.cwd().statFile(io, path, .{}) catch break :blk null;
+        break :blk st.permissions;
+    };
+
     try Dir.cwd().writeFile(io, .{ .sub_path = tmp, .data = data });
+    if (keep) |perms| {
+        const f = Dir.cwd().openFile(io, tmp, .{ .mode = .read_only }) catch null;
+        if (f) |file| {
+            defer file.close(io);
+            // Best effort: a filesystem that cannot carry the mode (and
+            // Windows, where it means something else) is not a reason to
+            // refuse the write.
+            file.setPermissions(io, perms) catch {};
+        }
+    }
     Dir.cwd().rename(tmp, Dir.cwd(), path, io) catch |e| {
         Dir.cwd().deleteFile(io, tmp) catch {};
         return e;

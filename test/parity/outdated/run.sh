@@ -39,7 +39,11 @@ fi
 work=$(mktemp -d) || exit 2
 set +m
 trap 'kill ${pid:-0} 2>/dev/null; wait 2>/dev/null; rm -rf "$work"' EXIT
+# HKM_PKG_CACHE too: ppkg caches the repository root document under
+# $HOME/Library/Caches/hkm/pkg for an hour and COMPOSER_HOME does not move
+# it, so without this a run answers from the PREVIOUS run's fixture.
 export COMPOSER_HOME="$work/home" COMPOSER_CACHE_DIR="$work/home/cache"
+export HKM_PKG_CACHE="$work/home/cache"
 mkdir -p "$COMPOSER_HOME"
 
 # The fixture: packages with release times relative to today, one release
@@ -143,10 +147,21 @@ check "outdated --cooldown-period '7 days': rows" "$c_json" "$p_json"
 check "outdated --cooldown-period '7 days': exit status" "$c_rc" "$p_rc"
 check "outdated --cooldown-period: cooldown keys present" "$(printf '%s' "$c_out" | jq -c '[.installed[] | has("cooldown-available-in")]' 2>/dev/null)" "$(printf '%s' "$p_out" | jq -c '[.installed[] | has("cooldown-available-in")]' 2>/dev/null)"
 
-# Refused, not ignored: Composer sorts by age, ppkg does not yet.
+# `-A` was refused here until the show/outdated tranche; this recording was not
+# re-made when it landed, so the row kept asserting a refusal the tool no longer
+# makes. Both the exit status and the ORDER are compared now — the order is the
+# whole point of the flag, and the other rows read an unsorted document.
 c_rc=$( composer outdated -A >/dev/null 2>&1; echo $? )
 p_rc=$( "$ppkg" outdated -A >/dev/null 2>&1; echo $? )
-row "outdated -A (sort-by-age): exit status" 0 2 "$c_rc" "$p_rc"
+check "outdated -A (sort-by-age): exit status" "$c_rc" "$p_rc"
+# The names in the order each tool printed them: `usort` on the INSTALLED
+# release's date, ascending, with an undated release first (PHP's `<=>` puts
+# null below any DateTimeInterface).
+c_out=$( composer outdated -A -f json 2>/dev/null )
+p_out=$( "$ppkg" outdated -A -f json 2>/dev/null )
+check "outdated -A: the order itself" \
+    "$(printf '%s' "$c_out" | jq -c '[.installed[].name]' 2>/dev/null)" \
+    "$(printf '%s' "$p_out" | jq -c '[.installed[].name]' 2>/dev/null)"
 
 # An unrecorded, refused-then-run pair: two filters at once.
 c_rc=$( composer outdated -M -m >/dev/null 2>&1; echo $? )

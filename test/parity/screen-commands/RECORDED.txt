@@ -1,0 +1,44 @@
+an empty argument, alone                                   both exit 0, both print a screen
+list                                                       both exit 0, both print a screen
+about                                                      both exit 0, both print a screen
+help, with no argument                                     both exit 0, both print a screen
+help show                                                  both exit 0, both print a screen
+-h show: the same screen                                   both exit 0, both print a screen
+list --: nothing follows the terminator                    both exit 0, both print a screen
+-- alone                                                   both exit 0, both print a screen
+global list                                                both exit 0, both print a screen
+-d <dir>: another project's screen                         both exit 0, both print a screen
+the bare screen under -q                                   silent on both, exit 0
+list under -q                                              silent on both, exit 0
+about under -q                                             silent on both, exit 0
+list                                                       diverges as recorded: exit 1 vs 2
+about                                                      diverges as recorded: exit 1 vs 2
+the bare screen                                            diverges as recorded: exit 1 vs 2
+global, before the command                                 diverges as recorded: exit 1 vs 2
+global, after the command                                  diverges as recorded: exit 1 vs 2
+global, with no command                                    diverges as recorded: exit 1 vs 2
+help --no-such-flag: dropped on both sides                 agrees, and ppkg names it: exit 0
+about extra                                                diverges as recorded: exit 1 vs 2
+list extra                                                 diverges as recorded: exit 1 vs 2
+list -- extra                                              diverges as recorded: exit 1 vs 2
+an empty argument, then a word                             diverges as recorded: exit 1 vs 2
+list --format=json                                         both exit 0, both print JSON
+help --format=json                                         both exit 0, both print JSON
+help show --format=json                                    both exit 0, both print JSON
+show -h --format=json                                      both exit 0, both print JSON
+the bare screen --format=json                              both exit 0, both print JSON
+list --format=txt                                          both exit 0, both print a screen
+--format txt, as a separate argument                       both exit 0, both print a screen
+list --format=xml                                          both exit 0, both print XML
+help show --format=xml                                     both exit 0, both print XML
+the bare screen --format=xml                               both exit 0, both print XML
+list --format=md                                           both exit 0, both print a screen
+help show --format=md                                      both exit 0, both print a screen
+--format md, as a separate argument                        both exit 0, both print a screen
+list --raw                                                 both exit 0, both a bare table (36/41 rows)
+the bare screen --raw                                      both exit 0, both a bare table (36/41 rows)
+--raw --short together                                     both exit 0, both a bare table (36/41 rows)
+help show --raw                                            both exit 0, both undecorated
+list --short, which changes nothing                        both exit 0, both print a screen
+list --format=text                                         diverges as recorded: exit 1 vs 2
+list --format (no value)                                   diverges as recorded: exit 1 vs 2

@@ -1,0 +1,1 @@
+{"name":"acme/cyc1","version":"1.0.0","description":"cycle head","require":{"acme/cyc2":"^1.0"}}

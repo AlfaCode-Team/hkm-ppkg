@@ -1,0 +1,17 @@
+{
+    "name": "acme/deptree",
+    "description": "dependency-tree fixture",
+    "license": "MIT",
+    "type": "project",
+    "repositories": [{ "type": "path", "url": "./libs/*" }],
+    "require": {
+        "acme/a": "^1.0",
+        "acme/d": "^1.0",
+        "acme/cyc1": "^1.0",
+        "acme/l1": "^1.0",
+        "acme/nodesc": "^1.0",
+        "acme/multi": "^1.0",
+        "acme/selfreq": "^1.0"
+    },
+    "require-dev": { "acme/prov": "^1.0" }
+}

@@ -1,0 +1,43 @@
+every line at once                                 ok
+a package with almost nothing                      ok
+every link section                                 ok
+behind its newest release                          ok
+a require-dev package                              ok
+an exact version that matches                      ok
+an exact version that does not                     ok
+a name no repository serves                        ok
+--locked reads the lock                            ok
+-D on a root require                               ok
+-D on a package the root does not                  ok
+-P prints the path, not the view                   ok
+-N prints the name, not the view                   ok
+json, every line at once                           ok
+json, almost nothing                               ok
+json, every link section                           ok
+json, --locked                                     ok
+-l on an outdated package                          ok
+-l on an up-to-date package                        ok
+-o on an outdated package                          ok
+-o --strict on an outdated package                 ok
+-o --strict on an up-to-date one                   ok
+-l -M, a major target                              ok
+-l --patch-only                                    ok
+-l -f json                                         ok
+-l --cooldown-period=0                             ok
+-l on a name nothing serves                        ok
+-l --locked reads the lock                         ok
+abandoned only on the newer release                ok
+-l sees the abandonment                            ok
+-l -f json carries replacement                     ok
+-o on an abandoned newer release                   ok
+-p php                                             ok
+-p an extension, so type php-ext                   ok
+-p the runtime api                                 ok
+-p an extension that is absent                     ok
+-p php -f json                                     ok
+-p ext-json -f json                                ok
+-p with a glob                                     ok
+-p with a glob, no -N                              ok
+ppkg emits no `composer` platform package          diverges as recorded: composer has 3, ppkg has 2
+text: composer resolves, ppkg prints the id        diverges as recorded: composer=1 ppkg=1 spdx line(s)
+json: composer writes a resolved object            diverges as recorded: composer=1 ppkg=0 spdx line(s)

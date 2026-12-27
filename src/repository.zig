@@ -74,8 +74,8 @@ pub const Entry = struct {
 
 /// Every repository this project declares, in priority order, with the
 /// implicit Packagist entry appended unless it was switched off.
-pub fn list(allocator: std.mem.Allocator, io: Io, env: ?*EnvMap, root_dir: []const u8) ![]const Entry {
-    const doc = try readDoc(allocator, io, env, root_dir);
+pub fn list(allocator: std.mem.Allocator, io: Io, file: []const u8) ![]const Entry {
+    const doc = try readDoc(allocator, io, file);
     const entries = try entriesOf(allocator, doc);
 
     var out: std.ArrayList(Entry) = .empty;
@@ -116,14 +116,13 @@ pub fn list(allocator: std.mem.Allocator, io: Io, env: ?*EnvMap, root_dir: []con
 pub fn add(
     allocator: std.mem.Allocator,
     io: Io,
-    env: ?*EnvMap,
-    root_dir: []const u8,
+    file: []const u8,
     name: []const u8,
     definition: []const u8,
     url: ?[]const u8,
     placement: Placement,
 ) !void {
-    const path = try manifestPath(allocator, env, root_dir);
+    const path = file;
     const source = try readSource(allocator, io, path);
 
     var obj: std.json.ObjectMap = .empty;
@@ -170,11 +169,10 @@ pub fn add(
 pub fn remove(
     allocator: std.mem.Allocator,
     io: Io,
-    env: ?*EnvMap,
-    root_dir: []const u8,
+    file: []const u8,
     name: []const u8,
 ) !void {
-    const path = try manifestPath(allocator, env, root_dir);
+    const path = file;
     const source = try readSource(allocator, io, path);
     const values = try rawValues(allocator, source);
 
@@ -200,12 +198,11 @@ pub fn remove(
 pub fn setEnabled(
     allocator: std.mem.Allocator,
     io: Io,
-    env: ?*EnvMap,
-    root_dir: []const u8,
+    file: []const u8,
     name: []const u8,
     enabled: bool,
 ) !void {
-    const path = try manifestPath(allocator, env, root_dir);
+    const path = file;
     const source = try readSource(allocator, io, path);
     const values = try rawValues(allocator, source);
 
@@ -230,8 +227,8 @@ pub fn setEnabled(
 }
 
 /// The URL of a named repository.
-pub fn urlOf(allocator: std.mem.Allocator, io: Io, env: ?*EnvMap, root_dir: []const u8, name: []const u8) ![]const u8 {
-    for (try list(allocator, io, env, root_dir)) |e| {
+pub fn urlOf(allocator: std.mem.Allocator, io: Io, file: []const u8, name: []const u8) ![]const u8 {
+    for (try list(allocator, io, file)) |e| {
         if (std.mem.eql(u8, e.name, name)) return e.url;
     }
     return Error.NotFound;
@@ -241,12 +238,11 @@ pub fn urlOf(allocator: std.mem.Allocator, io: Io, env: ?*EnvMap, root_dir: []co
 pub fn setUrl(
     allocator: std.mem.Allocator,
     io: Io,
-    env: ?*EnvMap,
-    root_dir: []const u8,
+    file: []const u8,
     name: []const u8,
     url: []const u8,
 ) !void {
-    const path = try manifestPath(allocator, env, root_dir);
+    const path = file;
     const source = try readSource(allocator, io, path);
     var values = try rawValues(allocator, source);
 
@@ -274,20 +270,13 @@ pub fn setUrl(
 
 // ── reading ───────────────────────────────────────────────────────────────────
 
-/// The ROOT manifest's path — `$COMPOSER` names it. `repositories` is only
-/// ever read from and written to the root project's own manifest: a
-/// dependency's `repositories` block is ignored by Composer and by this.
-fn manifestPath(allocator: std.mem.Allocator, env: ?*EnvMap, root_dir: []const u8) ![]const u8 {
-    return rootfile.manifestPath(allocator, env, root_dir);
-}
-
 fn readSource(allocator: std.mem.Allocator, io: Io, path: []const u8) ![]const u8 {
     return Dir.cwd().readFileAlloc(io, path, allocator, .limited(16 * 1024 * 1024)) catch
         Error.NoManifest;
 }
 
-fn readDoc(allocator: std.mem.Allocator, io: Io, env: ?*EnvMap, root_dir: []const u8) !std.json.Value {
-    const source = try readSource(allocator, io, try manifestPath(allocator, env, root_dir));
+fn readDoc(allocator: std.mem.Allocator, io: Io, file: []const u8) !std.json.Value {
+    const source = try readSource(allocator, io, file);
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, source, .{}) catch
         return Error.MalformedManifest;
     if (parsed != .object) return Error.MalformedManifest;
@@ -574,7 +563,7 @@ test "the composer 1 spelling of the packagist switch is honoured too" {
         \\{"repositories": [{"type":"composer","url":"https://satis.example"},{"packagist": false}]}
     );
 
-    const entries = try list(a, io, null, dir);
+    const entries = try list(a, io, try std.fs.path.join(a, &.{ dir, "composer.json" }));
     // The declared repository, then the switch — and NO active packagist entry,
     // because the project turned it off with the old name.
     var active_packagist = false;

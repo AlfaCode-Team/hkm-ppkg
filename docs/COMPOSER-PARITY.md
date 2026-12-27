@@ -4,11 +4,12 @@
 > from Composer itself rather than from its documentation, with a status for every
 > item and the rules that govern how a gap gets closed.
 >
-> **Baseline:** Composer **2.11.2** (2026-11-10), PHP 8.5.12, `res/composer-schema.json`
-> and `composer list --format=json` as extracted from the phar on 2026-12-11.
-> **Measured against:** hkm-ppkg at `0.1.0` / 50,785 Zig lines + 6,751 PHP lines
+> **Baseline:** Composer **2.11.4** (2026-12-09), PHP 8.6.1, `res/composer-schema.json`
+> and `composer list --format=json` as extracted from the phar on 2026-12-23.
+> **Measured against:** hkm-ppkg at `0.5.0` plus the unreleased work / 69,608 Zig
+> lines under `src/` and `app/` + 5,776 PHP lines
 > (the plugin host and shim under `src/res/plugin`, the only PHP this repository ships) /
-> **508 tests**, on
+> **631 tests**, on
 > Zig **0.17.1** (the pin moved from 0.16.0 on 2026-12-11 — see [R15](#r15--version-pinning-is-one-decision-taken-once)).
 >
 > Every count in Part 2 was derived mechanically. Re-derive them with the commands in
@@ -247,37 +248,1179 @@ excluded because ppkg handles them centrally in `cli.zig:dispatch`.
 | Command | Flags | Missing |
 |---|---|---|
 | `reinstall` | 12/12 | — |
-| `archive` | 4/4 | — (scope divergence: project only, see Part 5) |
+| `archive` | 4/4 | — |
 | `check-platform-reqs` | 3/3 | — |
-| `exec` · `fund` · `status` · `diagnose` · `about` · `global` | n/a | — |
+| `fund` | 1/1 | — |
+| `exec` · `status` · `diagnose` · `about` · `global` | n/a | — |
 | `dump-autoload` | 10/11 | `--strict-ambiguous` |
 | `init` | 11/11 | — |
-| `install` | 17/22 | `--audit` `--audit-format` `--no-blocking` `--no-security-blocking` `--strict-psr-autoloader` |
-| `repository` | 4/5 | `--global` (reachable as `ppkg global repository …`) |
-| `run-script` | 3/4 | `--timeout` |
-| `require` | 22/30 | `--audit-format` `--minimal-changes` `--no-audit` `--no-blocking` `--no-cooldown` `--no-security-blocking` `--update-with-dependencies` `--update-with-all-dependencies` |
-| `update` | 23/33 | `--audit-format` `--bump-after-update` `--interactive` `--minimal-changes` `--no-audit` `--no-blocking` `--no-cooldown` `--no-security-blocking` `--patch-only` `--strict-psr-autoloader` |
-| `remove` | 13/23 | the `require` set, plus `--unused` `--no-update-with-dependencies` |
-| `bump` | 2/3 | `--no-dev-only` |
-| `licenses` | 2/3 | `--locked` |
-| `search` | 0/4 | `--only-name` `--only-vendor` `--type` `--format`; and it queries **packagist alone**, never a project's own repositories, so a private package cannot be found through it. The 2/4 this row claimed until 2026-12-13 was unsourced: `cli.zig` accepts `--limit`/`-n`, which is not a Composer flag, and refuses every other option |
-| `suggests` | 2/5 | `--all` `--by-package` `--by-suggestion` |
-| `browse` | 1/2 | `--show` |
-| `policy` | 1/2 | `--global` |
-| `config` | 4/11 | `--absolute` `--auth` `--editor` `--global` `--json` `--merge` `--source` |
+| `install` | 21/22 | `--no-install` — defined by Composer only to refuse it, and refused here with the same sentence |
+| `repository` | 5/5 | — |
+| `run-script` | 4/4 | — |
+| `require` | 30/30 | — |
+| `update` | 33/33 | — |
+| `remove` | 23/23 | — |
+| `bump` | 3/3 | — |
+| `licenses` | 3/3 | — |
+| `search` | 4/4 | — on the flags; it still queries **packagist alone**, never a project's own repositories, so a private package cannot be found through it |
+| `suggests` | 5/5 | — |
+| `browse` | 2/2 | — |
+| `policy` | 2/2 | — |
+| `config` | 11/11 | — |
 | `create-project` | 11/24 | `--repository` `--repository-url` `--add-repository` `--keep-vcs` `--remove-vcs` `--no-custom-installers` `--no-secure-http` `--ask` + the audit/policy set |
 | `list` | 1/3 | `--raw` `--short` |
 | `help` | 1/2 | `--raw` |
-| `audit` | 2/7 | `--locked` `--direct` `--abandoned` `--ignore-severity` `--ignore-unreachable` |
-| `outdated` | 4/15 | `--locked` `--direct` `--all` `--strict` `--major-only` `--minor-only` `--patch-only` `--sort-by-age` `--cooldown-period` `--ignore` `--outdated` |
-| `show` | 4/23 | `--locked` `--installed` `--platform` `--available` `--self` `--path` `--tree` `--latest` `--outdated` `--direct` `--name-only` `--strict` + the filter set |
-| `validate` | 1/7 | `--check-lock` `--strict` `--no-check-all` `--no-check-lock` `--no-check-publish` `--no-check-version` |
-| `depends` | 0/3 | `--locked` `--recursive` `--tree` |
-| `prohibits` | 0/3 | `--locked` `--recursive` `--tree` |
+| `audit` | 7/7 | — |
+| `outdated` | 15/15 | — |
+| `show` | 23/23 | — on the flags. `-a <name>` / `--all <name>`, the repository-wide DETAIL view, is refused by name; the installed and platform detail views work |
+| `validate` | 7/7 | — |
+| `depends` | 3/3 | — |
+| `prohibits` | 3/3 | — |
 | `clear-cache` | 0/1 | `--gc` |
 | `completion` | 0/1 | `--debug` |
 | `self-update` | 1/11 | ⛔ all channel/rollback flags — divergence, Part 5 |
 | `_complete` | — | ⛔ Symfony-internal; `completion` covers the user surface |
+
+> **Re-derived behaviourally on 2026-12-23**, against Composer 2.11.4, by running every
+> one of Composer's 290 non-global flags through the real `ppkg` binary and classifying
+> the answer as accepted / `Unknown option` / "not implemented yet". That sweep found the
+> table above had drifted: `show --locked`, `audit`, `validate`, `archive` and `init` were
+> already complete and still listed as gaps, while `reinstall` was listed as 12/12 and
+> accepts none of its twelve. **Measured state: 135 of 252 probed flags work, 117 do not**
+> (7 commands with side effects — `self-update`, `create-project`, `global`, `exec`,
+> `clear-cache`, `completion`, `diagnose` — are excluded from the sweep, not from parity).
+> Those 117 slots were **57 unique flags**; `--ignore-platform-req` alone accounted for 8 of
+> them. Re-run it before trusting any count here.
+>
+> **2026-12-23, later the same day — `reinstall` and the platform-ignore family closed.**
+> Now **154 of 252 work, 98 do not**. Two defects behind those rows, both measured:
+>
+> 1. `--ignore-platform-req <name>` was accepted only as `--ignore-platform-req=<name>`.
+>    Symfony takes a required value in BOTH spellings, so the space form — the one every
+>    Composer example uses — answered "Unknown option" on every command that takes the
+>    flag. `--prefer-install` had the same defect. One helper, eight rows.
+> 2. `reinstall` only REMOVED the named packages and printed "run install to put them
+>    back", leaving a deliberately broken tree. Composer removes and reinstalls in one
+>    command (`composer reinstall psr/log` prints "Removing" then "Installing"), which is
+>    why it carries install's whole option set — and why all twelve of its flags were
+>    refused as unknown. It now delegates to the same installer `install` runs.
+>
+> `dump-autoload` now regenerates `platform_check.php` from the installed tree, as
+> Composer's does, so the flag can act there rather than being parsed and dropped;
+> verified byte-equal to Composer with and without `--ignore-platform-req=ext-mbstring`
+> under `config.platform-check: true`. `show` and `outdated` still REFUSE the flag by
+> name: honouring it there means platform-aware "latest" picking, which neither command
+> does yet, and accepting it would be exactly the [R4](#r4--parsed-is-not-honoured) state.
+>
+> **2026-12-23 — the autoloader family closed.** Now **177 of 252 work, 75 do not**.
+> Composer puts one autoloader block on `install`, `update`, `require`, `remove` and
+> `reinstall` and hands it to a single generator; here only `install` parsed it, so
+> `require --optimize-autoloader` — the line every deployment guide prints — answered
+> "Unknown option". It is now one helper, `takeAutoloadFlag`, used by all five, and the
+> same equals-only defect was found a third time on `dump-autoload --apcu-prefix`.
+> Verified by generated output, not by exit status: `require --classmap-authoritative
+> --apcu-autoloader-prefix myprefix` writes the same `setApcuPrefix('myprefix')` and
+> `setClassMapAuthoritative(true)` into `autoload_real.php` as Composer, and
+> `update -o --apcu-autoloader` produces a 12-entry classmap in both.
+> `--strict-ambiguous` stays refused: it needs duplicate-class detection in the classmap
+> builder, which this package does not have.
+>
+> **2026-12-23 — the spelling sweep, and a correction to the counts above.** The
+> equals-only defect had by then been found three times (`--ignore-platform-req`,
+> `--prefer-install`, `--apcu-prefix`), so it was swept for rather than met a fourth
+> time: all 61 value-taking (command, flag) pairs were probed in both spellings.
+> **One defect remained** — `update --with <value>` fell through to the generic
+> "Unknown option" instead of its explanatory refusal — and **no flag was space-only**.
+> The pattern is closed.
+>
+> Two further axes were swept at the same time, because they are the same class of bug:
+>
+> 1. **Short options.** All 79 (command, shortcut) pairs. Four defects: `config -j`,
+>    `config -m`, `fund -f`, `licenses -f`. Composer's `shortcut` metadata carries its
+>    own leading dash, and a first pass that missed this probed `--f` and reported 37
+>    false positives; the real count is 4.
+> 2. **Clustered boolean shorts.** `composer install -oa --dry-run` works; ppkg answered
+>    "Unknown option '-oa'". Clustering is now expanded by `expandShortCluster`, and only
+>    when EVERY letter in the run is a boolean on that command — Symfony's real rule is
+>    that the first value-taking letter swallows the rest of the string (`-fjson` is
+>    `--format json`), and which letters take a value differs per command: `-a` is
+>    `--autoload` on `init` and `--classmap-authoritative` on `install`. Verified by
+>    generated output rather than exit status: `dump-autoload -oa` and `dump-autoload
+>    -o -a` write the same authoritative 9-entry classmap, and so does Composer's `-oa`.
+>
+> **Measured state: 171 of 247 probed flags work, 76 do not.** This supersedes the
+> 135/154/177-of-252 figures above, on two counts, and the earlier totals should not be
+> quoted. The denominator is 247 because `about`, `help` and `list` carry no parity
+> surface and were dropped. More importantly the **signal was wrong**: the first sweep
+> classified a flag as working unless the output said "Unknown option", which scores
+> ppkg's own explicit refusals — `show --tree` answers "is not implemented in ppkg yet.
+> It is refused, not ignored" — as parity. That is the [R4](#r4--parsed-is-not-honoured)
+> error committed by the measuring instrument instead of the code. A re-run with the
+> refusal vocabulary taken from the source (`not implemented`, `not supported`,
+> `Unknown option`, `Unknown subcommand`) agrees with every per-command row recorded
+> above, and is the number to re-derive from.
+>
+> **2026-12-23 — the audit/policy family closed. Now 190 of 247 work, 57 do not.**
+> Most of it was wiring: `install.Options.policy`, `edit.Options.policy` and
+> `resolve.Options.policy` already existed, `policy.Flags` was written to be
+> "wired by setting fields on it", and `resolve.zig` already acted on both
+> `audits()` and `audit_format`. Only the CLI never filled them in. One helper,
+> `takePolicyFlag`, now does, for all four commands.
+>
+> The split between the commands is NOT guessable from the flag names, and the
+> option descriptions actively mislead. Measured against Composer 2.11.4:
+>
+> | | audit runs | a finding changes the exit |
+> |---|---|---|
+> | `install` | **only** with `--audit` | yes — `ERROR_AUDIT_FAILED`, which is **5** |
+> | `update` · `require` · `remove` | by default, off with `--no-audit` | no |
+>
+> `install --audit` says "Run an audit after installation is complete", but
+> `InstallCommand` passes it to BOTH `createAuditConfig` and `setErrorOnAudit`,
+> and `createAuditConfig` reads `audit` in preference to `no-audit` when the
+> command defines it — so on install it decides whether the audit happens at all
+> AND whether a finding fails the command. None of the other three calls
+> `setErrorOnAudit`. Implementing this from the description alone would have got
+> both halves wrong. `install` also defines no `--no-cooldown` and no
+> `--no-audit`; both stay unknown options there, as they are in Composer.
+>
+> Three defects were found behind the wiring, each measured, none a missing flag:
+>
+> 1. **`--no-blocking` silenced the audit as well as the gate.** On a tree pinned
+>    to `guzzlehttp/guzzle:6.5.0`, `composer update --no-blocking` still ends
+>    "Found 23 security vulnerability advisories affecting 2 packages"; ppkg said
+>    nothing. `loadRepoPolicies` sat behind `gate.blocksAnything()`, and
+>    `loadAdvisories` reads the `policy_doc` that only it fills — so turning off
+>    blocking starved the report of its data. The one run where an operator has
+>    deliberately waved packages through was the one run that would not say what
+>    they were. Now guarded by `blocksAnything() or needsAdvisories()`, and
+>    `needsAdvisories` is "blocks **or** audits" rather than "blocks".
+> 2. **A required value swallowed a following option.** `--audit-format
+>    --dry-run` reported "must be one of table, plain, json, summary" — naming
+>    the wrong mistake and losing the `--dry-run`. Symfony never does this:
+>    `composer update --audit-format --dry-run`, `--prefer-install --dry-run`
+>    and `--ignore-platform-req --dry-run` all answer "requires a value". Fixed
+>    in `optionValue` and `takeIgnorePlatform`, so it is fixed for all four
+>    value-taking options at once.
+> 3. **`update --audit-format=json` disagreed with `ppkg audit --format=json`.**
+>    The resolver emitted `{"advisories":{…}}` alone where both Composer and this
+>    package's own audit command emit `abandoned`, `filter` and `cooldown`
+>    alongside it. A consumer reading `.abandoned` should not have to know which
+>    command wrote the document.
+>
+> `--no-suggest` was accepted-and-inert on `install` and refused on `update` and
+> `require`, which define it too — this package disagreeing with itself. Now
+> inert on all three, and still refused on `remove`, the one of the four that
+> does not define it (`composer remove x --no-suggest`: "does not exist").
+>
+> Verified by behaviour, not acceptance: all four formats produce distinct and
+> correct output; `--no-audit` suppresses the report on each of the three;
+> `install --audit` exits 5 on a vulnerable tree and 0 without the flag; a bad
+> value exits 1 with Composer's own sentence, matching `ppkg audit --format`.
+> **Not verified:** `plain` and `table` render identically in the resolver's
+> report, where Composer draws an ASCII table for one and label lines for the
+> other — the formats are honoured and distinguishable from `summary` and
+> `json`, but not from each other. That is in `reportAudit`'s presentation and
+> predates this change.
+>
+> **2026-12-23 — the update-with-dependencies group. Now 196 of 247 work, 51 do
+> not.** Mostly aliases, with two real behaviours and one honest refusal.
+>
+> The spellings are not symmetric, and guessing them would have got three wrong.
+> `--update-with-dependencies` is CANONICAL on `require` and `remove`;
+> `--with-dependencies` is the documented alias — but **`remove` does not define
+> that alias** (`composer remove x --with-dependencies`: "does not exist"), while
+> it does define `--with-all-dependencies`. On `update` the `--update-` prefixed
+> forms do not exist at all. `remove --unused` and
+> `remove --no-update-with-dependencies` are `remove`-only; `require` refuses
+> both. All fifteen combinations were probed against Composer and now agree.
+>
+> **`remove` defaults to the with-dependencies mode and the others do not.**
+> `RemoveCommand` starts from `Request::UPDATE_LISTED_WITH_TRANSITIVE_DEPS_NO_ROOT_REQUIRE`
+> where `RequireCommand` and `UpdateCommand` start from `UPDATE_ONLY_LISTED`.
+> That is why `--update-with-dependencies` is DEPRECATED on `remove` — it asks
+> for what already happens — and it prints a warning saying so, reproduced here
+> verbatim and only on `remove`.
+>
+> Two defects, both measured:
+>
+> 1. **`remove` ran a FULL resolve, and its three dependency flags were accepted
+>    and dropped.** `settle` passed an empty allow-list, and `computePins`
+>    returns before it reads `with_dependencies` when `only` is empty — so every
+>    mode did the same thing, and that thing let any package move. It now passes
+>    the removed names. Verified on a tree where psr/log is both a root
+>    requirement and a dependency of the package being removed: all four of
+>    `(default)`, `-w`, `-W` and `--no-update-with-dependencies` now leave
+>    psr/log at 1.0.2, as Composer does.
+> 2. **`-W` over-freed on `remove`.** Fixing (1) first made ppkg move psr/log to
+>    1.1.4 under `-W`. Composer does not: `setUpdateAllowList` gets the REMOVED
+>    names, and those packages are out of the manifest by the time the update
+>    runs, so the walk `-w`/`-W` widens has nothing to start from. Expanding from
+>    the lock's record of what the removed package USED to require is a change
+>    Composer never makes. `remove` now zeroes both before resolving.
+>
+> `remove --unused` is implemented from `RemoveCommand`'s own fixed point:
+> `$required` seeded from root `require` AND `require-dev`, then any locked
+> package whose **`getNames()`** — name plus `provide` plus `replace`, not the
+> name alone — meets something required contributes its own requires and drops
+> out. Reading that as the name alone would report a replacement package as
+> unused and remove something the tree depends on; there is a test for each of
+> `provide` and `replace`. It re-locks even when the manifest did not change,
+> because the orphans live in the LOCK, and it prints Composer's two sentences:
+> `<name> is not required in your composer.json and has not been removed`, and
+> `No unused packages to remove` with exit 0 when there are none. Verified
+> end-to-end: same resulting lock as Composer, and idempotent on a second run.
+>
+> **`--minimal-changes` is REFUSED, on all three commands.** *(Superseded
+> 2026-12-24 by the update-group note below: it is implemented on all three, and
+> `COMPOSER_MINIMAL_CHANGES` and the config key are read. The reasoning below is
+> kept because it is why it was refused for a year rather than quietly accepted.)* `compat.zig` already
+> declares that this package has no minimal-changes mode for the
+> `update-with-minimal-changes` config key, and a flag that promises to touch
+> only what an update requires must not be accepted by a solver that cannot
+> keep that promise — that is the [R4](#r4--parsed-is-not-honoured) state
+> exactly. `-m` is in the short-cluster set so `-wm` reaches the refusal rather
+> than an unhelpful "Unknown option '-wm'". `COMPOSER_MINIMAL_CHANGES` is still
+> not read, matching the config key's existing treatment.
+>
+> **Known gap, measured and now warned about rather than silent.** The
+> dependency walk starts from the LOCK, so on `require` — where the listed
+> package is being ADDED and is not in the lock — the flag frees less than
+> Composer's. MEASURED: `composer require monolog/monolog:^2.0 -W` on a tree
+> locking psr/log 1.0.2 under `^1.0` moves psr/log to 1.1.4 and leaves an
+> unreachable guzzlehttp/promises at 1.5.0 — so `-W` frees the REACHABLE set,
+> not everything, and "free all root requirements" is not a valid shortcut.
+> ppkg leaves both. Composer builds its allow-list from the resolved graph;
+> `computePins` runs before `warmGraph`, so no metadata for the new package
+> exists at that point. Closing it means computing the allow-list after the
+> warm, which is a design change and is not attempted here. `require -W` now
+> says so on the run rather than quietly resolving narrower.
+>
+> Also measured, NOT changed, and worth a decision: `policy.zig`'s `boolEnv`
+> treats `"false"` as false, but Composer sets these options with PHP's
+> `(bool)` cast, for which `(bool)"false"` is **true**. So
+> `COMPOSER_NO_BLOCKING=false` turns the gate OFF in Composer and leaves it ON
+> here. ppkg is the safer of the two, and flipping it to match would disable a
+> security gate for anyone who wrote `=false` — so the new
+> `COMPOSER_WITH_DEPENDENCIES` / `COMPOSER_WITH_ALL_DEPENDENCIES` readers use a
+> `phpBoolEnv` that matches Composer, and the existing policy readers were left
+> alone. The two should agree; which way is the maintainer's call.
+>
+> **2026-12-23 — `show` and `outdated`. Now 208 of 247 work, 39 do not.**
+> `outdated` is complete; `show` keeps four refusals and one missing VIEW.
+>
+> `OutdatedCommand` is a forwarder: it runs `show --latest --outdated` and
+> nothing else. So the latest family on `show` is not a second implementation —
+> `-l`, `-o`, `--strict`, `-M`, `-m`, `--patch-only`, `-A`, `--ignore` and
+> `--cooldown-period` are collected by `showCmd` and handed to the same engine
+> `outdated` uses. `--latest` lists every installed package, `--outdated`
+> narrows to the ones with something newer; that is the engine's `all`,
+> inverted. All five filter combinations were probed against Composer and agree,
+> including the exit codes `--strict` sets.
+>
+> **The short letters mean different things on the two commands**, which a
+> shared refusal table would have silently swapped: on `show`, `-p` is
+> `--platform` and `-a` is `--available` (both still refused); on `outdated` the
+> same letters are `--patch-only` and `--all` (both implemented). `--patch-only`
+> has NO short form on `show`. Each trap has its own assertion in the guard test.
+>
+> **One defect, and it was giving wrong advice rather than refusing.** The
+> latest-version lookup ignored the platform entirely, so ppkg named upgrades
+> the project cannot install. MEASURED on a tree with
+> `config.platform.php = 7.4.0` requiring `psr/log: ^1.0`:
+>
+> | | default | `--ignore-platform-reqs` |
+> |---|---|---|
+> | Composer | `1.1.4` | `3.0.2` |
+> | ppkg, before | `3.0.2` | `3.0.2` |
+> | ppkg, now | `1.1.4` | `3.0.2` |
+>
+> ppkg had always behaved as though `--ignore-platform-reqs` were passed. The
+> candidate loop now filters on `plat.checkWith`, treating `satisfied`,
+> `ignored` and `unmodelled` as installable — `unmodelled` because refusing a
+> requirement the platform model does not describe would hide upgrades rather
+> than mis-name them. `--ignore-platform-req[s]` is accepted on both commands
+> and reaches the same check. It is accepted on every `show`, not only
+> `--latest`, which is Composer's reach too: `ShowCommand` feeds the list to the
+> platform repository it hands the version selector, and the only other readers
+> are `--all`, `--available` and `--platform`, all refused here. Regression-checked
+> on a 34-package tree with no platform pin: the same ten rows, with the same
+> version pairs, as Composer.
+>
+> `--sort-by-age` sorts ascending with undated releases first, and prints
+> Composer's own age wording (`2 years old`). Order verified identical on a
+> two-package tree with a decade between the releases.
+>
+> **Still missing on `show`: the single-package detail view.** *(Superseded
+> 2026-12-24 by the last-sixteen note below: the installed and platform detail
+> views are implemented, text and JSON. `--self` and the repository-wide form
+> are not.)* `composer show
+> psr/log` prints name, keywords, versions, released, type, license, homepage,
+> source, dist, path, names, support, autoload and requires; ppkg prints the one
+> row and warns that it is only the row. That is why `--latest <package>` is
+> refused — it is the detail view with a `latest` line added, not a list of one.
+> Most of the fields are already on `inspect.Installed`; `keywords`, `type`,
+> `dist` and `autoload` are not parsed yet. This is a VIEW, not a flag, so it
+> does not move the count above; it is the largest remaining `show` gap and
+> `--self` depends on it too.
+>
+> **2026-12-24 — the small commands. Now 217 of 247 work, 30 do not.**
+> `search`, `check-platform-reqs` and `browse` were 0/4, 0/3 and 0/2: between
+> them they accepted not one of their nine flags. All three are now complete,
+> and behind them were four defects, three of which were giving wrong answers
+> rather than refusing.
+>
+> **1. `check-platform-reqs` honoured `config.platform`, which inverts the
+> command.** Composer's help says so in as many words — "Unlike update/install,
+> this command will ignore config.platform settings and check the real platform
+> packages" — and it is the whole reason the command exists: every other
+> command answers "would this resolve?", and this one answers "can this machine
+> run it?". MEASURED on a project pinning `config.platform.php = 7.4.0` under
+> PHP 8.6.1: Composer reports `php 8.6.1 success`; ppkg reported
+> `php 7.4.0 (from config.platform)`. A project that pins an older PHP to build
+> portable locks was being told its production host was fine on the strength of
+> the pin alone.
+>
+> **2. Its exit codes collapsed two different answers into one.** Composer
+> returns **1** for a requirement that is present at the wrong version and **2**
+> for one that is absent, with `max()` so absence outranks mismatch. ppkg
+> returned 1 for both. A script testing for 2 is asking "is anything missing?",
+> and 1 is a wrong answer to that, not a rounder one. Now matched — which does
+> mean this command's 2 is ambiguous with ppkg's usage-error 2. That repo-wide
+> difference was not written down anywhere until this made it visible, and is
+> now a [Part 5](#part-5--deliberate-divergences) row. Composer's meaning wins
+> inside the command.
+>
+> `--no-dev` drops the root's `require-dev` AND the dev packages, via
+> `getDevPackageNames()` — the `dev` flag on each entry, NOT the reachability
+> closure `show --no-dev` uses. The two disagree whenever a dev package is also
+> reachable from a production requirement. `--lock` reads the locked repository,
+> and an absent `vendor/` falls back to the lock with Composer's warning rather
+> than reporting an empty tree as clean. `-f json` is byte-identical, including
+> `failed_requirement.type` being `requires (for development)` for a dev link,
+> and `provider` reading `provided by symfony/polyfill-mbstring`. Verified
+> across seven fixtures × six flag combinations: **54 of 54 exit codes and
+> every JSON document match.**
+>
+> **3. `search` ran one search where Composer runs three.** The modes are not
+> filters on one query — each hits a different endpoint. `-N` and `-O` never
+> touch the `search` URL: Composer downloads the repository's whole package-name
+> list and greps it with `{(?:tok1|tok2)}i`. Done here with the same endpoint's
+> server-side `?filter=`, which is that substring test — MEASURED, the filter is
+> case-insensitive and `*` is its only metacharacter (`?` is literal). One
+> request per token, because the regex is an alternation.
+>
+> | mode | endpoint | ppkg |
+> |---|---|---|
+> | fulltext | `search.json?q=&type=` | same, `--type` into `%type%` |
+> | `-N` | whole `list.json`, grepped | `list.json?filter=*tok*` |
+> | `-O` | the same list, vendor halves | `list.json?filter=*tok*/*` |
+>
+> `-O` needs the `/*` suffix or it answers a different question: a plain
+> `*monolog*` matches `104corp/monolog-extensions`, whose vendor contains no
+> "monolog" at all. And the vendors are derived **after** the name sort, not
+> sorted themselves — `composer search -O monolog` prints `monolog-http` before
+> `monolog`, which is name order (`-` is 0x2D, `/` is 0x2F), not alphabetical.
+> A token containing `*` is answered locally with nothing, because Composer
+> `preg_quote`s it into a literal asterisk and no package name may contain one;
+> passing it through as a glob would silently widen the search to everything.
+>
+> Verified: `-N monolog` returns the **same 689 names in the same order** as
+> Composer, `-O monolog` the same two vendors in the same order, and `-f json`
+> is byte-identical for fulltext, `-N` and the empty result. The three error
+> paths match word for word and all exit 1: `--only-name and --only-vendor
+> cannot be used together`, `Not enough arguments (missing: "tokens").`, and
+> `Unsupported format "xml". See help for supported formats.`
+>
+> Also removed: a dead `-n` alias for `--limit`. `-n` is Symfony's global
+> `--no-interaction`, which `dispatch` strips before `searchCmd` is reached, so
+> the alias could never fire — `composer search -n 3 monolog` searches for
+> "3 monolog", and so did ppkg, by accident.
+>
+> **4. `browse` printed the clone url and never opened anything.** Composer's
+> precedence is `$support['source'] ?? getSourceUrl()`, then the homepage only
+> as a fallback or when `-H` asks; ppkg had it the other way round, homepage
+> first. MEASURED on psr/log 3.0.2: `--show` must print
+> `https://github.com/php-fig/log/tree/3.0.2` (the support url) and `-H --show`
+> the homepage — never `…log.git`, which is a clone url and opens nothing in a
+> browser. The same `PackageInfo::getViewSourceUrl()` feeds `show --format
+> json`'s `source` key, so **that was wrong too**, and is fixed with it: `show
+> --format json` is now byte-identical to Composer on a 34-package tree, in all
+> of its plain, `--direct` and `--name-only` forms.
+>
+> `browse` now opens a browser unless `-s` is given, because the command's one
+> sentence of description is "Opens the package's repository URL or homepage in
+> your browser" and a version that only printed would be a different command
+> wearing the same name. Both branches verified with a stub on `PATH`: the
+> opener is spawned with the url, and with no opener at all Composer's
+> `No suitable browser opening command found, open yourself: <url>` is printed
+> and the exit stays 0. It also takes SEVERAL packages, falls back to the root
+> package with `No package specified, opening homepage for the root package`,
+> prints BOTH warnings for a package it cannot find (Composer's `$handled` is
+> false in that case too), and reaches the project's declared repositories —
+> `browse symfony/console` works before the package is installed, which is most
+> of what the command is for. `manifest.Manifest` gained `homepage` and
+> `support_source` for the root case; nothing in resolution reads either.
+>
+> **Two defects found in last tranche's own work, while regression-checking it.**
+> Both were invisible on the small fixtures it was verified against:
+>
+> 1. **`release-age` was seconds divided by an average month.** Composer uses
+>    PHP's `DateTime::diff`, which is calendar arithmetic. A release dated
+>    2026-09-23T22:02Z read as "3 months old" at 2026-12-23T21:00Z — `floor(90
+>    / 30)` reaches 3 — where the third calendar month does not close until
+>    22:02 that day, so Composer says 2. Every month boundary has such a window;
+>    the two agreed only by luck. Composer's ladder is now reproduced exactly,
+>    including `today` being a same-DATE test rather than `days == 0` (a release
+>    at 23:50 is not "today" ten minutes after midnight) and the `$diff->m < 1 &&
+>    days < 31` guard on the weeks branch. The nine ladder cases were checked
+>    against **real PHP running Composer's own function**, not against a reading
+>    of it, and all nine agree.
+> 2. **`--sort-by-age` sorted one flat list.** Composer splits the view into
+>    "Direct dependencies required in composer.json" and "Transitive
+>    dependencies not required in composer.json" and age-sorts WITHIN each. On a
+>    ten-package tree a flat sort put `symfony/console` (direct, 1 month)
+>    seventh where Composer prints it third, at the end of the direct group. The
+>    previous tranche verified the order on a two-package tree where both were
+>    direct, which is exactly why it passed. ppkg still marks transitivity per
+>    row rather than with headings, but the sequence now matches on every
+>    fixture, for `outdated -A` and `show --latest -A` alike.
+>
+> Both are a reminder of the same thing: a fixture that cannot distinguish two
+> implementations does not verify either of them.
+>
+> **And one defect in this tranche's own work, caught the same way.** `-f xml`
+> on `check-platform-reqs` was refused with `Unsupported format "xml". See help
+> for supported formats.` — a message Composer never prints there.
+> `CheckPlatformReqsCommand::printTable` branches on `'json' === $format` and
+> nothing else, so anything that is not `json` renders the TEXT table and exits
+> with the requirement status. The refusal was inferred from `search` and
+> `show`, which do validate and say so in their own source: the inference
+> [R2](#r2--never-infer-a-php-semantic-from-the-shape-of-its-api) forbids,
+> committed while writing the command that fixed two other defects of the same
+> kind. It was caught by the recorded side-by-side, not by review.
+>
+> That side-by-side is now committed as `test/parity/platform-reqs/`, and is
+> picked up by `.github/scripts/parity.sh` with no wiring: 34 rows over a
+> Composer-built `path`-repository tree, covering every `-f json` document and
+> exit status, the `config.platform` row the fixture exists for, the `provide`
+> row, the absent-`vendor/` fallback, and `browse --show`'s precedence, root
+> fallback and both warnings. `search` has none, because its three modes all
+> need a live index; that is the gap in this tranche's evidence, and it is why
+> its rows above are measurements rather than a committed transcript.
+
+> **2026-12-24 — the tree/recursive walker. Now 222 of 247 work, 25 do not.**
+> `depends` and `prohibits` were 1/3 each — neither took `--recursive` nor
+> `--tree` — and `show --tree` was refused. All three now work, from one walker
+> in `src/deptree.zig`, and the reason they share it is Composer's own:
+> `BaseDependencyCommand` sets
+> `$recursive = $renderTree || $input->getOption('recursive')`, so the tree and
+> the recursive table are two renderings of ONE result. Two walkers would be two
+> chances to disagree about which edges exist, and the edge set is the whole
+> answer.
+>
+> Five defects, found by diffing rather than by reading:
+>
+> **1. A `replace` is walked THREE times, and ppkg rendered one node.**
+> `getDependents` collects `$links = $package->getRequires()` and then, for the
+> non-inverted walk, `$links += $package->getReplaces()` — PHP's array union,
+> keyed by target name. The block above it has already matched the replace and
+> appended its TARGET to `$needles`; this loop reads that grown list, so the
+> same package matches a second time through the name it just added, and
+> recurses a third. Composer renders all three, nested, ending in
+> `(circular dependency aborted here)`. It reads like a quirk and it is one, but
+> dropping those nodes makes `why --tree` differ on any tree containing a
+> `replace`. MEASURED on a fixture whose `acme/prov` replaces `acme/legacy-c`.
+>
+> **2. Every table column is padded to its width PLUS ONE, the last included.**
+> So Composer's rows end in a space, and a row that does not is a byte-level
+> difference. MEASURED: `composer why acme/c` emits
+> `acme/b 1.0.0 requires acme/c (^1.0) `, trailing space and all.
+>
+> **3. An absent `description` is `null`, not `""` — and `show --tree` is the
+> one place Composer tells them apart.** `isset($package['description'])` is
+> false for null, so `displayPackageTree` takes its `$io->write('')` branch:
+> the line is `acme/nodesc 1.0.0` with nothing after the version, and the JSON
+> says `"description": null`. A description of `""` ends the line in a space and
+> writes `""`. ppkg wrote the space and the `""` for both. The installed-package
+> reader folds an absent description to the empty string and every other report
+> treats them alike, so this now reads `""` as absent — a declared divergence
+> ([Part 5](#part-5--deliberate-divergences)) worth two bytes on a package that
+> declares an empty description and means it.
+>
+> **4. `why php` answered "Could not find package "php" in your project".**
+> These two commands build their repository as
+> `[RootPackageRepository, localRepo, PlatformRepository($platformOverrides)]`;
+> `show` builds `[$rootRepo, $localRepo]` with no platform repo at all. So a
+> platform needle is a question `why` and `prohibits` answer and `show` does
+> not — which is also why a `php` node in `show --tree` carries no installed
+> version. Three more rules came with it, each measured: the notice
+> `Package "php *" found in version "8.6.1".`, with
+> ` (version provided by config.platform)` when the project pinned it; that the
+> notice REPLACES `prohibits`' already-installed early return, because the
+> platform branch comes first in one `elseif` chain; and that the closing
+> `Try calling \`… require\`` hint is withheld for a platform needle, since there
+> is no `require "php:5.0"` that would get you PHP 5.
+>
+> **5. `prohibits <pkg>` with no version was accepted, and Composer refuses
+> it.** A comment in `cli.zig` claimed `*` was Composer's default for the
+> argument, reading `BaseDependencyCommand`'s
+> `hasArgument(...) ? getArgument(...) : '*'` as one — it is not: that branch
+> exists for `depends`, which declares no constraint argument, while
+> `ProhibitsCommand` declares it `InputArgument::REQUIRED`. MEASURED:
+> `composer prohibits acme/sib` answers `Not enough arguments (missing:
+> "version").` and exits 1. ppkg now refuses it too (at its own exit 2, the
+> declared usage code). The same reading fixed a second thing: `'*' !==
+> $textConstraint` means Composer builds NO constraint for `*`, and every
+> comparison in the walk is `$constraint === null || matches(...) === !$invert`
+> — so a null constraint reports every edge where a match-all constraint
+> inverted reports none.
+>
+> **The evidence.** `test/parity/deptree/`: 40 rows over one Composer-built
+> `path`-repository tree, comparing stdout byte for byte and the exit status,
+> with a fixture carrying a cycle, a self-require, a diamond, a four-level
+> chain, a `replace`, a multi-line description and a package with none.
+> Separately, 260 case/fixture pairs across five trees agree on stdout, stderr
+> and exit status but for six, and those six are the two divergences declared in
+> Part 5: the `ppkg why` wording in one line, and the usage exit code. Unit
+> tests in `src/deptree.zig` pin the chain guard, the table's prepend-and-dedup
+> and the padding; `src/platform.zig` pins the platform descriptions.
+>
+> **What is NOT reproduced**, declared rather than discovered: `lib-*` platform
+> descriptions (Composer passes a per-library sentence at many `addLibrary` call
+> sites and ppkg's `probe.php` does not collect it, so a `lib-*` needle gets the
+> generic "The <name> library"); and `prohibits`' fallback to the default
+> repositories for a version the project has never installed, which is how
+> Composer's tree can carry a node for that version's own unmet requirements.
+
+> **2026-12-24 — the update group. Now 231 of 247 work, 16 do not.**
+> `update` was 28/33: `--with`, `--patch-only`, `--minimal-changes`,
+> `--interactive` and `--bump-after-update` were all refused. All five now work,
+> and so do `bump`'s own `--dev-only`, `--no-dev-only` and packages argument
+> (1/3 → 3/3), `require` and `remove`'s `-m` (29/30 and 22/23 → 30/30 and
+> 23/23), and `config.bump-after-update` and `config.update-with-minimal-changes`,
+> which were two of the nine declared-but-unread config keys and are now read.
+>
+> The five flags are three mechanisms, not five:
+>
+> **Temporary constraints** — `--with`, the `vendor/name:constraint` form of the
+> packages argument, and `--patch-only` — are a POOL FILTER. Composer hands them
+> to `RepositorySet` and `PoolBuilder` removes every version of that name the
+> constraint does not admit (`PoolBuilder.php:297`), matched against
+> `Package::getNames()`, so a `provide` or a `replace` of the named package is
+> caught too. They are not pins and not preferences: a run whose pool ends up
+> empty FAILS, which is the difference between "I ruled that version out" and "I
+> would rather not". `solver.Options.temporary` sits beside `pins` and is
+> checked in the same two places.
+>
+> **`--minimal-changes`** is a POLICY. `Installer::createPolicy` builds
+> `preferredVersions[name] = lockedVersion` for every locked package outside the
+> update allow-list, and `DefaultPolicy::pruneToBestVersion` returns the
+> literals at that version **when any exist**, falling through to the ordinary
+> highest-wins rule when none do. So a package that cannot stay where it is
+> still moves — which is what makes the flag usable after a manifest edit, and
+> what makes it do nothing at all when there is neither an edit nor a named
+> package. Composer says so itself, and now so does this: with no package
+> argument and a lock already in step with the manifest, both print *The
+> --minimal-changes option should be used with package arguments…*. In this
+> solver it is a sort key, ahead of `prefer-stable`, because the search tries
+> candidates in order and backtracks — so a preference that cannot hold is left
+> behind the same way Composer's falls through.
+>
+> **`--bump-after-update`** runs `bump` over the names the lock transaction
+> installed or updated. Which meant `bump` had to be right first, and it was
+> not. Four defects, all in one function:
+>
+> **1. `^1.3.0` where Composer writes `^1.3`.** `VersionBumper::bumpRequirement`
+> computes `$versionWithoutSuffix = Preg::replace('{(?:\.(?:0|9999999))+(-dev)?$}',
+> '', $version)` over the NORMALISED version, so `1.3.0.0` → `1.3` and `1.0.0.0`
+> → `1`. The old code pasted `^` in front of the lock's pretty version.
+>
+> **2. `>=1.0` was rewritten as `^1.3.0`, changing the constraint's KIND.**
+> Composer finds the parts of the written constraint that mention the locked
+> major and replaces each IN PLACE, keeping the operator it found: `>=1.0` →
+> `>=1.3`, `~1.2.2` → `~1.2.5`, `*` → `>=1.3`, `^1.0 || ^2.0` → `^1.1 || ^2.0`,
+> and `^1.0@dev` → `^1.3@dev` with the stability suffix intact. A `>=` part only
+> moves when the whole `||` alternative it sits in accepts the installed version
+> — `>=1.0 || >=3.0` with 1.5.0 installed becomes `>=1.5 || >=3.0`, and with
+> 3.2.0 installed both parts move. Two interval checks then discard a rewrite
+> that changed nothing or that would exclude the installed version.
+>
+> **3. `bump` ran on a STALE lock** and wrote constraints nobody had resolved —
+> on the fixture, `>=1.0` became `^1.3.0` from a lock holding 1.0.0. Composer
+> refuses: *The lock file is not up to date with the latest changes in
+> composer.json. Run the appropriate `update` to fix that before you use the
+> `bump` command.*, exit **2** (`ERROR_LOCK_OUTDATED`, distinct from the generic
+> 1). It refuses even from `update --bump-after-update --dry-run`, because the
+> dry run leaves the lock FILE untouched and `doBump` checks the file. That is
+> arguably a wart; it is reproduced, exit code and all.
+>
+> **4. `bump --dry-run` exited 0 with changes pending.** Composer returns
+> `ERROR_GENERIC` from a dry run that found something, which is what makes the
+> pair a CI gate. It also prints `./composer.json would be updated with:` and a
+> ` - require.acme/lib: ^1.2.3` line per change, where a real run prints
+> `./composer.json has been updated (2 changes).` — and then calls
+> `$locker->updateHash()`, without which the very next command refuses the lock
+> it just invalidated. All of that now matches, byte for byte on stdout.
+>
+> Two more that were missing rather than wrong: the library warning (`type` is
+> not `project` and `--dev-only` was not given) with its two extra lines when
+> `type` is absent altogether, naming `--bump-after-update=dev` instead of
+> `--dev-only` when the updater is the caller; and the packages argument, whose
+> entries Composer strips a constraint off before matching, so `bump
+> acme/lib:^2.0` bumps `acme/lib` to whatever is installed and never to `^2.0`.
+>
+> `ppkg bump`'s own positional argument USED to be a path. That is a ppkg
+> invention that now collides with the real one, so it is gone: `ppkg bump
+> some/dir` would have silently bumped nothing. `--no-dev` is refused by name
+> and points at `--no-dev-only`.
+>
+> **The evidence.** `src/bumper.zig` carries a 40-row corpus **produced by**
+> Composer's own `VersionBumper::bumpRequirement`, called directly on 2.11.4 —
+> not reasoned out — and three of those rows are rules worth knowing: `^1.0`
+> with 1.0.0 installed stays `^1.0` (the rewrite would be equivalent, and an
+> equivalent rewrite is not a change); `>= 1.0` with the space is NEVER bumped,
+> because the pattern wants digits immediately after `>=` and nothing else in it
+> matches a bare `1.0`; and `~1.3` becomes `^1.3.5` while `~1.3.0` becomes
+> `~1.3.5`, because a tilde with one dot has a different upper bound from one
+> with two. `test/parity/update-group/` adds 42 rows over an offline fixture,
+> comparing the exit status, the versions the lock ends up holding and the
+> manifest's `require`/`require-dev` for every flag in the group, plus stdout
+> byte for byte on the eleven `bump` rows. One row differs and is recorded as
+> declared: a usage error exits 2 here and 1 there, with an identical sentence.
+>
+> **What is NOT reproduced**, declared rather than discovered: `--interactive`
+> cannot offer a package no `composer`-type repository serves — an inline
+> `package` entry, a `path`, an `artifact`, a `vcs` — because the version lookup
+> behind it is `declaredVersionsOf`, the same one `outdated` uses. The list says
+> how many packages it could not check rather than implying they are current.
+> And `bump` does not read a branch alias out of `extra` for a `dev-` locked
+> package, so such a constraint is left alone where Composer would bump it to
+> the alias.
+
+> **2026-12-24 — the last sixteen, and the detail view behind five of them.
+> Now 247 of 247 probed flags work.** The classifier still reports two, and both
+> are its own pattern matching a correct answer: `install --no-install` prints
+> Composer's own sentence, which contains the words *Invalid option*, and
+> `config --editor` opens an editor that never returns without a terminal. Both
+> were measured by hand against Composer — identical sentence and exit 1 for the
+> first, exit 0 and silence for the second.
+>
+> The sixteen were `config --append --auth --editor --file`, `show --all
+> --available --platform --latest --outdated`, `repository --file --global`,
+> `run-script --dev --no-dev`, `dump-autoload --strict-ambiguous`, `install
+> --no-install` and `validate --with-dependencies`. Five of them — the three
+> `show` list modes plus `--latest`/`--outdated` with a package argument — were
+> blocked on the **single-package detail view**, the gap the 2026-12-23 note
+> called the largest remaining one. It is now implemented, text and JSON, and is
+> byte-identical to Composer's across the ten packages of the `fx3` tree and the
+> four of `test/parity/show-detail/` except for the SPDX licence line (declared
+> below).
+>
+> **Six defects behind those rows, five of them giving a wrong answer rather
+> than refusing.**
+>
+> **1. `COMPOSER_DEV_MODE` was always `1`.** Every script of an `install
+> --no-dev` was told it was part of a dev install. The value comes from the
+> RUN: `install`, `update` and `create-project` from their own dev mode,
+> `require`/`remove` from `--update-no-dev` and not from `--dev` (which chooses
+> the require-dev SECTION), `run-script` from `--dev || !--no-dev` — so its
+> default is dev and `--dev --no-dev` together is DEV. And on the autoload-dump
+> path alone it is set only when the environment does not already carry it:
+>
+> ```php
+> if (!isset($_SERVER['COMPOSER_DEV_MODE'])) {
+>     Platform::putEnv('COMPOSER_DEV_MODE', $this->devMode ? '1' : '0');
+> }
+> ```
+>
+> (`AutoloadGenerator.php:200`, against `Installer.php:332`, which sets it
+> unconditionally.) MEASURED: with `COMPOSER_DEV_MODE=3` in the environment,
+> `composer dump-autoload` hands its scripts `3` and `composer install` hands
+> them `1`. ppkg now does both.
+>
+> **2. `dump-autoload` ran NEITHER `pre-autoload-dump` nor
+> `post-autoload-dump`.** The whole reason a package declares those is to
+> regenerate something beside the autoloader, and they were silently skipped.
+>
+> **3. There was no ambiguity report at all.** Composer prints
+> `Warning: Ambiguous class resolution, "X" was found in both "A" and "B", the
+> first will be used.` on EVERY optimized dump, `install` included, filtered by
+> `{(?:^|/)(test|fixture|example|stub)s?/}i`; `--strict-ambiguous` drops that
+> filter and makes what remains `return 2`. Three or more copies take a
+> different sentence — `was found 3x: in "A" and "B", "C"` — and a path-casing
+> collision takes a third. `src/ambiguity.zig` transcribes
+> `ClassMap::findAmbiguousFolders`, whose `strspn($path ^ $previous, "\0")`
+> and `strrpos($path, '/', $common - strlen($path) - 1)` were PROBED in PHP
+> rather than inferred, and `src/ambiguity_corpus.zig` holds 16 cases produced
+> by Composer's own `ClassMap` on 2.11.4. End to end the warnings and the exit
+> codes match on three real trees, including one whose `classmap` names
+> `src/` and `SRC/` and so collides on a case-insensitive filesystem.
+>
+> **4. An atomic rewrite dropped the target's permissions.** `writeFileAtomic`
+> stages through a temp file and renames, and a rename gives the target the
+> STAGING file's mode — so every config write widened a restricted file to the
+> default. The files it writes include `auth.json`, which holds tokens, and
+> `$COMPOSER_HOME/config.json`, which Composer and ppkg both CREATE at 0600.
+> MEASURED: `ppkg config --global vendor-dir x` twice left the second copy
+> `-rw-r--r--`, where Composer's was `-rw-------` both times. The target's mode
+> is now carried onto the staging file before the rename.
+>
+> **5. `--cooldown-period=0` was refused**, on `show` and `outdated` both.
+> Composer's own option help says `0` "disables it for this run", and
+> `parseDurationText` returns null for it — the same null a bad phrase would
+> have produced had it not returned an error instead. Conflating the two refused
+> the one value an operator reaches for to see past a cooldown.
+>
+> **6. `config --unset repositories.<name>` exited 1 for a name that was not
+> there.** Composer's goes through `JsonManipulator::removeSubNode`, which
+> no-ops on a missing key and exits 0; the `repository remove` COMMAND is the
+> one that refuses, because there the name is the whole request.
+>
+> **What the detail view needed, and what it refuses.** `inspect.Installed`
+> gained `keywords`, `type`, `source`, `dist`, the whole `support` block,
+> `require-dev`, `autoload` and `include-path`, and `manifest.Autoload` gained
+> `order` — the block's keys as the FILE declares them, because Composer prints
+> that section by walking the JSON and so follows the file's order, and prints a
+> heading for every key with entries only under `psr-0`, `psr-4` and `classmap`
+> (so `files` and `exclude-from-classmap` show a bare heading). The `versions`
+> line lists the installed release alone, marked `*`: without `--all` or
+> `--available` Composer builds this view from an installed-only repository set,
+> so the package's release history is not in it.
+>
+> `show -p <name>` is the PLATFORM detail view and now answers as one — it had
+> been printing the whole platform list and dropping the name. A platform
+> package is not an installed package to Composer, so it gets no `path` line and
+> no `released` line, and its `type` is `php-ext` for an extension and `library`
+> for php, `lib-*` and the `composer*` pseudo-packages.
+>
+> **`show -a <name>` and `show --all <name>` are refused by name.** Those are the
+> repository-wide detail view, whose `versions` line carries every release the
+> declared repositories offer (MEASURED: `versions : dev-master, 3.x-dev, *
+> 3.0.2, 3.0.1, …`) and whose subject need not be installed at all. Reaching it
+> needs PHP's `Semver::rsort` over branch pseudo-versions and Composer's
+> preferred-candidate pick; answering with the name list instead would be a
+> different question wearing the same flag.
+>
+> **What `show` still does not have**, and neither is a flag: `--self` without
+> `--name-only`, the ROOT package's detail view — the same view over a
+> `RootPackageRepository`, whose `versions` line is the guessed root version
+> (`1.0.0+no-version-set` where nothing declares one), and ppkg's root-version
+> guess is itself a recorded divergence (`test/parity/p7-rootversion/`) — and
+> the repository-wide form above. The classifier counts `--self` as working
+> because `show <pkg> --self` is refused for the right reason ("You cannot use
+> --self together with a package name"), which is a reminder that the count is a
+> floor and not a proof.
+>
+> **The abandoned warning is about the LATEST release, not the installed one.**
+> `printMeta` warns on `$latestPackage->isAbandoned()`, and `$latestPackage`
+> defaults to `$package` when `--latest` found nothing — so `show -l` warns about
+> a package whose NEWEST release is abandoned even though the installed one
+> carries no such flag, and says nothing about one that was abandoned and has
+> since been picked up again. ppkg read the installed package in both views.
+> Pinned by four rows over a fixture abandoned on its 2.0.0 and not its 1.0.0.
+>
+> **A harness note that cost two debugging rounds.** ppkg keeps its download
+> cache under `$HOME/Library/Caches/hkm/pkg`, which `COMPOSER_HOME` does not
+> move, and holds a repository's root document for an hour. A parity suite that
+> exports only `COMPOSER_HOME` therefore answers from the PREVIOUS run of itself:
+> the package added to the fixture above was invisible to ppkg and present in
+> Composer's answer, which reads exactly like a resolver bug. `show-detail` and
+> `outdated` now export `HKM_PKG_CACHE` into the run's own work directory, as the
+> other suites already did.
+>
+> **The evidence.** Three new harnesses, 97 recorded rows:
+> `test/parity/show-detail/` (43 rows, the detail view byte for byte in text and
+> JSON, with `--latest`, over a platform package, abandoned, and the refusals),
+> `test/parity/project-config/` (34 rows, `config` and `repository` compared by
+> the BYTES and the MODE of every file they could touch) and
+> `test/parity/project-scripts/` (20 rows, `COMPOSER_DEV_MODE` as the scripts
+> themselves report it, the ambiguity report, and `validate -A`). Between them
+> they found defects 1, 2, 4 and 6 above and the `-p <name>` and
+> `--name-only` framing bugs.
+
+> **2026-12-24 — clustered short options, against each command's own
+> definition.** `composer show -lM` is `-l -M`; here every cluster but a
+> hand-listed handful answered `Unknown option '-lM'`. Seven commands had a
+> curated set of letters it was safe to split, which is as far as guessing can
+> go: the real rule needs the command's definition, because `-a` takes a value
+> on `init` (`--autoload`) and none on `install`
+> (`--classmap-authoritative`), and `-f` is `--format` on nine commands and
+> `--file` on `archive`.
+>
+> The definition is now Composer's own, read out of `composer list
+> --format=json`, whose `definition.options` carries `shortcut` and
+> `accept_value` per command with the application-wide flags already merged in.
+> The walk is `ArgvInput::parseShortOptionSet`, transcribed rather than
+> inferred: letters left to right, the first value-taking letter swallows the
+> rest of the string — and takes the NEXT argument when it is last, which is
+> why `-of json` is `-o --format json` — and an unknown letter is refused by
+> name, `-Nz` naming `z` and not the token.
+>
+> **The part that cannot be read off the parsed options.** Verbosity, quietness
+> and interactivity are not read from them at all: `Application::configureIO`
+> asks `hasParameterOption`, which matches a raw token by PREFIX —
+>
+> ```php
+> $leading = str_starts_with($value, '--') ? $value.'=' : $value;
+> if ($token === $value || '' !== $leading && str_starts_with($token, $leading))
+> ```
+>
+> — so a letter of `-q -v -n -h -V` counts when the token STARTS with it and is
+> inert anywhere else in the cluster. The pair that proves it, MEASURED:
+> `composer show -qN` prints nothing and `composer show -nq` prints the whole
+> table, the second being parsed as quiet and then never read as quiet.
+> `-hN` is the help and `-Nh` is the package list, for the same reason. ppkg
+> drops such a letter when it is not first, and keeps the leading run of `v`s
+> whole so `-vva` stays verbosity 2.
+>
+> **The command word moved.** `leadingGlobals` used to find it by stopping at
+> the first token it did not recognise, so `ppkg -no install` was read as the
+> subcommand `-no`. `commandWord` now skips any option-looking token, as
+> `ArgvInput::getFirstArgument` does — except `-V` `--version` `-h` `--help`,
+> which this package spells as the command word itself, and a `-d` with nothing
+> after it, so the missing directory is still reported.
+>
+> **The evidence:** `test/parity/short-options/` — 48 rows. Twelve compare both
+> tools byte for byte; twenty-four assert that the clustered and the separated
+> spelling are one request, on Composer first (so the pair is known to be
+> equivalent there) and then on ppkg; the rest pin `--`, the `v` run, the
+> cluster standing before the command word, and the five divergences a cluster
+> runs into. Three of those five are new and are in
+> [Part 5](#part-5--deliberate-divergences): `-q` not reaching the
+> machine-readable writers, no per-command help, and the empty-tree `[]`.
+>
+> What is still not clustered: nothing. What a cluster still cannot reach:
+> `-h`, because there is no per-command help to print.
+
+> **2026-12-24 — `run-script` passes its arguments to the script.** It had been
+> dropping them in SILENCE: `ppkg run-script test --filter=X` ran `test` with no
+> arguments and said nothing, and `@additional_args` reached the shell as a
+> literal word. A dropped argument is the state [R4](#r4--parsed-is-not-honoured)
+> names as the worst one — the command succeeds and does something else.
+>
+> Composer declares `args` as `InputArgument::IS_ARRAY | OPTIONAL` and hands it
+> to `dispatchScript($script, $devMode, $args)`, which puts it on
+> `Event::getArguments()`. `EventDispatcher::doDispatch` then reads it once per
+> LISTENER, so a script written as a list of two commands runs both with the
+> same arguments — MEASURED, and now matched.
+>
+> Four placements, all from `doDispatch` and each measured:
+>
+> | Written | What the arguments do |
+> |---|---|
+> | `./x` | appended, escaped one at a time: `./x 'a b'` |
+> | `./x pre @additional_args post` | substituted in place — a `str_replace` on the command LINE, so the token may sit inside a larger word |
+> | `./x fixed @no_additional_args` | the token goes and the arguments go with it, for THAT command only |
+> | `@putenv X=1` | never appended: `$exec = $callable` for that form and no other |
+>
+> A `@script` reference splits its own written arguments with
+> `splitScriptArgs` — quotes group and then vanish, so `a"b c"d` is one argument
+> — and the additional ones are merged into that LIST, at the
+> `@additional_args` position when it names one and at the end otherwise. There
+> the token must be a whole argument where on a command line it is a substring;
+> that asymmetry is Composer's.
+>
+> The escaping is `ProcessExecutor::escape`, both branches transcribed from the
+> function: POSIX wraps in single quotes with `'\''` for an embedded one and
+> `''` for an empty argument, so a glob, a `$VAR` and a `;` all survive intact.
+> The `cmd.exe` branch is pinned by 17 cases whose expected strings were
+> COMPUTED BY PHP running that same branch verbatim, rather than reasoned about
+> from its regexes — the backslash-run doubling before a quote, the `^`-escaping
+> under `%VAR%` and `!DELAYED!`, and the thirteen unicode look-alikes folded
+> before any of it.
+>
+> On the CLI side a bare `--` stops option parsing, as Symfony's does, so
+> `run-script x -- -v` passes `-v` to the script where `run-script x -v` is this
+> tool's own `-v`; and the first positional after `--` is still the script's
+> NAME, because `script` is the first argument of the definition.
+>
+> **The evidence:** 18 new rows in `test/parity/project-scripts/` (38 in all),
+> comparing what the script ITSELF reports about its argv — a space, a single
+> quote, an empty argument, a glob, a `$VAR` and `;`/`|` all round-trip
+> identically, and an install event is still given none.
+>
+> **Landed 2026-12-24 — a script IS a command.** `ppkg test` runs the `test`
+> script, as `composer test` does. The registration rules are
+> `Application::doRun` and `Command/ScriptAliasCommand.php` (2.11.4), and none
+> of them follows from the manifest:
+>
+> * a name a COMMAND already answers to is skipped, with Composer's own
+>   sentence — "A script named install would override a ppkg command and has
+>   been skipped". `$this->has()` is true for an ALIAS as well as a name, so a
+>   script called `rm` is shadowed too. `isCommandWord` reads the one list the
+>   completion scripts and the usage screen already share; a drift guard in
+>   `src/cli.zig` cross-checks it against `ownShorts`, which carries an
+>   independent list written from `composer list --format=json`, and that is
+>   how `platform`, `depends`, `help` and `repo` were found missing from it.
+> * a name that is a `Script\ScriptEvents` constant is never registered at all,
+>   so `post-install-cmd` stays unknown and is NOT warned about;
+> * neither the warning nor the registration happens unless the argv might need
+>   a script command — no command, `list`, `help`, `run-script`, or a word no
+>   command resolves. `ppkg validate` pays for neither, which is measured, not
+>   assumed;
+> * the command's definition is `--dev`, `--no-dev` and `args`, and nothing
+>   else. `-d`/`--working-dir` still works in either position because the
+>   APPLICATION reads it with `hasParameterOption` before the command binds —
+>   and that call passes `onlyParams: true`, which is why `--` makes even `-q`
+>   the script's own argument, on both tools;
+> * `scripts-aliases` gives a script extra names, and `composer list` prints
+>   them as `aliased  [al|a2] …`. That made the `scripts-aliases` compat
+>   WARNING false, so it is gone: a well-formed declaration is now honoured, and
+>   only the shapes Composer throws on are still blocking.
+>
+> Composer passes the raw input string through `$flags['script-alias-input']`
+> where this does its own argument collection; the 22 rows below are what
+> establish the two paths agree, rather than the shapes of the two.
+>
+> **The declared divergence (Part 5):** Composer's script command calls
+> `ignoreValidationErrors()`, so an option its definition does not carry aborts
+> the bind and silently takes every argument from it on with it. MEASURED:
+> `composer echoer --filter=X y` prints `ARGC=0` and exits 0 — the script runs,
+> having been told nothing. That is R4's worst state, so ppkg refuses instead,
+> exit 2, naming the spelling that works (`ppkg echoer -- --filter=X y`).
+>
+> **The evidence:** `test/parity/script-alias/`, 22 rows — the arguments a
+> script actually receives, both alias names, `--` against `-q`/`--help`/`--dev`,
+> `-d` in both positions, the shadowed name and the shadowed alias, the command
+> index, the two commands that must stay silent, and both divergences pinned by
+> exit code.
+
+> **Landed 2026-12-25 — per-command help.** `ppkg show --help` answered
+> `Unknown option` until now; it prints that command's screen, and so do
+> `show -h`, `-h show`, `--help show` and `help show`, which are one screen
+> under Composer too (MEASURED: six spellings, 4375 identical bytes, stdout,
+> exit 0). `show -hN` is help and `show -Nh` is not, because Composer matches
+> the flag on the token's PREFIX — the cluster expander had already put that
+> rule in place, so `wantsHelp` only has to read the expanded argv.
+>
+> **Why this one needed measuring rather than writing.** Symfony generates
+> Composer's help from the `Command` objects that parse the argv, so its help
+> CANNOT describe an option the command does not have. `src/help.zig` is a
+> table, and a table can. So every (command, option) pair in it was probed
+> against the real binary before it was written down — 557 pairs across every
+> spelling each command answers to — and only the pairs the parser accepts are
+> listed. Where a flag is refused, the refusal is named in `Notes` instead:
+> `create-project` takes five of Composer's twenty-four and names the other
+> nineteen, `self-update` takes one of twelve and names the eleven that would
+> change an installation, `run-script --timeout` and `clear-cache --gc` say why
+> they are refused rather than ignored.
+>
+> `test/parity/help-coverage/` re-runs that probe and adds the direction a
+> self-test cannot reach: every option COMPOSER documents must be on ppkg's
+> screen or named in its notes. That half found five incomplete screens,
+> including the table claiming `list --raw`, `--short` and `--format` — which
+> ppkg does not implement and silently IGNORES, so nothing refused them and
+> half (A) was content.
+>
+> **Three things fell out of it.** `info`, Composer's alias for `show`, was
+> missing entirely — `composer info psr/log` is a spelling a reader will type.
+> A project SCRIPT has a help screen too, from `scripts-descriptions` and
+> `scripts-aliases`, as Composer's `ScriptAliasCommand` describes itself.
+> And `list`, `about` and `global` ignored an unknown option where every other
+> command refuses it. MEASURED 2026-12-26: `composer list|about|global
+> --no-such-flag` each exit 1 with *The "--no-such-flag" option does not
+> exist* — while `composer help --no-such-flag` exits 0 and prints the screen,
+> so ppkg's `help` ignoring it was parity rather than a defect. Fixed the same
+> day; see the next block.
+
+> **Landed 2026-12-26 — the screen-only commands stop dropping things.**
+> `list`, `about` and the bare screen were the last place in this tool where an
+> argument could be parsed and discarded. `ppkg list --no-such-flag` exited 0:
+> the branch rendered its screen and never looked at what followed. Every other
+> command exits 2 for an unknown option and Composer exits 1, so the one command
+> a newcomer types first taught them the wrong thing about all the rest. All
+> three refuse an unknown option now, and a positional too — this tool has no
+> command namespaces for `list` to filter by, and `about` never took one.
+> `global` needs no rule of its own: it is a prefix, so the refusal is the
+> forwarded command's, in either position.
+>
+> **Three more defects were in the same five lines.** The global flags never
+> reached the bare screen, because they were applied on the way to a command
+> and the bare screen is not one — so `ppkg -q` printed all 103 lines of the
+> index where `composer -q` prints none, and `ppkg -d other/project` listed
+> THIS directory's scripts. An EMPTY argument was answered `Unknown subcommand
+> ''`, where `composer ""` prints the index: a wrapper writing `ppkg "$CMD"`
+> with the variable unset got a usage error rather than the help it was asking
+> for. And the empty word RESOLVES rather than giving way — `composer "" list`
+> exits 1, because `list` became the screen's argument and not the command —
+> which is now what `commandWord` returns null for.
+>
+> Pinned as the 32 rows of `test/parity/screen-commands/`, which compares exit
+> status with Composer on every one and keeps both sides of each divergence, so
+> a divergence that stops being true breaks the suite rather than sitting here.
+
+> **Landed 2026-12-26 — the JSON descriptor.** `help <command> --format=json`,
+> `help --format=json` and `list --format=json` print the shape Symfony's
+> `JsonDescriptor` prints: `{name, description, usage, help, definition,
+> hidden}`, with `definition.arguments` and `definition.options` keyed by name
+> and carrying `shortcut`, `accept_value`, `is_value_required`, `is_multiple`
+> and `default`. A project SCRIPT has a descriptor too, as it does under
+> Composer, where `ScriptAliasCommand` describes itself.
+>
+> **It is a SHAPE claim, not a byte claim** ([R5](#r5--byte-identity-is-a-claim-per-platform-never-a-claim-in-general)).
+> The keys, their order, their types and the nesting are Symfony's, so a
+> consumer that reads Composer's help JSON reads this without a change; the
+> values are this tool's own. Three encoding facts are deliberate: `usage[0]`
+> says `[options]` where Composer enumerates every option in the synopsis, PHP's
+> `json_encode` escapes `/` as `\/` and this does not, and an EMPTY argument
+> map is encoded `[]` — which this DOES reproduce, because most commands have
+> no arguments and a consumer indexing the key would otherwise meet two types.
+>
+> **What made this worth doing is what it found.** Composer's descriptor walks
+> the `InputDefinition` objects that PARSE the argv, so it cannot disagree with
+> its own parser. `src/help.zig` is a table, so it can — and comparing the two
+> structurally, 649 shared (command, option) groups at the time, turned up 48
+> differences of which **eight were defects, not divergences**:
+>
+> | What was wrong | How it showed |
+> |---|---|
+> | `--ansi` defaulted to `false` | Symfony has `null`: it is a TRI-STATE, and null is "decide for yourself" |
+> | `--bump-after-update` defaulted to `null` | its value is OPTIONAL, so "not given at all" is `false`; the two states differ |
+> | `suggests --list` printed `-l` | the parser REFUSES it — `ppkg suggests -l` answers "Unknown option '-l'" |
+> | `validate --with-dependencies` printed `-w` | the parser takes `-A`, as Composer does |
+> | `show` printed `-a` twice | for `--all` AND `--available`; the parser gives it to `--available` |
+> | `install` printed `-o` twice | for `--optimize` and `--optimize-autoloader`; Composer's letter is on the second |
+> | `outdated --patch-only`, `search --type` | printed no letter, where the parser has always taken `-p` and `-t` |
+> | `audit --format` said "text or json" | `AuditFormat.of` takes table, plain, json, summary, and `ppkg audit --format=text` is REFUSED |
+>
+> Two more came out of the same pass. `repository <action>` was documented as
+> required where the parser defaults it to `list`, so `ppkg repository` with no
+> action lists and exits 0. And `ownShorts`, the CLUSTER table, lacked `f` for
+> `install` and `init` — so `ppkg install -fo` answered "Unknown option '-f'"
+> where `-f -o` worked and `composer install -fo` is accepted. That one is a
+> bug a reader would hit, not a documentation slip.
+>
+> **Three tables describe one thing and only the parser is the authority**: the
+> cluster table, each option's printed spelling, and the argument loop itself.
+> `src/cli.zig`'s "every short letter a help screen prints is one that command's
+> parser takes" now holds all three together — no letter advertised that the
+> parser refuses, no letter claimed by two options on one command, no letter
+> accepted that no screen names, and value-ness agreeing across the tables. A
+> letter the cluster table carries for an option this tool refuses BY NAME is
+> allowed and listed, because the cluster then splits and the refusal names the
+> option rather than the cluster.
+
+> **Landed 2026-12-26 — the XML and Markdown descriptors.** The same day, and
+> the reason the JSON one was built the way it was: `--format` now takes all
+> four of Symfony's shapes on `help` and `list`. `xml` is
+> `<command id name hidden>` over `<usages>`, `<description>`, `<help>`,
+> `<arguments>` and `<options>`, nested two spaces a level, with an empty
+> element self-closed as `DOMDocument::saveXML` self-closes one. `md` is the
+> underlined heading, `### Usage`, `### Arguments` and `### Options`, each
+> option a `#### ` heading over Symfony's five bullets. `list` gives the
+> application document in either shape: `<symfony>` over `<commands>` and
+> `<namespaces>` for XML, and the sorted index of every spelling followed by
+> one section per command for markdown.
+>
+> Measured against Composer 2.11.4 AND against its bundled
+> `Symfony\Component\Console\Descriptor\{Xml,Markdown}Descriptor`, which is
+> where the load-bearing spacing came from — the underline is the width of the
+> name PLUS its two backticks, a section with no rows is omitted rather than
+> printed empty, and a description that is empty takes its blank line with it.
+>
+> **Three facts live in these two shapes that JSON cannot express**, and each
+> is a row of `test/parity/help-xml-md/`:
+>
+> | Fact | Why JSON cannot carry it |
+> |---|---|
+> | `shortcut` vs `shortcuts` | XML alone splits them: `shortcut` is the FIRST short spelling, `shortcuts` the `\|`-joined list, written only where there is more than one. `--verbose` is the one option of either tool with three |
+> | the `<defaults>` rule | a flag has NO `<defaults>` element at all; a value option always has one, self-closed when the default is null or empty. The absence of an element and an empty element mean different things |
+> | `Is negatable` | markdown's fifth bullet, which neither other shape prints |
+>
+> **And that third one found the defect.** Adding a row that COUNTS the groups
+> a comparison skipped — [R3](#r3--silence-is-the-enemy-implement-warn-or-block--never-ignore)
+> applied to the harness itself — showed 92 markdown options skipped against 22
+> in XML. The 70-group gap was `--ansi`: **Composer's one negatable option**, on
+> all 36 of its commands. Symfony models it as ONE option with two spellings,
+> and its four shapes expand it differently — the screen and the markdown print
+> a single `--ansi|--no-ansi` row with `Is negatable: yes`, while the JSON and
+> the XML emit a second entry whose description Symfony GENERATES (`Negate the
+> "--ansi" option`, default `false`). `help.zig` carried two authored rows, so
+> `ppkg about -h` printed two lines where `composer about -h` prints
+> `--ansi|--no-ansi`, and the markdown did the same. The fix was to model it as
+> Symfony does — `Opt.negatable`, one row — and expand it per shape; fixing the
+> rendering instead would have left the table lying.
+>
+> **The claim the suite exists for is that the three agree.** They are three
+> renderings of one table, derived once in `describe.zig`'s `optFacts`, and a
+> row fails if `accept_value`, `is_value_required`, `is_multiple`, the shortcut
+> or the default ever differs between them for the same option. 1,282 shared
+> groups compared against Composer; the only differences are the two
+> `is_required` divergences already declared for the JSON.
+>
+> Two encoding facts are deliberate and declared, on top of the JSON's three:
+> the markdown ends WITH a trailing newline where Composer's ends without one,
+> because every byte here leaves through `report.raw`; and `commands` is in
+> this tool's own workflow order where Composer sorts alphabetically — the
+> sorted list is `namespaces[0].commands`, and the markdown index is sorted.
+>
+> `--raw` and `--short` are still refused BY NAME: they are the output FRAME,
+> which every command shares, and are a pass of their own rather than a
+> descriptor.
+
+> **Landed 2026-12-26 — `--raw` and `--short`, the frame pass.** The pass the
+> two rows above were waiting on, and the first thing it produced was a
+> correction: **`--raw` is not "undecorate the output"**, which is what this
+> repo had been calling it. Read against Composer's bundled `TextDescriptor`,
+> it is `raw_text`, and it does two things — `strip_tags` on the rendered text,
+> and on the command INDEX an entirely different branch that prints
+> `sprintf("%-{width}s %s", name, description)` per command and nothing else.
+> `raw_output`, the option that really does switch decoration, is a Symfony
+> internal that Composer never sets. So the scope was a fraction of what had
+> been declared.
+>
+> | Flag | What it does there | What it does here |
+> |---|---|---|
+> | `list --raw` | the bare `name  description` table: no banner, no `Usage:`, no global options, no `Available commands:` | the same table, over this tool's own commands and the project's scripts |
+> | `help <cmd> --raw` | the same five sections with the markup stripped | the same sections with the FRAME dropped — `report.undecorate`, which the host answers by writing each line with no gutter, no corner and no colour |
+> | `list --short` | nothing at all on the text screen; shortens each command in `json`, `xml` and `md` | the same, in the same three shapes |
+> | `--format=… --raw` | nothing: `raw_text` is read by the TEXT descriptor alone | the same |
+>
+> The column width is the widest SPELLING plus two, aliases counted — which is
+> why Composer's table sets the description at column 22 when its longest NAME,
+> `check-platform-reqs`, is 19. Only canonical names get a row (MEASURED: `cc`,
+> `info` and `u` are absent from `composer list --raw`), and a project script
+> gets one, because a script is a command on both tools.
+>
+> `--short` keeps a command's name, its description and its ALIASES, and drops
+> the synopsis along with the definition it summarises — so a command with no
+> alias describes as `"usage": []`, four keys and no `definition`. A consumer
+> that found an empty definition and believed it would be reading a command
+> with no options at all, which is why the key is absent rather than empty.
+>
+> **Two divergences, both in this tool's favour and both declared:**
+>
+> * **Composer's `--raw` mangles the usage line of every command that has a
+>   positional.** `composer help show --raw` prints `show [options] [--] [\ [\]]`:
+>   `TextDescriptor` writes the synopsis through `OutputFormatter::escape`,
+>   which turns `<` into `\<`, and then `strip_tags` eats `<package>` and
+>   `<version>` as though they were HTML. This prints the line. Reproducing a
+>   bug is not parity ([R1](#r1--a-claim-about-composer-is-checked-against-composer-or-it-is-not-made)
+>   says measure it; it does not say copy it).
+> * **`--raw` on `help <cmd>` undecorates rather than strips markup**, because
+>   this tool's decoration IS the frame: there is no inline markup to strip, so
+>   the same intent lands on the frame the host draws. The sections, their
+>   order and their content are unchanged.
+>
+> **Both flags cross the sink, so every HOST has to answer them.**
+> [R12](#r12--the-library-prints-nothing) means the library cannot drop a frame
+> it never drew: `--raw` is parsed here and applied by whoever is rendering.
+> `report.Sink` therefore gained `undecorate`, and a host that leaves it at its
+> no-op default parses the flag and then ignores it —
+> [R4](#r4--parsed-is-not-honoured) exactly. The standalone
+> binary answers it in `app/term.zig`; the `hkm` launcher answers it in
+> `tools/src/lib/prompt.zig`, where it was missed on the first cut and found by
+> grepping for the other hosts of this sink. Both now carry a test that fails
+> when any member of `Sink` is left defaulted, because adding a member is not a
+> build error for a host and nothing else would catch it.
+>
+> Pinned by five rows of `test/parity/screen-commands/` — three that both tools
+> answer with a bare table, one that neither draws a frame on `help <cmd>`, and
+> one that `--short` changes NOTHING on the text screen, which is the claim
+> about Composer that is easiest to get wrong — and five of
+> `test/parity/help-xml-md/`, which compares the shortened shape of all three
+> descriptors against Composer's and checks that `--raw` is inert on each.
 
 **ppkg-only commands:** `compat`, `content-hash`, `resolve`, `lock --check`. Keep them —
 they are the invention surface ([Part 5](#part-5--deliberate-divergences)).
@@ -286,7 +1429,11 @@ Three cross-cutting patterns account for most of the table:
 
 - **`--locked`** (on `audit`, `show`, `outdated`, `licenses`, `depends`, `prohibits`) —
   read the lock instead of `vendor/`. One shared code path, six commands.
-- **`--tree` / `--recursive`** on `depends`/`prohibits`/`show` — one graph walker.
+- **`--tree` / `--recursive`** on `depends`/`prohibits`/`show` — one graph walker,
+  `src/deptree.zig`, landed 2026-12-24 and pinned by `test/parity/deptree/`.
+- **Temporary constraints** — `--with`, the `vendor/name:constraint` shorthand and
+  `--patch-only` are one pool filter (`solver.Options.temporary`), landed
+  2026-12-24 and pinned by `test/parity/update-group/`.
 - **The audit/policy flag family** — see [2.13](#213-the-policy-subsystem--new-in-211).
 
 ### 2.2 `composer.json` — all 39 top-level keys
@@ -394,7 +1541,7 @@ it in `compat` is the minimum; honouring it is the fix.
 Closed 2026-12-13. The table this replaces claimed 23 missing keys and was **stale**:
 `notify-on-install`, `secure-svn-domains`, `htaccess-protect` and `data-dir` are all
 implemented and consumed, and `strict-psr-autoloader` was closed on the same day (see
-Honoured). Of the rest, these nine had no accessor and no finding — a project setting one
+Honoured). Of the rest, these seven had no accessor and no finding — a project setting one
 got silence. Each now raises a warning that says what Composer does and what ppkg does
 instead, and a test asserts one finding per key and none when the key is absent.
 
@@ -403,8 +1550,6 @@ instead, and a test asserts one finding per key and none when the key is absent.
 | `github-protocols` | Composer clones a GitHub repository over each protocol in the list, in order, falling through on failure (`Util/Git.php`). ppkg clones over one URL and never tries another transport, so a repository reachable only over `ssh` fails to fetch. **Not band 1:** `GitHubDriver::getSource` returns the https URL for a public repository either way, so the host — and therefore the code origin — is the same. This is a failure to fetch, not a wrong source |
 | `source-fallback` | **Composer 2.11.2 reads it nowhere.** Verified: the only occurrences are the default (`Config.php:99`), the `get()` case, and the `config` command's validator. Measured: a dist download that fails is fatal with it true or false. ppkg behaves the same, so the install result matches — but do not rely on the key to fall back to source, under either tool |
 | `allow-missing-requirements` | **Measured:** Composer exits 4 when composer.json requires a package the lock does not contain, and 0 with this true. ppkg never compares the lock with composer.json and installs the lock as written, exit 0 either way — so with `false` or unset it installs where Composer refuses |
-| `bump-after-update` | Rewrites the constraints in composer.json after an update. ppkg never edits composer.json on update; `ppkg bump` is the separate command. Source-read, not measured |
-| `update-with-minimal-changes` | Keeps each package at its installed version where the constraints allow. ppkg has no minimal-changes mode, so an update here can move a package Composer would leave alone. Source-read, not measured |
 | `store-auths` | Read only on the prompt path. ppkg never prompts — a missing credential fails and names the host — so nothing is stored because there is nothing to store |
 | `use-parent-dir` | **Corrected:** `true` is NOT interactive. Composer silently walks up to a parent composer.json; only `"prompt"` asks. ppkg reads only the working directory, so a command run in a subdirectory fails with "No composer.json" where Composer acts on the parent project |
 | `github-expose-hostname` | Read only when Composer writes the GitHub token-creation note, where it adds the machine's hostname (`Util/GitHub.php`). ppkg has no token-creation flow |
@@ -590,6 +1735,63 @@ nowhere in `src/`. It is read (`manifest.zig`, `solver.zig`), a malformed one re
 project in Composer's own wording, and `test/parity/aliases/` compares what each tool's
 lock SAYS — packages, packages-dev, aliases, stability-flags — for both.
 
+**Closed 2026-12-27, and it was undeclared** ([R14](#r14--divergence-is-declared-in-the-readme-before-it-is-discovered)
+was not honoured here, which is the part worth recording). `install` read the lock and
+never opened the manifest, so it had no way to notice that the lock no longer answered
+it: a requirement added by hand, or a constraint widened after a merge, was installed
+AROUND. The lock's packages went in, the missing one did not, and the exit status said
+the build was sound. That is [R4](#r4--parsed-is-not-honoured) in its worst form on the
+one command CI runs, and the sentences for it already existed — `ppkg validate` has had
+`missingRequirements` since the validate work; `install` simply never called it.
+
+MEASURED 2026-12-27 against Composer 2.11.4, on a project locked to `psr/log 1.0.0`,
+then reproduced over two path repositories in `test/parity/install-lock/`:
+
+| what changed under the lock | `composer install` |
+|---|---|
+| `psr/container` added to `composer.json` by hand | `Warning: The lock file is not up to date…`, then `- Required package "psr/container" is not present in the lock file.`, exit **4** |
+| the `psr/log` constraint hand-edited to `^3.0` | `- Required package "psr/log" is in the lock file as "1.0.0" but that does not satisfy your constraint "^3.0".`, exit **4** |
+| the hash hand-corrected, the requirement still absent | the same refusal with **no warning at all**, exit **4** |
+| a `require-dev` entry absent from the lock, under `--no-dev` | the warning alone, exit **0** |
+| the same tree with the dev set | `- Required (in require-dev) package …`, exit **4** |
+| `minimum-stability` added — hash moved, every pin still answers | the warning alone, then `Nothing to install, update or remove`, exit **0** |
+| `--dry-run` over any of the refusing rows | still exit **4** |
+| `packages-dev` deleted from the lock | `The lock file does not contain require-dev information, run install with the --no-dev option or delete it and run composer update to generate a new lock file.`, exit **1** — thrown from `Locker.php:188` |
+| the same lock under `--no-dev`, and with no `require-dev` in the manifest | the same refusal, exit **1**, and on a fresh tree neither a package nor `vendor/autoload.php` is written |
+
+The last two rows cost a second pass. The first cut gated the `packages-dev` check on
+the dev set, on the reasonable-sounding theory that `--no-dev` has no business asking —
+and the suite caught it, because Composer refuses that lock under `--no-dev` too, and
+with no `require-dev` in the manifest at all. Its own advice there is to pass the flag
+that was just passed, and under `--no-dev` it does the install work before throwing. So
+the fault is a fact about the lock's SHAPE: refused up front here, which is the same
+verdict reached before a tree is written. Reporting it as a list of absent dev packages,
+which is what the obvious reading produces, names the packages and misses the fault.
+
+One wording decision came out of that measurement. Composer's sentence there advises
+`--no-dev`, and `--no-dev` does not work — it is the flag the same run already passed.
+`validate` keeps the full wording, because there it is compared against
+`composer validate`; `install` drops the half that cannot be acted on and keeps the half
+that can, which is to delete the lock and run `ppkg update`. This is the one message on
+the command where ppkg says less than Composer on purpose.
+
+The third row is the one that decided the implementation: the two checks are
+INDEPENDENT, so the missing-requirement check must not be gated on the content hash.
+Gating it would have made a lock that `composer update --lock` had refreshed — which
+rewrites the hash and nothing else, measured, leaving the requirement exactly as absent
+as it was — install silently. The hash answers "did the manifest move"; only the
+requirement check answers "can this lock build it".
+
+Exit **4** is Composer's `ERROR_LOCK_FILE_INVALID`. 1, 2 and 3 are already spoken for on
+this command by a general failure, a policy refusal and a failed pre-install hook, so
+there was a free code and it is Composer's. The check is read in `inspect.lockAnswers`
+and printed by `cli.zig`, because [R12](#r12--the-library-prints-nothing) keeps printing
+in the CLI and the answer is two lines of text for the caller to render.
+
+`install` with **no** lock at all is a separate and still-declared divergence: Composer
+resolves and writes one, and ppkg refuses with a sentence that names `ppkg update`. See
+[Part 5](#part-5--deliberate-divergences).
+
 ### 2.6 Events — 24
 
 **`ScriptEvents` (12)** — root-package commands. `scripts.zig` runs **all twelve**.
@@ -662,7 +1864,9 @@ covers and what it refuses.
 ### 2.8 Platform
 
 `php` `php-64bit` `php-debug` `php-zts` `php-ipv6` `hhvm` `ext-*` `lib-*`
-`composer-runtime-api` `composer-plugin-api` `composer`.
+`composer-runtime-api` `composer-plugin-api`. **Not `composer`** — see the row in
+[Part 5](#part-5--deliberate-divergences); this section claimed it until
+2026-12-24, when `show --platform` was implemented and the claim could be run.
 
 ✅ — `src/probe.php` is a port of Composer's whole `PlatformRepository` library switch,
 agreeing with `composer show --platform` on 31 libraries and with
@@ -849,7 +2053,7 @@ What is still owed, and is NOT measured: on the **block** path, `Advisories.igno
 appears to apply the severity, CVE and remote-id ignore rules to PARTIAL advisories,
 which Composer's `processAdvisories` does not — it is gated on an `instanceof` check for
 full advisories. That reading is from Composer's source only, with no harness row behind
-it, so under [R2](#r2--never-infer-a-php-semantic-from-an-api-shape) it is a suspicion
+it, so under [R2](#r2--never-infer-a-php-semantic-from-the-shape-of-its-api) it is a suspicion
 and not yet a finding. The audit path IS measured and does not have this problem.
 
 ### 2.14 The plugin API
@@ -1092,8 +2296,10 @@ lock's `source` URL.
 ### P4 — Resolution fidelity (band 3)
 
 Inline aliases (`as`) end-to-end — constraint, pool, lock `aliases`, `installed.php`;
-`COMPOSER_ROOT_VERSION`; `--minimal-changes` / `update-with-minimal-changes`;
-`--patch-only`; `allow-missing-requirements`; `--with`.
+`COMPOSER_ROOT_VERSION`; `allow-missing-requirements`. **Done 2026-12-24:**
+`--minimal-changes` / `COMPOSER_MINIMAL_CHANGES` / `update-with-minimal-changes`,
+`--patch-only`, `--with`, `--interactive` and `--bump-after-update` —
+`test/parity/update-group/`.
 
 ### P5 — The policy gate (band 3, security-relevant). ◐ 2026-12-12.
 
@@ -1321,14 +2527,39 @@ at the point of use ([R14](#r14--divergence-is-declared-in-the-readme-before-it-
 | **No `composer/composer` for plugins** | [2.14](#214-the-plugin-api). Plugins RUN, against a shim that holds a handle and no logic. The divergence is the shim's surface: a plugin reaching for a member it does not implement is refused BY NAME before it executes a line, where Composer would have run it. This row read "No plugin execution" until 2026-12-22; that stopped being true when §2.14 moved from ⛔ to ◐ |
 | **Metadata without the GitHub API** | `git ls-remote` + `raw.githubusercontent.com` answer the same questions with no quota. This is the 375.6s → 1.67s row and the reason the project exists |
 | **`exhausted` ≠ `unsatisfiable`** | A backtracking search that admits giving up is more honest than a SAT solver's "impossible" would be if this one claimed it |
+| **`ppkg zig`, a surface Composer has no counterpart to** | Added 2026-12-26. Zig's package manager has no registry, no constraint and no update, so `build.zig.zon` is a hand-written lock; this adds `ppkg.json` and `ppkg.lock` in front of it and GENERATES its `.dependencies`. Nothing here is measured against Composer — the right-hand side is the Zig toolchain — so it is declared rather than mapped. Its six actions — init, require, install, update, remove, list — are Composer's commands with Composer's partial semantics, which ARE measured; the model, the three Zig measurements it rests on and the rules it is held to are [Part 7](#part-7--the-zig-surface-which-is-not-parity-with-anything) |
+| **`install` with no lock refuses, where `composer install` resolves** | Recorded 2026-12-27, when the rest of this command's lock handling was brought to parity (see [2.5](#25-composerlock)). MEASURED the same day: `composer install` with no `composer.lock` prints `No composer.lock file present. Updating dependencies to latest instead of installing from lock file.`, resolves, writes one and exits 0. ppkg refuses with a sentence that names the command which does that — `creating a lock means resolving versions, which is \`ppkg update\`` — and exits 1. Composer's behaviour makes `install` two commands wearing one name, and the one it silently becomes is the one nobody meant to run in CI; this keeps `install` meaning the locked set, always. It is the one case where this command is STRICTER than Composer rather than equal to it, and a script that relied on the resolve needs `ppkg update` spelled out |
 | **`compat` as a first-class command** | Composer has no equivalent. A tool that does less must be able to say so **before** touching a file |
 | **`content-hash` as a command** | Composer exposes this only as a side effect |
 | **`lock --check`** | canonical-form check, no Composer equivalent |
 | **`resolve`** | resolution without installation |
+| **The audit summary names `composer audit`** | Not chosen so much as inherited, and recorded here 2026-12-23 because `install --audit` now reaches it. `advisory.zig` prints Composer's line verbatim — `Run "composer audit" for a full list of advisories.` — and `test/parity/audit/run.sh` asserts `plain` and `summary` stdout are **byte-identical** to Composer's, so the tool name is load-bearing. It also tells a ppkg user to run a tool they may not have, and the resolver's own report says `Run \`ppkg audit\`` instead, so the two paths contradict each other. Byte-identity and useful guidance cannot both hold; the choice is the maintainer's, and nothing was changed |
+| **A usage error exits 2, where Symfony exits 1** | Repo-wide, and recorded here 2026-12-24 because `check-platform-reqs` made it visible: an unknown option, a missing value or a bad subcommand exits 2 from every ppkg command, while Composer's Symfony console exits 1. The two codes carry more information than one, and a wrapper that distinguishes "you typed it wrong" from "the answer is no" wants them. The cost is a collision wherever Composer gives 2 its own meaning inside a command — `check-platform-reqs` returns 2 for an ABSENT requirement, so a 2 from it is now ambiguous. Composer's meaning wins inside the command; the usage code was left alone, because changing it would be a breaking change to every script that reads it. The choice is the maintainer's |
+| **The dependency tree is always drawn undecorated** | Recorded 2026-12-24 with the walker. Composer draws `├──`, `└──` and `│` when its output is a terminal and substitutes `|--`, `` `-- `` and `|` when it is not (`ShowCommand::writeTreeLine`). ppkg always emits the substituted form, because `report.zig` is a sink facade that deliberately cannot ask whether the host's stdout is a tty ([R12](#r12--the-library-prints-nothing)) — the host decides that, and a library that queried it would have an opinion about where its output goes. So a ppkg tree piped to a file matches Composer's byte for byte, and one on a terminal is the same drawing in ASCII |
+| **`why` and `prohibits` name `ppkg`, not `composer`** | `Package "acme/c" 1.0.0 is already installed! To find out why, run \`ppkg why acme/c\`` and the closing `Try calling \`ppkg require …\`` hint. The sentence is Composer's; the command word is ppkg's own, and `report.setProgram` respells it again for a host that embeds ppkg as a subcommand. It contradicts the audit summary row above, which keeps `composer audit` for byte-identity — the two were decided at different times and the inconsistency is real. `test/parity/deptree/run.sh` substitutes the word for the one row it appears in, and compares the rest of the line byte for byte |
+| **An empty `description` reads as an absent one** | `show --tree` is the only place Composer tells them apart: an ABSENT description ends the text line after the version and writes `"description": null`, where `"description": ""` ends the line in a space and writes `""`. ppkg's installed-package reader folds both to the empty string — every other report treats them alike — so the tree reads `""` as absent. The cost is two bytes on a package that declares an empty description and means it |
+| **`prohibits` has no remote lookup for the asked-for version** | Composer's `BaseDependencyCommand` falls back to the default repositories when the needle is not installed at the version asked about, and adds whatever it finds to the walk — which is how `composer prohibits psr/log 2.0` grows a node for 2.0's own unmet platform requirements. ppkg answers from the installed tree alone, so that node is absent. It is a smaller answer to the same question, never a different one, and it costs no network call on a command that is otherwise local |
+| **`update -i` prints the list and takes a number as well as a name** | Recorded 2026-12-24 with the update group. Composer's prompt is a Symfony autocompleter: it prints the same `  [acme/dep] 1.0.0 => 1.3.0` lines above the question and then tab-completes a name against them. There is no autocompleter here, so the lines are printed and an index is accepted alongside the name. No package name is a bare integer, so the two cannot collide |
+| **`update -i` cannot offer what no `composer` repository serves** | The version lookup behind the list is `declaredVersionsOf`, the same one `outdated` uses, so a package from an inline `package` entry, a `path`, an `artifact` or a `vcs` has no "latest" to compare against and cannot appear. Rather than implying those packages are current, the list says how many it could not check and that Composer would have offered them. Composer builds a `RepositorySet` over every repository and so offers all of them |
+| **`bump` does not follow a branch alias** | For a `dev-` locked package Composer reads `extra.branch-alias` and bumps to the aliased version; ppkg leaves the constraint alone. A branch has no numeric floor of its own, and the alias is a claim the package makes about itself rather than a version anything resolved |
 | **`self-update` reports, never overwrites** | the binary belongs to Homebrew, an installer or a build tree, each of which owns it |
 | **`archive` is project-only** | archiving a named dependency means resolving and downloading it — a different command wearing the same name |
 | **No bookkeeping file under `vendor/`** | what makes `composer install` report "Nothing to install" on a tree this built |
 | **No interactive prompt except `init`'s** | `init` asks Composer's questions, in Composer's order, and `-n` or a non-tty stdin takes every default — the same rule Symfony applies. Everything else is silent: a missing credential fails and names the host rather than asking, and `store-auths` and `use-parent-dir` are out for that reason |
+| **`show <package>`'s licence line is the SPDX IDENTIFIER** | Composer resolves it through `composer/spdx-licenses` to `MIT License (MIT) (OSI approved) https://spdx.org/licenses/MIT.html#licenseText`, and to a `{name, osi, url}` object in `--format json`. ppkg prints `MIT` — the fallback Composer itself takes for an identifier that table does not know. The table is 727 entries of SPDX list data under CC-BY-3.0, so vendoring it is an attribution decision and not only a size one; it is the maintainer's call. Pinned as a row of `test/parity/show-detail/`, which compares every other line byte for byte |
+| **ppkg emits no `composer` platform package** | The other two of that trio are compat CONSTANTS — `composer-runtime-api 2.2.2`, `composer-plugin-api 2.11.0` — and are emitted. `composer` is a claim about which Composer is running, and none is. So a project requiring `"composer": "^2.0"` resolves here and does not there. Whether to declare it at the compat version is the maintainer's call; §2.8 above no longer claims it. Pinned in `test/parity/show-detail/` |
+| **The first key added to an EMPTY JSON object is laid out differently** | Composer's `JsonManipulator` writes `"vendor-dir": "elsewhere"}` — the closing brace on the same line — where ppkg puts it on its own. Both are valid JSON and both tools read either. Pinned as three rows of `test/parity/project-config/` |
+| **`config --unset` removes an emptied block** | Unsetting the last key of `config` leaves `"config": {}` in Composer's file and nothing in ppkg's. Leaving an empty object behind is a diff for no reason; the two disagree only about that object. Pinned in `test/parity/project-config/` |
+| **The `autoload` section's heading order follows the file, the JSON section's too** | Both match Composer, but by carrying `manifest.Autoload.order` rather than by re-reading the block: a package that declares a key ppkg does not model would have its heading dropped, where Composer prints it empty |
+| **`-q` reaches the frame, not the machine-readable writers** | Recorded 2026-12-24 with the clustered short options, which is where it surfaced (`show -qN`). Composer's `-q` sets the IO to QUIET and silences stdout for every command measured — `show -N`, `show -f json`, `licenses -f json`, `outdated -f json`, `--version`, and (re-measured 2026-12-26) `list --format=json`, `list --raw` and `composer --version` — where ppkg silences its frame and lets each of those through. Composer is not uniform either (`config -q -l` prints its whole list), so the rule is "quiet means silent" with one exception, and ppkg has it the other way round. **The 2026-12-26 frame pass did NOT change this**, and the reason is worth stating: the pass added `report.undecorate`, which asks the host to stop DRAWING, and `-q` asks it to stop WRITING. Making `raw` obey `-q` is a one-line change in `app/term.zig`; what it costs is `ppkg config vendor-dir -q`, `ppkg --version -q` and `ppkg list --format=json -q` all printing nothing, which is Composer's behaviour and is a change to every value-returning command rather than to these two screens. **DECIDED 2026-12-26: kept.** A script that asks this tool for a value and silences its commentary is the case `-q` exists to serve here, and Composer silencing the answer along with the commentary is the part of its behaviour least worth copying. This row is now a settled divergence, not an open question. Pinned as two rows of `test/parity/short-options/` |
+| **An unknown option on a SCRIPT command is refused, not dropped** | Recorded 2026-12-24 with the script alias. Composer's `ScriptAliasCommand` calls `ignoreValidationErrors()`, so an option its definition does not carry (`--dev`, `--no-dev`, `args` is the whole of it) aborts the bind and silently discards every argument from it onwards. MEASURED: `composer echoer --filter=X y` prints `ARGC=0` and exits 0 — the script runs, having been told nothing, and nothing says so. That is exactly [R4](#r4--parsed-is-not-honoured)'s worst state, so it is not reproduced: ppkg exits 2 and names the spelling both tools read alike, `ppkg echoer -- --filter=X y`. The cost is a script invocation Composer tolerates and this refuses. Pinned as a row of `test/parity/script-alias/` |
+| **`help` with no argument is the command INDEX** | Recorded 2026-12-25, when per-command help landed. Composer's `help` describes the `help` command and `list` is the index; here they are one screen, so `ppkg help`, `--help`, `-h` and `list` all print it and `ppkg help <command>` prints one command. Composer's `list --raw`/`--short`/`--format` and `help --raw`/`--format` have no equivalent, because there is one shape of that screen — and since 2026-12-26 they are REFUSED by name rather than dropped (its own row below). A help table is also not Symfony's: Composer renders its own `Command` definitions, so its help cannot describe an option the parser lacks, where this is hand-written. That is why `test/parity/help-coverage/` probes all 557 pairs in both directions |
+| **An empty vendor tree answers `[]`, not `{"installed": []}`** | Recorded 2026-12-24. Composer's `ShowCommand` fills `$viewData[$type]` only for a type it HAS packages of, so with nothing installed `--format json` encodes an empty PHP array and prints `[]`; with one up-to-date package and `--outdated` it prints `{"installed": []}`. ppkg prints the object in both cases. `show -f json` on an empty tree already agrees; `outdated -f json` and `show -o -f json` do not |
+| **`list` and `help` take all four `--format` shapes, plus `--raw` and `--short`** | Recorded 2026-12-26 and revised three times the same day, as each piece landed; nothing on these two screens is refused any more except `--format=text`. All five options are real under Composer: MEASURED, `composer help show --format=json` prints that command's definition as JSON, `composer list --format=json` describes the whole application, and `-h` outranks a command's own options in either order, so `composer outdated --format=json -h` describes outdated rather than listing packages. See the three blocks above and `test/parity/help-json/`, `test/parity/help-xml-md/` and `test/parity/screen-commands/`. **The spelling of the default is Symfony's `txt`, not `show -f`'s `text`** — `composer list --format=text` exits 1 too, and this says which to use. What REMAINS different: Composer's `--raw` mangles the usage line of any command with a positional (`strip_tags` eats `<package>`), and this does not |
+| **Two positionals are `is_required: true` here and `false` in Composer's descriptor** | `completion <shell>` and `create-project <package>`, in all three shapes. In both ppkg's metadata is the more truthful: MEASURED, `composer completion` with no shell exits 2 all the same, so its own descriptor overstates what the command accepts. Pinned as two rows of `test/parity/help-json/` and four of `test/parity/help-xml-md/`, which sees each of them twice — once as XML's `is_required` and once as markdown's `Is required` |
+| **The markdown descriptor ends with a trailing newline; Composer's does not** | Symfony's `MarkdownDescriptor` writes no final newline, so `composer list --format=md` ends on a backtick. Every byte this tool prints leaves through `report.raw`, which terminates the line — so redirecting `ppkg list --format=md > doc.md` gives a file that ends as a text file should, and a markdown reader cannot tell the difference. One byte, declared rather than special-cased in the output frame |
+| **`commands` is in workflow order, not alphabetical** | Composer sorts its command list; `help.zig` is in the order a reader meets the commands — install, update, require, remove, then the read-only ones. Both descriptors keep that order in `commands`/`<commands>`, and both carry the SORTED list of every spelling as `namespaces[0].commands`, which is what a completion script reads. The markdown index is sorted too |
+| **A relative path resolves against `$PWD`, not `getcwd()`** | Recorded 2026-12-26, and deliberate: `util.absPath` takes the variable because a shell that followed a symlink into a tree reports the path the user WALKED, and an install recording the `getcwd` form writes an `install-path` into `installed.json` the user cannot recognise. Composer uses `Platform::getCwd()`. The cost is a caller that moves the process directory without moving the variable — Python's `subprocess(cwd=…)`, a Go or Node wrapper, a CI harness — for which every command acts on whatever `$PWD` still names, silently and with no error. `-d DIR` and `global` both set the variable alongside the process directory, so the tool is consistent with itself; an external launcher must set `PWD` too, or unset it, in which case the process directory is used. Measured the hard way: a harness spawned with `cwd=` alone had `ppkg archive` pack 840 MB of the repository it was launched from. Declared in the README |
 | **Library-first, silent by default** | `report.zig`. Composer's IO is not separable like this |
 | **Repository order within a kind, not across kinds** | the pool is assembled path → `package`/`artifact` → `vcs` → `composer`, where Composer uses one global declaration order. Visible only when two entries of different kinds publish the same package name. Declared in the README |
 | **A Composer 1 repository is REFUSED, not read as empty** | Composer still reads the `providers` / `providers-url` layout. This reads v2 only, and the alternative to refusing is looking every one of that repository's packages up on packagist instead — a lock that looks ordinary and points somewhere else. Recorded in `test/parity/repositories/` as the one expected divergence. **Its limit:** the layout is only visible in the served `packages.json`, so `compat` — which answers from the manifest without touching the network — does not report it. A project with a v1 satis passes `compat` and is refused by `resolve` |
@@ -1366,3 +2597,202 @@ A feature is not done until all seven hold:
 6. It adds **no dependency on Composer** to the binary or the test suite. ([R7](#r7--no-dependency-on-composer-at-build-time-or-at-run-time))
 7. The README and this document are updated in the same commit, and the Part 2 counts
    were **re-derived**, not edited. ([Part 4](#part-4--the-verification-harness))
+
+---
+
+## Part 7 — The Zig surface, which is not parity with anything
+
+`ppkg zig` is the one command in this tool that has no Composer counterpart to be
+measured against, so none of Part 6 applies to it and the rules it IS held to are
+worth stating.
+
+Zig ships a package manager. What it does not ship is the half Composer and npm
+exist for: there is no registry, no version constraint, and — as of Zig 0.17.1 —
+no command that updates a direct dependency. `build.zig.zon` is a lock file whose
+author is a person: every entry carries an exact url and an exact hash, and
+"move to the newest 0.1.x" means reading a repository's tags by hand and then
+running `zig fetch --save` with the answer.
+
+So the model is Composer's, with the files renamed:
+
+| File | Composer's equivalent | Who writes it |
+|---|---|---|
+| `ppkg.json` | `composer.json` | the author |
+| `ppkg.lock` | `composer.lock` | ppkg |
+| `build.zig.zon` → `.dependencies` | `vendor/composer/installed.php` | ppkg |
+| `ppkg_deps.zig` | `vendor/autoload.php` | ppkg |
+
+The last row is the one that makes a range into an import. `ppkg_deps.zig` is a
+generated `addAll(b, module, .{ .target, .optimize })` carrying one `addImport`
+per dependency, so `build.zig` names it once and never names a package again —
+exactly what `vendor/autoload.php` is for, and generated for the same reason:
+the alternative is a second list of the same packages, kept in step by hand.
+
+### What ppkg owns, and what it must not touch
+
+**`.dependencies`, and nothing else.** `build.zig.zon` is parsed with Zig's own
+`std.zig.Ast` and that one node is replaced through `Ast.Render.Fixups`, so
+`.fingerprint`, `.name`, `.version`, `.paths`, `.minimum_zig_version` and every
+comment survive byte for byte. `.fingerprint` is the reason it has to be surgery
+rather than a rewrite: it is unique per project, and regenerating it would make
+the package a different package to every tool that has already fetched it.
+
+### The three measurements the design rests on
+
+Taken against Zig 0.17.1 and `zig fetch` itself, in keeping with
+[R1](#r1--a-claim-about-composer-is-checked-against-composer-or-it-is-not-made) —
+the rule is about not asserting what a tool does, and the tool here is the Zig
+toolchain:
+
+1. **`build.zig.zon`'s parser ignores unknown fields, deliberately**, at the top
+   level and inside each dependency entry — its own source says so, "so that we
+   can add fields in future zig versions without breaking older zig versions".
+   Measured: `zig build` on a manifest carrying a `.ppkg` field exits 0.
+2. **`zig fetch --save` preserves sibling fields.** When the dependency already
+   exists it replaces only the `url` and `hash` nodes, by the same fixups
+   mechanism. So the two tools can be used on one project, in either order.
+3. **The pins agree byte for byte.** `ppkg zig require
+   AlfaCode-Team/hkm-string` and a hand-run `zig fetch --save
+   git+https://github.com/AlfaCode-Team/hkm-string?ref=v0.1.0#<sha>` write the
+   same url and the same hash. This is not a reimplementation of the hash:
+   `zig fetch` computes it, because a second implementation of a digest is wrong
+   the first time either side changes. The package key is READ from the hash,
+   whose format `Package.Hash.init` fixes as `name-semver-hashplus` with a
+   44-character tail — read from both ends, so a prerelease in the version
+   survives.
+
+### The rules it is held to
+
+- **A dependency is never silently dropped.** An entry in `build.zig.zon` that
+  `ppkg.json` does not name was put there by hand or by `zig fetch --save`;
+  regenerating the node would delete it. `install` refuses, NAMES it, and writes
+  nothing. `--prune` is how a person says yes. This is
+  [R3](#r3--silence-is-the-enemy-implement-warn-or-block--never-ignore) with the
+  file reversed: the silence that matters is ppkg's, about someone else's edit.
+- **Nothing is parsed and not honoured**
+  ([R4](#r4--parsed-is-not-honoured)). `lazy` was the live example: the lock
+  carried the field and the hook honoured it, and no key in `ppkg.json` could set
+  it — so a lock edited by hand said one thing and the next resolve quietly said
+  another. `"lazy": ["owner/repo"]` closed it, and it is part of the
+  content-hash, so marking a dependency lazy invalidates the lock the way a
+  constraint change does. So was the `zig` requirement: `"require": { "zig":
+  "^0.17" }` parsed, dropped from the fetch list — correctly — and then checked
+  by nothing. It is now checked against `zig version` before the first
+  `git ls-remote`, in `constraint.zig`'s algebra, which is Composer's and is also
+  what a Zig user means by `^0.17` on a 0.x release. MEASURED: that parser
+  REFUSES `0.18.0-dev.1234+abcdef12` and `0.18.0-dev.1234`, because a `-dev`
+  suffix in Composer's grammar carries no numeric component, so a nightly is
+  trimmed to the prerelease `0.18.0-dev` — accepted by `^0.18` and
+  `>=0.17 <0.19`, refused by `^0.17`. Reading an unparseable version as
+  satisfying anything would have been the same defect wearing a check.
+- **A refusal is a sentence.** `ppkg stopped: LsRemoteFailed` reached the screen
+  during development and passed every other check the suite made; the suite now
+  greps each refusal for an error NAME and fails the row if one is there.
+- **The lock IS the install.** `ppkg zig install` reads `ppkg.lock`, writes the
+  other two files, and resolves nothing: a requirement the lock does not answer
+  stops it. MEASURED 2026-12-27 against Composer 2.11.4, which is where the rule
+  and both of its wordings come from, on a project locked to `psr/log 1.0.0`:
+
+  | what changed under the lock | what `composer install` did |
+  |---|---|
+  | `psr/container` added to `composer.json` by hand | `Warning: The lock file is not up to date…`, then `- Required package "psr/container" is not present in the lock file.`, exit **4** |
+  | the `psr/log` constraint hand-edited to `^3.0` | `- Required package "psr/log" is in the lock file as "1.0.0" but that does not satisfy your constraint "^3.0".`, exit **4** |
+  | `minimum-stability` added — the content hash moved, every locked version still answered | the warning alone, then `Nothing to install, update or remove`, exit **0** |
+  | `composer.lock` deleted | `No composer.lock file present. Updating dependencies to latest instead`, resolves, writes one, exit **0** |
+
+  All four are reproduced, with the same two sentences in ppkg's file names and
+  one more line naming the way out, because a reader told only that the lock is
+  out of date still has to go and find which requirement. This was the last
+  divergence declared on this surface and it is now closed: an earlier
+  `ppkg zig install` resolved the requirement the lock lacked and exited 0, which
+  left a reproducibility hole — `install` is the command CI runs, and an install
+  that fetches what the lock never pinned is doing `update`'s job, which made
+  `--frozen-lockfile` carry a guarantee `install` should carry itself.
+
+  Three details are ppkg's, and deliberate. The exit status is **1**, not
+  Composer's 4: every other `ppkg zig` refusal exits 1, `ppkg zig` is not a
+  Composer command, and a script should not have to learn a second code for one
+  condition. The refusal is checked BEFORE `--frozen-lockfile`, because when both
+  would refuse only this one can say which requirement and why. And it bites only
+  once a lock EXISTS — Composer's own condition, and the alternative is refusing
+  a fresh checkout of a project whose lock was never committed, with no way
+  forward but a command nobody mentioned.
+
+  `--frozen-lockfile` is still stronger, and still the flag for CI: it refuses a
+  moved content hash and a missing lock as well, where a plain install rewrites
+  the first and writes the second.
+
+  The decision is per requirement and in ONE place, `answerFromLock`, because
+  `install` prints what it decides: "the lock has no entry", "the entry is outside
+  the range", "the entry's hash says nothing" and "the range does not parse" are
+  four different things to fix, and a boolean that collapsed them would have made
+  the refusal name the file instead of the fault.
+- **Every operation is partial**, which is Composer's default and not an option
+  there either. MEASURED 2026-12-26 against Composer 2.11.4, on a project locked
+  at its floor with `--prefer-lowest`:
+
+  | argv | what Composer did |
+  |---|---|
+  | `composer require psr/simple-cache ^1.0` | `Lock file operations: 1 install, 0 updates, 0 removals` — `psr/log` and `psr/container` stayed at 1.0.0 though 1.1.x satisfied both ranges |
+  | `composer update psr/log` | `0 installs, 1 update, 0 removals` — `psr/log` 1.0.0 ⇒ 1.1.4, `psr/container` untouched at 1.0.0 |
+  | `composer remove psr/simple-cache` | `0 installs, 0 updates, 1 removal` |
+  | `composer remove acme/nope` | `acme/nope is not required in your composer.json and has not been removed`, exit **0** |
+  | `composer update acme/nope` | `Package "acme/nope" listed for update is not locked.`, `Nothing to modify in lock file`, exit **0** |
+
+  The first row is the one that was WRONG here: `ppkg zig require` ran with
+  `update = true` and re-resolved every requirement in the project, so adding one
+  dependency could move the rest. Resolution is now decided per requirement —
+  named by the caller, absent from the lock, or holding a pin that no longer
+  satisfies the range — and that last test is what the `content-hash` cannot
+  make. A matching hash says the manifest has not changed since the lock was
+  written; it says nothing about whether the pin ever answered THAT requirement,
+  and a hand-edited constraint moves the hash and nothing else. Reading the hash
+  alone left only two bad answers: re-resolve the whole project over one edited
+  line, or keep serving a version the manifest has ruled out. A name nobody
+  requires is reported and ignored, as above, and is NOT promoted to a full
+  update — that would turn a typo into a bump of everything.
+- **`init` adopts; it does not overwrite.** MEASURED 2026-12-26, `composer init
+  --no-interaction --name=probe/a` over a `composer.json` requiring two packages
+  left `"require": {}` behind and exited 0. `ppkg init` copies that for PHP, and
+  `config.zig` says why: a script written against `composer init` has to behave
+  the same, and its `--force` is accepted and inert for the same reason. `ppkg
+  zig init` does NOT copy it. No script was ever written against a `composer
+  init` for Zig, so there is no compatibility to preserve, and describing a
+  project that already exists is the command's entire purpose — losing the
+  manifest would be data loss bought with nothing. An existing `ppkg.json` keeps
+  every line, and a requirement already in it keeps the constraint its author
+  wrote. Adoption reads `owner/repo` and the tag out of the pinned url and the
+  version out of the package hash, so it needs no network; a `.dependencies`
+  entry it cannot name that way stops the whole adoption, by name and with the
+  reason, because adopting half a project leaves the rest for the next `install`
+  to refuse — the same failure one step later.
+- **`zig` must be on PATH** (`$ZIG` overrides). That is a dependency on the
+  toolchain, not on Composer, so [R7](#r7--no-dependency-on-composer-at-build-time-or-at-run-time)
+  is untouched; and the alternative is reimplementing a digest.
+
+### What it does not do yet
+
+A path dependency is not resolved: `ppkg.json` names published repositories
+only, a `.path` entry already in `build.zig.zon` is reported as unmanaged rather
+than rewritten — which is the refusal above, doing its job — and `init` refuses
+to adopt one. Neither is a package hosted anywhere but GitHub, because
+`owner/repo` is a GitHub spelling and naming a Codeberg package that way would
+resolve to the wrong repository.
+
+One claim this suite cannot make end to end: that a partial update leaves a
+SIBLING package where it was needs two real packages, and the only Zig package
+this suite fetches is one. The two candidates checked on 2026-12-27 both failed
+for reasons worth recording — `Hejsil/zig-clap` at `v0.4.0` predates
+`build.zig.zon` entirely, so `zig fetch` prints a bare `N-V-…` hash with no name
+or version in it, and at `0.9.1` it fails outright under Zig 0.17.1 because
+`.name` is a string where the toolchain now wants an enum literal; and
+`AlfaCode-Team/hkm-ppkg` takes ~80 s a fetch, which is most of a minute added to
+every run. So the decision itself is pinned by a unit test over `mustResolve`,
+and the suite pins the half it can observe with one package: an update naming
+something else resolves NOTHING.
+There is no transitive resolution either; Zig fetches a dependency's own
+`build.zig.zon` itself, so what ppkg manages is the ROOT's direct dependencies,
+and a conflict between two packages' choices is Zig's to have an opinion about,
+not this tool's.
+
+Pinned by `test/parity/zig-project/run.sh`, 119 rows.

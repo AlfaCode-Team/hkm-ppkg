@@ -1222,6 +1222,33 @@ pub const Options = struct {
     /// content-hash goes stale and every later command warns about it. This
     /// pins everything and rewrites the file.
     lock_only: bool = false,
+    /// `--with vendor/name:^2.0`, and the `vendor/name:^2.0` form of the
+    /// packages argument: a constraint that applies to THIS RUN only.
+    ///
+    /// Held as written, not parsed: the name may be a pattern (`acme/*`),
+    /// which expands over the root requirements, and the subset check that
+    /// follows quotes both the constraint and the pattern back.
+    with: []const TemporaryRequest = &.{},
+    /// `--patch-only` — every non-dev locked package is additionally held to
+    /// `~X.Y.Z` of the version it is at.
+    patch_only: bool = false,
+    /// Filled with the names the lock gained or moved, when a caller asks.
+    ///
+    /// `--bump-after-update` bumps exactly those: Composer collects them from
+    /// the lock transaction's Install and Update operations (removals are not
+    /// collected — a package that left has no constraint left to raise). An
+    /// out-parameter rather than a return value because `command` already
+    /// returns an exit code, and because a dry run must report the same set
+    /// without writing anything.
+    changed_out: ?*std.ArrayList(Changed) = null,
+    /// `--minimal-changes` (`-m`), `COMPOSER_MINIMAL_CHANGES=1` or
+    /// `config.update-with-minimal-changes`: keep every package the lock
+    /// already holds where it is, unless the resolution cannot.
+    ///
+    /// Not a pin. A package that cannot stay still moves — which is what makes
+    /// this usable after a manifest edit, and what makes it do nothing at all
+    /// when there is no edit and no package named.
+    minimal_changes: bool = false,
     /// `--prefer-lowest` — take the floor of every constraint.
     prefer_lowest: bool = false,
     /// `--prefer-stable` on the command line, overriding the manifest.
@@ -1233,6 +1260,151 @@ pub const Options = struct {
     /// the first three.
     policy: policy.Flags = .{},
 };
+
+/// A package the lock gained or moved, with the version it moved TO.
+///
+/// The version matters for `--dry-run`: no lock is written then, so `bump`
+/// cannot read the new versions back off disk and has to be handed them.
+pub const Changed = struct {
+    name: []const u8,
+    version: []const u8,
+};
+
+/// One `--with` entry, as the operator wrote it.
+pub const TemporaryRequest = struct {
+    /// A package name, or a pattern containing `*`.
+    name: []const u8,
+    /// The constraint text.
+    constraint: []const u8,
+};
+
+/// Turn the `--with` requests and `--patch-only` into the pool filter the
+/// solver applies, refusing the run when one of them contradicts the manifest.
+///
+/// Composer does this in `UpdateCommand` before it loads a repository
+/// (UpdateCommand.php:170-217), and the order matters: a `--with` that cannot
+/// intersect the root requirement is reported against the MANIFEST, with the
+/// `require` command named as the way to change it for good. Doing it after
+/// resolution would instead report "nothing satisfies ^1.0", which sends the
+/// reader looking for a release rather than at the flag they typed.
+fn temporaryConstraints(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    root_dir: []const u8,
+    root: manifest.Manifest,
+    opts: Options,
+) !?[]const solver.Temporary {
+    var out: std.ArrayList(solver.Temporary) = .empty;
+
+    // `array_merge(getRequires(), getDevRequires())` — a dev requirement is
+    // checked exactly like a production one.
+    var root_reqs: std.ArrayList(manifest.Dep) = .empty;
+    try root_reqs.appendSlice(allocator, root.require);
+    try root_reqs.appendSlice(allocator, root.require_dev);
+
+    for (opts.with) |req| {
+        const lower = try std.ascii.allocLowerString(allocator, req.name);
+        const parsed = constraint.parse(allocator, req.constraint) catch {
+            prompt.err(try std.fmt.allocPrint(
+                allocator,
+                "Could not parse version constraint {s}: Invalid version string \"{s}\"",
+                .{ req.constraint, req.constraint },
+            ));
+            return null;
+        };
+
+        if (std.mem.indexOfScalar(u8, lower, '*') != null) {
+            for (root_reqs.items) |dep| {
+                if (!nameMatches(lower, dep.name)) continue;
+                try out.append(allocator, .{ .name = dep.name, .allows = parsed });
+                if (!try intersects(allocator, parsed, dep.constraint)) {
+                    prompt.err(try std.fmt.allocPrint(
+                        allocator,
+                        "The temporary constraint \"{s}\" for \"{s}\" matching \"{s}\" must be a subset of the constraint in your composer.json ({s})",
+                        .{ req.constraint, lower, dep.name, dep.constraint },
+                    ));
+                    return null;
+                }
+            }
+            continue;
+        }
+
+        try out.append(allocator, .{ .name = lower, .allows = parsed });
+        for (root_reqs.items) |dep| {
+            if (!std.ascii.eqlIgnoreCase(dep.name, lower)) continue;
+            if (try intersects(allocator, parsed, dep.constraint)) break;
+            prompt.err(try std.fmt.allocPrint(
+                allocator,
+                "The temporary constraint \"{s}\" for \"{s}\" must be a subset of the constraint in your composer.json ({s})",
+                .{ req.constraint, lower, dep.constraint },
+            ));
+            // On stdout, where Composer puts it: it is the instruction, not the
+            // diagnosis.
+            prompt.plain(try std.fmt.allocPrint(
+                allocator,
+                "Run `ppkg require {s}` or `ppkg require {s}:{s}` instead to replace the constraint",
+                .{ lower, lower, req.constraint },
+            ));
+            return null;
+        }
+    }
+
+    if (opts.patch_only) {
+        const lock = lockfile.read(allocator, io, env, root_dir) catch {
+            prompt.err("patch-only can only be used with a lock file present");
+            return null;
+        };
+        for (try lock.selected(allocator, true)) |pkg| {
+            // `$package->isDev()`: a dev version has no patch line to hold.
+            if (std.mem.startsWith(u8, pkg.version, "dev-")) continue;
+            if (std.mem.endsWith(u8, pkg.version, "-dev")) continue;
+
+            const line = patchLine(pkg.version) orelse continue;
+            const tilde = try std.fmt.allocPrint(allocator, "~{s}", .{line});
+            const parsed = constraint.parse(allocator, tilde) catch continue;
+
+            // A `--with` for the same package is AND-ed with this, not
+            // replaced: `--with acme/lib:1.1.* --patch-only` must honour both.
+            var merged = false;
+            for (out.items) |*t| {
+                if (!std.ascii.eqlIgnoreCase(t.name, pkg.name)) continue;
+                t.allows = try constraint.combineConstraints(allocator, &.{ t.allows, parsed }, true);
+                merged = true;
+                break;
+            }
+            if (!merged) try out.append(allocator, .{ .name = pkg.name, .allows = parsed });
+        }
+    }
+
+    const slice: []const solver.Temporary = try out.toOwnedSlice(allocator);
+    return slice;
+}
+
+/// `Intervals::haveIntersections` over a constraint and a manifest's text.
+fn intersects(allocator: std.mem.Allocator, want: constraint.Constraint, text: []const u8) !bool {
+    const theirs = constraint.parse(allocator, text) catch return true;
+    return constraint.haveIntersections(allocator, want, theirs) catch true;
+}
+
+/// `{^(\d+\.\d+\.\d+)}` over a version: the `X.Y.Z` a `--patch-only` run
+/// holds the package to. Null when the version does not start with three
+/// numeric components, which is Composer's `continue`.
+fn patchLine(version: []const u8) ?[]const u8 {
+    const v = std.mem.trimStart(u8, version, "v");
+    var seen: usize = 0;
+    var i: usize = 0;
+    while (seen < 3) : (seen += 1) {
+        const start = i;
+        while (i < v.len and std.ascii.isDigit(v[i])) i += 1;
+        if (i == start) return null;
+        if (seen < 2) {
+            if (i >= v.len or v[i] != '.') return null;
+            i += 1;
+        }
+    }
+    return v[0..i];
+}
 
 /// The packages a partial update must NOT move.
 ///
@@ -1277,6 +1449,27 @@ fn computePins(
         }
         if (opts.with_dependencies or opts.with_all_dependencies) {
             try expandDependencies(allocator, lock, root, opts, &free);
+            // The walk starts from the LOCK, so a listed package the lock does
+            // not hold — the usual case for `require`, where the package is
+            // being ADDED — contributes nothing to expand from, and the flag
+            // frees less than Composer's would. Composer builds its allow-list
+            // from the RESOLVED graph; `computePins` runs before `warmGraph`,
+            // so no metadata for the new package exists here yet.
+            //
+            // MEASURED: on a tree locking psr/log 1.0.2 under `^1.0`,
+            // `composer require monolog/monolog:^2.0 -W` moves psr/log to
+            // 1.1.4 (reachable from monolog) and leaves an unreachable
+            // guzzlehttp/promises at 1.5.0. This package leaves both. Said out
+            // loud rather than left as a quiet difference in what moved.
+            for (opts.only) |pattern| {
+                if (std.mem.indexOfScalar(u8, pattern, '*') != null) continue;
+                if (findLocked(lock, pattern) != null) continue;
+                prompt.warn(try std.fmt.allocPrint(
+                    allocator,
+                    "{s} is not in the lock yet, so --with-dependencies cannot widen the update through it. Its own dependencies will be resolved, but packages already locked that only it reaches stay pinned. Composer would allow those to move.",
+                    .{pattern},
+                ));
+            }
         }
     }
 
@@ -1286,6 +1479,21 @@ fn computePins(
         try pins.append(allocator, .{ .name = p.name, .version = p.version });
     }
     return pins.toOwnedSlice(allocator);
+}
+
+/// Every package the lock holds, as a pin list. For `--minimal-changes` with
+/// no allow-list, where `computePins` deliberately returns nothing.
+fn lockedVersions(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    root_dir: []const u8,
+) ![]const solver.Pin {
+    const lock = lockfile.read(allocator, io, env, root_dir) catch return &.{};
+    var out: std.ArrayList(solver.Pin) = .empty;
+    for (lock.packages) |p| try out.append(allocator, .{ .name = p.name, .version = p.version });
+    const slice: []const solver.Pin = try out.toOwnedSlice(allocator);
+    return slice;
 }
 
 /// Walk `require` from the already-free packages, freeing what they reach.
@@ -1383,6 +1591,12 @@ pub fn command(
     // somewhere else.
     if (try reportCompat(allocator, io, env, root_dir, root, opts.ignore_unsupported)) |code| return code;
 
+    // `--with` and `--patch-only`, checked against the manifest before a single
+    // request goes out — a contradiction between the flag and composer.json is
+    // the operator's typo, and reporting it after a minute of metadata requests
+    // helps nobody.
+    const temporary = (try temporaryConstraints(allocator, io, env, root_dir, root, opts)) orelse return 1;
+
     // `pre-update-cmd` fires before any metadata is fetched, so a project can
     // refuse an update it is not ready for — which a hook running afterwards
     // could not do.
@@ -1420,6 +1634,19 @@ pub fn command(
     // so a partial update with no lock fails immediately rather than after a
     // minute of metadata requests.
     const pins = try computePins(allocator, io, env, root_dir, root, opts);
+
+    // `--minimal-changes`: the locked version of everything OUTSIDE the update
+    // allow-list is preferred. With no allow-list that is every locked package
+    // — which is the case the flag is for, since a partial update already
+    // holds the rest still. `cfg` is consulted because Composer ORs the flag
+    // with `config.update-with-minimal-changes` (UpdateCommand.php:268).
+    const minimal = opts.minimal_changes or cfg.flag("update-with-minimal-changes", false);
+    const preferred: []const solver.Pin = if (!minimal)
+        &.{}
+    else if (!opts.lock_only and opts.only.len == 0 and !opts.root_reqs_only)
+        try lockedVersions(allocator, io, env, root_dir)
+    else
+        pins;
     if (pins.len > 0) {
         prompt.item("held at the lock", try std.fmt.allocPrint(
             allocator,
@@ -1697,7 +1924,12 @@ pub fn command(
         return 1;
     }
 
-    if (gate.blocksAnything()) {
+    // `needsAdvisories` as well as `blocksAnything`: `loadAdvisories` below
+    // reads `remote.policy_doc`, which only this call fills, so skipping it
+    // leaves every repository looking like one that publishes no advisories.
+    // That is how `--no-blocking` came to silence the audit report as well as
+    // the gate — the data it reports on was never fetched.
+    if (gate.blocksAnything() or gate.needsAdvisories()) {
         project.loadRepoPolicies(allocator, gate) catch |e| switch (e) {
             error.PolicyUndecidable => {
                 prompt.blank();
@@ -1774,6 +2006,8 @@ pub fn command(
         .with_dev = need_dev,
         .prefer_lowest = opts.prefer_lowest,
         .pins = pins,
+        .preferred = preferred,
+        .temporary = temporary,
         .root_aliases = solver_aliases,
         .stability_flags = flags,
     });
@@ -2044,7 +2278,13 @@ fn reportAudit(
             );
         }
         if (!first_pkg) try out.append(allocator, ']');
-        try out.appendSlice(allocator, "}}");
+        // The three sibling keys Composer always emits, and that `ppkg audit
+        // --format=json` already emits. They are empty here because the
+        // resolver reports advisories only; a consumer that reads
+        // `.abandoned` must not have to care which command produced the
+        // document. Without them `update --audit-format=json` disagreed with
+        // Composer AND with this package's own audit command.
+        try out.appendSlice(allocator, "},\"abandoned\":[],\"filter\":[],\"cooldown\":[]}");
         prompt.raw(out.items);
         return;
     }
@@ -2445,18 +2685,41 @@ fn writeLock(
 
     const rendered = try lockwrite.render(allocator, data);
 
+    const lock_path = try rootfile.lockPath(allocator, env, root_dir);
+    const existing = Dir.cwd().readFileAlloc(io, lock_path, allocator, .limited(64 * 1024 * 1024)) catch "";
+
+    if (opts.changed_out) |out| {
+        try collectChanged(allocator, io, env, root_dir, prod.items, if (opts.dev) dev.items else null, out);
+    }
+    const unchanged = existing.len > 0 and std.mem.eql(u8, existing, rendered);
+
+    // Composer's note on a `--minimal-changes` run that changed nothing
+    // (Installer.php:593): the flag restricts what an update may MOVE, so with
+    // no package arguments and a lock already in step with the manifest there
+    // is nothing for it to restrict, and the operator probably meant to name a
+    // package.
+    //
+    // The test is Composer's own — no lock operations AND the locker is fresh
+    // — and NOT byte-identity of the rendered file. A lock written by Composer
+    // differs from this package's rendering in whitespace and key order while
+    // holding exactly the same versions, and judging by bytes would withhold
+    // the note on every such project, which is most of them.
+    if ((opts.minimal_changes or cfg.flag("update-with-minimal-changes", false)) and
+        opts.only.len == 0 and
+        sameVersions(allocator, io, env, root_dir, hash, prod.items, if (opts.dev) dev.items else null))
+    {
+        prompt.warn("The --minimal-changes option should be used with package arguments or after modifying composer.json requirements, otherwise it will likely not yield any dependency changes.");
+    }
+
     prompt.item("packages", try std.fmt.allocPrint(allocator, "{d}", .{prod.items.len}));
     if (opts.dev) {
         prompt.item("packages-dev", try std.fmt.allocPrint(allocator, "{d}", .{dev.items.len}));
     }
     prompt.item("content-hash", hash);
 
-    const lock_path = try rootfile.lockPath(allocator, env, root_dir);
-
     if (opts.dry_run) {
-        const existing = Dir.cwd().readFileAlloc(io, lock_path, allocator, .limited(64 * 1024 * 1024)) catch "";
         prompt.blank();
-        if (existing.len > 0 and std.mem.eql(u8, existing, rendered)) {
+        if (unchanged) {
             prompt.ok(try std.fmt.allocPrint(allocator, "{s} is already exactly this.", .{lname}));
         } else if (existing.len == 0) {
             prompt.note(try std.fmt.allocPrint(
@@ -2498,6 +2761,78 @@ fn writeLock(
     prompt.note("Run `ppkg install` to bring vendor/ in line with it.");
     prompt.outro(try std.fmt.allocPrint(allocator, "{d} bytes", .{rendered.len}));
     return 0;
+}
+
+/// The packages this resolution ADDS to the lock or MOVES in it, by name.
+///
+/// Composer's `InstallOperation` and `UpdateOperation` names from the lock
+/// transaction. A package only in the OLD lock is a removal and is not
+/// collected: `bump` would have nothing to raise for it.
+fn collectChanged(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    root_dir: []const u8,
+    prod: []const lockwrite.Package,
+    dev: ?[]const lockwrite.Package,
+    out: *std.ArrayList(Changed),
+) !void {
+    const before = lockfile.read(allocator, io, env, root_dir) catch null;
+
+    for ([_][]const lockwrite.Package{ prod, dev orelse &.{} }) |list| {
+        for (list) |e| {
+            var same = false;
+            if (before) |lock| {
+                for (lock.packages) |held| {
+                    if (!std.ascii.eqlIgnoreCase(held.name, e.name)) continue;
+                    same = std.mem.eql(u8, held.version, e.version);
+                    break;
+                }
+            }
+            if (!same) try out.append(allocator, .{ .name = e.name, .version = e.version });
+        }
+    }
+}
+
+/// Would writing this resolution leave the lock holding exactly what it holds
+/// now, with its content-hash already in step with the manifest?
+///
+/// Composer's `!$lockTransaction->getOperations() && $locker->isFresh()`. Both
+/// halves matter: a stale hash means the manifest moved even when no version
+/// did, and that IS a change the flag could be responsible for.
+fn sameVersions(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    root_dir: []const u8,
+    hash: []const u8,
+    prod: []const lockwrite.Package,
+    dev: ?[]const lockwrite.Package,
+) bool {
+    const lock = lockfile.read(allocator, io, env, root_dir) catch return false;
+    if (!std.mem.eql(u8, lock.content_hash, hash)) return false;
+
+    var count: usize = prod.len;
+    if (dev) |d| count += d.len;
+    if (lock.packages.len != count) return false;
+
+    for (lock.packages) |held| {
+        var found = false;
+        for (prod) |e| {
+            if (std.ascii.eqlIgnoreCase(e.name, held.name)) {
+                found = std.mem.eql(u8, e.version, held.version);
+                break;
+            }
+        }
+        if (!found) if (dev) |d| for (d) |e| {
+            if (std.ascii.eqlIgnoreCase(e.name, held.name)) {
+                found = std.mem.eql(u8, e.version, held.version);
+                break;
+            }
+        };
+        if (!found) return false;
+    }
+    return true;
 }
 
 /// Every package reachable from a set of root requirements, over the SOLVED
@@ -2872,6 +3207,241 @@ fn warmGraph(
     }
 
     return .{ .fetched = fetched, .waves = waves, .names = seen.items };
+}
+
+// ── the interactive selector ──────────────────────────────────────────────────
+
+/// What `--interactive` came back with.
+pub const Interactive = union(enum) {
+    /// The package names the operator chose.
+    selected: []const []const u8,
+    /// Composer throws here, so the caller prints this and exits 1.
+    refused: []const u8,
+};
+
+/// `UpdateCommand::getPackagesInteractively` — ask which of the packages that
+/// CAN move should move, and answer with the allow-list for a partial update.
+///
+/// Composer's own prompt is a Symfony autocompleter: it prints the question and
+/// nothing else, and the operator tab-completes a package name against a hidden
+/// list. There is no autocompleter here, so the list is PRINTED and the answer
+/// may also be given by number. Declared divergence — the alternative is a
+/// prompt with no way to discover what it accepts.
+pub fn interactiveSelection(
+    allocator: std.mem.Allocator,
+    io: Io,
+    env: *EnvMap,
+    root_dir: []const u8,
+    filter: []const []const u8,
+    php_bin: []const u8,
+) !Interactive {
+    if (!prompt.isInteractive()) {
+        return .{ .refused = "--interactive cannot be used in non-interactive terminals." };
+    }
+
+    const root = (try manifest.readRoot(allocator, io, env, root_dir)) orelse manifest.Manifest{};
+    const cache_dir = try fetch.cacheRoot(allocator, env, root_dir);
+    const floor = constraint.stabilityFromName(root.minimum_stability);
+    const flags = try stabilityFlagList(allocator, root);
+    const plat: platform_mod.Platform = if (php_bin.len == 0)
+        platform_mod.Platform.empty
+    else
+        platform_mod.detect(allocator, io, env, php_bin, root.config_platform) catch
+            platform_mod.Platform.empty;
+
+    // The lock when there is one, the installed tree when there is not — the
+    // same two sources Composer reads, in the same order.
+    const Row = struct { name: []const u8, current: []const u8, latest: []const u8 };
+    var rows: std.ArrayList(Row) = .empty;
+    var unchecked: usize = 0;
+
+    var held: std.ArrayList(solver.Pin) = .empty;
+    if (lockfile.read(allocator, io, env, root_dir)) |lock| {
+        for (try lock.selected(allocator, true)) |p| {
+            try held.append(allocator, .{ .name = p.name, .version = p.version });
+        }
+    } else |_| {
+        const lay = try layout.resolve(allocator, env, root_dir, root);
+        const installed = manifest.readInstalled(allocator, io, lay.vendor) catch &.{};
+        for (installed) |m| try held.append(allocator, .{ .name = m.name, .version = m.version });
+    }
+
+    prompt.note("Loading packages that can be updated...");
+
+    for (held.items) |p| {
+        if (filter.len > 0) {
+            var matched = false;
+            for (filter) |pattern| {
+                if (nameMatches(pattern, p.name)) matched = true;
+            }
+            if (!matched) continue;
+        }
+
+        const current = constraint.parseVersion(p.version) orelse {
+            unchecked += 1;
+            continue;
+        };
+        const candidates = declaredVersionsOf(allocator, io, root, cache_dir, p.name, .{}) catch {
+            // A package no `composer`-type repository serves: an inline
+            // `package` entry, a path, an artifact, a vcs. `outdated` counts
+            // these as "not on packagist" and so does this — saying "no newer
+            // release" about a package nothing was asked about would be a
+            // claim, and the wrong one.
+            unchecked += 1;
+            continue;
+        };
+
+        // The root's own constraint still applies: `--interactive` chooses what
+        // to move, never what to move it to.
+        const want: ?constraint.Constraint = blk: {
+            const text = rootConstraintOf(root, p.name) orelse break :blk null;
+            break :blk constraint.parse(allocator, text) catch null;
+        };
+        const allowed = stabilityCeiling(flags, p.name) orelse floor;
+
+        var best: ?constraint.Version = null;
+        var best_pretty: []const u8 = "";
+        for (candidates) |c| {
+            const v = constraint.parseVersion(c.version) orelse continue;
+            if (v.isBranch()) continue;
+            if (@backingInt(v.stability) < @backingInt(allowed)) continue;
+            if (want) |w| if (!w.matches(v)) continue;
+            // Composer hands its `$platformReqFilter` to `findBestCandidate`,
+            // so a release that cannot run here is not offered as the one to
+            // move to.
+            if (!runsHere(allocator, c, plat)) continue;
+            if (best == null or v.order(best.?) == .gt) {
+                best = v;
+                best_pretty = c.version;
+            }
+        }
+
+        const top = best orelse continue;
+        if (top.order(current) != .gt) continue;
+        try rows.append(allocator, .{ .name = p.name, .current = p.version, .latest = best_pretty });
+    }
+
+    if (unchecked > 0) {
+        prompt.warn(try std.fmt.allocPrint(
+            allocator,
+            "{d} package{s} could not be checked for a newer release — no composer-type repository here serves {s}. Composer would offer {s} here.",
+            .{
+                unchecked,
+                if (unchecked == 1) @as([]const u8, "") else "s",
+                if (unchecked == 1) @as([]const u8, "it") else "them",
+                if (unchecked == 1) @as([]const u8, "it") else "them",
+            },
+        ));
+    }
+
+    if (rows.items.len == 0) {
+        return .{ .refused = "Could not find any package with new versions available" };
+    }
+
+    // Composer's own line, from the autocompleter it prints above the prompt:
+    //   `  [acme/dep] 1.0.0 => 1.3.0`
+    for (rows.items) |row| {
+        prompt.plain(try std.fmt.allocPrint(
+            allocator,
+            "  [{s}] {s} => {s}",
+            .{ row.name, row.current, row.latest },
+        ));
+    }
+
+    var buf: [4096]u8 = undefined;
+    const answer = prompt.ask("Select packages: (Select more than one value separated by comma) ", &buf) orelse
+        return .{ .refused = "Installation aborted." };
+
+    var chosen: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, answer, ',');
+    while (it.next()) |raw| {
+        const token = std.mem.trim(u8, raw, " \t");
+        if (token.len == 0) continue;
+
+        if (std.fmt.parseInt(usize, token, 10) catch null) |n| {
+            if (n >= 1 and n <= rows.items.len) {
+                try chosen.append(allocator, rows.items[n - 1].name);
+                continue;
+            }
+        }
+
+        var found = false;
+        for (rows.items) |row| {
+            if (!std.ascii.eqlIgnoreCase(row.name, token)) continue;
+            try chosen.append(allocator, row.name);
+            found = true;
+            break;
+        }
+        if (!found) {
+            return .{ .refused = try std.fmt.allocPrint(
+                allocator,
+                "No package named \"{s}\" is installed.",
+                .{token},
+            ) };
+        }
+    }
+    if (chosen.items.len == 0) return .{ .refused = "Installation aborted." };
+
+    prompt.blank();
+    prompt.section("Selected packages");
+    for (chosen.items) |name| prompt.item(name, "");
+
+    const one = chosen.items.len == 1;
+    const question = try std.fmt.allocPrint(
+        allocator,
+        "Would you like to continue and update the above package{s} [yes]? ",
+        .{if (one) "" else "s"},
+    );
+    if (!prompt.confirm(question, true)) return .{ .refused = "Installation aborted." };
+
+    const slice: []const []const u8 = try chosen.toOwnedSlice(allocator);
+    return .{ .selected = slice };
+}
+
+/// Does every PLATFORM requirement this candidate declares hold on this
+/// machine? `Installer`'s platform filter, for one candidate.
+///
+/// Unmodelled and ignored requirements pass: the question is whether anything
+/// is known to be wrong, not whether everything could be checked.
+fn runsHere(allocator: std.mem.Allocator, c: packagist.Candidate, plat: platform_mod.Platform) bool {
+    const req = c.field("require") orelse return true;
+    if (req != .object) return true;
+    var it = req.object.iterator();
+    while (it.next()) |e| {
+        if (!manifest.isPlatformName(e.key_ptr.*)) continue;
+        if (e.value_ptr.* != .string) continue;
+        const dep = manifest.Dep{ .name = e.key_ptr.*, .constraint = e.value_ptr.*.string };
+        switch (plat.check(allocator, dep)) {
+            .satisfied, .ignored, .unmodelled => {},
+            else => return false,
+        }
+    }
+    return true;
+}
+
+/// The root's own constraint on `name`, from either requirement section.
+fn rootConstraintOf(root: manifest.Manifest, name: []const u8) ?[]const u8 {
+    for ([_][]const manifest.Dep{ root.require, root.require_dev }) |list| {
+        for (list) |dep| {
+            if (std.ascii.eqlIgnoreCase(dep.name, name)) return dep.constraint;
+        }
+    }
+    return null;
+}
+
+/// The stability a `stability-flags` entry admits for `name`, when there is one.
+fn stabilityCeiling(flags: []const solver.StabilityFlag, name: []const u8) ?constraint.Stability {
+    for (flags) |f| {
+        if (!std.ascii.eqlIgnoreCase(f.name, name)) continue;
+        return switch (f.number) {
+            0 => .stable,
+            5 => .rc,
+            10 => .beta,
+            15 => .alpha,
+            else => .dev,
+        };
+    }
+    return null;
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────
@@ -3249,4 +3819,29 @@ test "a repository that answers badly stops the search instead of falling throug
     try testing.expectEqual(@as(usize, 1), lines.len);
     try testing.expect(std.mem.indexOf(u8, lines[0], "private") != null);
     try testing.expect(std.mem.indexOf(u8, lines[0], "STOPPED") != null);
+}
+
+test "patch-only reads the X.Y.Z line off a version" {
+    try testing.expectEqualStrings("1.2.3", patchLine("1.2.3").?);
+    try testing.expectEqualStrings("1.2.3", patchLine("1.2.3.0").?);
+    try testing.expectEqualStrings("1.2.3", patchLine("v1.2.3").?);
+    try testing.expectEqualStrings("10.0.4", patchLine("10.0.4-beta1").?);
+    // Composer's `continue`: fewer than three numeric components is not a
+    // patch line, so the package takes no temporary constraint at all.
+    try testing.expect(patchLine("1.2") == null);
+    try testing.expect(patchLine("dev-main") == null);
+}
+
+test "a temporary constraint intersects the manifest, or the run is refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const want = try constraint.parse(a, "^2.0");
+    try testing.expect(!try intersects(a, want, "^1.0"));
+    try testing.expect(try intersects(a, want, "^1.0 || ^2.0"));
+    try testing.expect(try intersects(a, want, "*"));
+    // Unparseable: treated as intersecting, because refusing the run over a
+    // constraint this package cannot read would be the wrong half to blame.
+    try testing.expect(try intersects(a, want, "<<<"));
 }

@@ -1,0 +1,1 @@
+{"name":"acme/multi","version":"1.0.0","description":"first line\nsecond line","require":{"php":">=7.0","acme/sib":"^1.0","acme/l4":"^1.0"}}

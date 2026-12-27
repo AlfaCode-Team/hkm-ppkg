@@ -1,0 +1,38 @@
+run-script, the default is dev                       ok
+run-script --dev                                     ok
+run-script --no-dev                                  ok
+run-script --dev --no-dev is DEV                     ok
+dump-autoload reads installed.json                   ok
+dump-autoload --no-dev                               ok
+dump-autoload --dev                                  ok
+dump-autoload --no-scripts is silent                 ok
+an optimized dump reports ambiguity                  ok
+--strict-ambiguous needs -o or -a                    ok
+--strict-ambiguous -o                                ok
+--strict-ambiguous -a                                ok
+--strict-ambiguous --classmap-auth                   ok
+a plain dump reports nothing                         ok
+arguments reach the script                           ok
+no arguments, no trailing anything                   ok
+an argument with a space                             ok
+an argument with a single quote                      ok
+an EMPTY argument is still one                       ok
+a glob is not expanded on the way                    ok
+a shell variable is not expanded                     ok
+shell metacharacters survive                         ok
+a plain shell command too                            ok
+@additional_args places them                         ok
+@no_additional_args drops them                       ok
+a LIST runs both with the same args                  ok
+a @script reference forwards them                    ok
+its own written arguments come first                 ok
+-- passes an option-looking argument                 ok
+-- before the name: still the name                   ok
+an option before the name is ours                    ok
+an install event is given none                       ok
+validate alone passes                                exit=0 ok
+validate -A finds the dependency                     exit=2 ok
+validate -A short spelling                           exit=2 ok
+-A with --no-check-publish                           exit=0 ok
+-A with --no-check-all                               exit=2 ok
+-A names the offending package                       ok

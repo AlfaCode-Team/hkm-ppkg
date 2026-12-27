@@ -51,6 +51,15 @@ pub const Sink = struct {
     /// `-q`: stop writing results to stdout. Diagnostics still reach stderr —
     /// a quiet run that fails must still say why.
     quiet: *const fn (on: bool) void = ignoreBool,
+    /// `--raw`: drop the FRAME — the gutter, the corners and the colour — and
+    /// keep every line of content exactly as it was.
+    ///
+    /// Composer spells this `strip_tags` on the rendered text, because its
+    /// decoration is inline markup; here the decoration is the frame the host
+    /// draws around each line, so undecorating is the host's to do and the
+    /// package only asks for it. What a reader gets is the same screen with
+    /// nothing around it — which is what makes it greppable.
+    undecorate: *const fn (on: bool) void = ignoreBool,
     /// `--ansi` / `--no-ansi`: force colour on or off; null returns to
     /// whatever the host detected.
     color: *const fn (choice: ?bool) void = ignoreChoice,
@@ -186,6 +195,20 @@ pub fn err(message: []const u8) void {
 /// Verbatim — never respelled. See `setProgram`.
 pub fn raw(text: []const u8) void {
     sink.raw(text);
+}
+
+/// `--raw`: ask the host to stop drawing the frame. See `Sink.undecorate`.
+pub fn undecorate(on: bool) void {
+    sink.undecorate(on);
+}
+
+/// An undecorated stdout line that STILL carries the command word — Composer's
+/// bare `$io->write()`. `raw` exists to be captured and so is never respelled;
+/// `note` is respelled but wears the gutter. A line that is both part of the
+/// byte-for-byte output AND names a command to run needs the third shape.
+pub fn plain(line: []const u8) void {
+    var buf: [4096]u8 = undefined;
+    sink.raw(spell(line, &buf));
 }
 
 pub fn blank() void {

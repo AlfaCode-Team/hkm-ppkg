@@ -1,0 +1,1 @@
+{"name":"acme/l2","version":"1.0.0","description":"level two","require":{"acme/l3":"^1.0","acme/sib":"^1.0"}}
