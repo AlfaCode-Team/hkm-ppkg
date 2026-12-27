@@ -1,0 +1,2 @@
+{ "name": "acme/a", "version": "1.0.0", "description": "a", "license": "MIT",
+  "require": { "acme/b": "^1.0" } }

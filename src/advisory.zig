@@ -1085,23 +1085,67 @@ pub const Hit2 = struct {
 };
 
 /// `hkm ppkg search <terms>` — packagist's search index.
+/// Which of Composer's three search modes to run. They are not three filters
+/// on one query — each hits a DIFFERENT endpoint, which is why the results of
+/// `search foo` and `search -N foo` are not subsets of one another.
+pub const SearchMode = enum {
+    /// `SEARCH_FULLTEXT` — the repository's `search` URL, descriptions included.
+    fulltext,
+    /// `-N` — Composer downloads the repository's whole package-name list and
+    /// greps it with `{(?:tok1|tok2)}i`. Done here with the same list endpoint's
+    /// server-side `?filter=*tok*`, which is exactly that substring test:
+    /// MEASURED 2026-12-24, `composer search -N monolog` and
+    /// `list.json?filter=*monolog*` both return 689 names, in the same order.
+    /// One request per token, because the regex is an alternation.
+    name,
+    /// `-O` — the same list, reduced to its vendor halves. The filter becomes
+    /// `*tok*/*`, which is what makes the test apply to the VENDOR part: a
+    /// plain `*monolog*` matches `104corp/monolog-extensions`, whose vendor
+    /// contains no "monolog" at all.
+    vendor,
+};
+
+pub const SearchOptions = struct {
+    mode: SearchMode = .fulltext,
+    /// `--type` — a package type to restrict to. Composer substitutes it into
+    /// the `search` URL's `%type%`, so it acts on FULLTEXT only; the name and
+    /// vendor modes never see it, and Composer does not warn about that.
+    type_filter: []const u8 = "",
+    /// `-f json` — Composer prints the raw result array, so this prints the
+    /// repository's own objects rather than a re-description of them.
+    json: bool = false,
+    /// ppkg's own: how many fulltext results to ask the index for. Composer has
+    /// no such flag and takes the index's default page, which packagist sets
+    /// to 15.
+    limit: usize = 15,
+};
+
 pub fn search(
     allocator: std.mem.Allocator,
     io: Io,
     query: []const u8,
-    limit: usize,
+    tokens: []const []const u8,
     repo: []const u8,
+    opts: SearchOptions,
 ) !u8 {
+    if (opts.mode != .fulltext) return listSearch(allocator, io, query, tokens, repo, opts);
+
     var url: std.ArrayList(u8) = .empty;
     try url.appendSlice(allocator, repo);
     try url.appendSlice(allocator, "/search.json?q=");
     try appendEncoded(allocator, &url, query);
-    try url.print(allocator, "&per_page={d}", .{limit});
+    if (opts.type_filter.len > 0) {
+        try url.appendSlice(allocator, "&type=");
+        try appendEncoded(allocator, &url, opts.type_filter);
+    }
+    try url.print(allocator, "&per_page={d}", .{opts.limit});
 
     const body = fetch.download(allocator, io, url.items) catch {
         prompt.err("Could not reach the package index.");
         return 1;
     };
+
+    if (opts.json) return rawResults(allocator, body);
 
     const hits = try parseHits(allocator, body);
     if (hits.len == 0) {
@@ -1119,6 +1163,134 @@ pub fn search(
         ));
     }
     prompt.blank();
+    return 0;
+}
+
+/// `-N` and `-O`: the name list, filtered. One request per token because
+/// Composer's regex is an alternation over the tokens, and the union of N
+/// substring filters is the same set.
+fn listSearch(
+    allocator: std.mem.Allocator,
+    io: Io,
+    query: []const u8,
+    tokens: []const []const u8,
+    repo: []const u8,
+    opts: SearchOptions,
+) !u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+
+    for (tokens) |token| {
+        // Composer `preg_quote`s the query in these modes, so `*` in a token is
+        // a LITERAL asterisk — and no package name may contain one, so such a
+        // token matches nothing. Sending it as a glob instead would silently
+        // widen the search to everything.
+        if (std.mem.indexOfAny(u8, token, "*") != null) continue;
+        if (token.len == 0) continue;
+
+        var url: std.ArrayList(u8) = .empty;
+        try url.appendSlice(allocator, repo);
+        try url.appendSlice(allocator, "/packages/list.json?filter=");
+        try appendEncoded(allocator, &url, "*");
+        try appendEncoded(allocator, &url, token);
+        try appendEncoded(allocator, &url, if (opts.mode == .vendor) "*/*" else "*");
+
+        const body = fetch.download(allocator, io, url.items) catch {
+            prompt.err("Could not reach the package index.");
+            return 1;
+        };
+        for (try parseNames(allocator, body)) |n| {
+            if (!util.contains(names.items, n)) try names.append(allocator, n);
+        }
+    }
+
+    // The list endpoint returns each request's names in order, but a union over
+    // several tokens is not sorted; Composer greps ONE sorted list, so sorting
+    // here is what makes the two agree.
+    std.mem.sort([]const u8, names.items, {}, lessName);
+
+    // `-O` reports vendors, each once, in the order their first package
+    // appears. MEASURED: `composer search -O monolog` prints `monolog-http`
+    // before `monolog`, which is name order (`-` sorts before `/`), not
+    // alphabetical vendor order — so the vendors are derived AFTER the sort.
+    var out: std.ArrayList([]const u8) = .empty;
+    if (opts.mode == .vendor) {
+        for (names.items) |n| {
+            const v = n[0 .. std.mem.indexOfScalar(u8, n, '/') orelse n.len];
+            if (!util.contains(out.items, v)) try out.append(allocator, v);
+        }
+    } else {
+        out = names;
+    }
+
+    if (opts.json) {
+        var arr: std.ArrayList(std.json.Value) = .empty;
+        for (out.items) |n| {
+            var o: std.json.ObjectMap = .empty;
+            try o.put(allocator, "name", .{ .string = n });
+            try o.put(allocator, "description", .{ .string = "" });
+            try arr.append(allocator, .{ .object = o });
+        }
+        var buf: std.ArrayList(u8) = .empty;
+        try phpjson.encode(allocator, &buf, .{
+            .array = .fromOwnedSlice(allocator, try arr.toOwnedSlice(allocator)),
+        }, .{ .escape_slashes = false, .escape_unicode = false, .pretty = true });
+        prompt.raw(buf.items);
+        return 0;
+    }
+
+    if (out.items.len == 0) {
+        prompt.note(try std.fmt.allocPrint(allocator, "Nothing matched '{s}'.", .{query}));
+        return 0;
+    }
+    prompt.section(try std.fmt.allocPrint(
+        allocator,
+        "{d} {s} for '{s}'",
+        .{ out.items.len, if (opts.mode == .vendor) "vendor(s)" else "name(s)", query },
+    ));
+    for (out.items) |n| prompt.item(n, "");
+    prompt.blank();
+    return 0;
+}
+
+fn lessName(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.order(u8, a, b) == .lt;
+}
+
+/// `packageNames` out of a `list.json` body.
+pub fn parseNames(allocator: std.mem.Allocator, body: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, body, .{}) catch
+        return out.toOwnedSlice(allocator);
+    if (parsed != .object) return out.toOwnedSlice(allocator);
+    const list = parsed.object.get("packageNames") orelse return out.toOwnedSlice(allocator);
+    if (list != .array) return out.toOwnedSlice(allocator);
+    for (list.array.items) |item| {
+        if (item == .string) try out.append(allocator, item.string);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// `-f json` on a fulltext search. Composer writes `JsonFile::encode($results)`
+/// — the repository's own result objects, keys and all, not a projection of
+/// them. Re-encoding the index's array keeps `repository`, `abandoned` and
+/// anything else packagist adds, which a struct with five fields would drop.
+fn rawResults(allocator: std.mem.Allocator, body: []const u8) !u8 {
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, body, .{}) catch {
+        prompt.err("The package index returned something that is not JSON.");
+        return 1;
+    };
+    const results = if (parsed == .object) parsed.object.get("results") else null;
+    const value: std.json.Value = if (results) |r| r else .{
+        .array = .fromOwnedSlice(allocator, &.{}),
+    };
+    var buf: std.ArrayList(u8) = .empty;
+    try phpjson.encode(
+        allocator,
+        &buf,
+        value,
+        .{ .escape_slashes = false, .escape_unicode = false, .pretty = true },
+    );
+    prompt.raw(buf.items);
     return 0;
 }
 
@@ -1323,4 +1495,49 @@ test "filter JSON keeps an empty string as a string and an absent one as null" {
 test "an unknown format is refused by name" {
     try testing.expect(Format.of("xml") == null);
     try testing.expectEqual(Format.json, Format.of("json").?);
+}
+
+test "search -O derives vendors from name order, not alphabetically" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // MEASURED: `composer search -O monolog` prints `monolog-http` BEFORE
+    // `monolog`. That is not alphabetical vendor order — it is the order the
+    // vendors first appear in the sorted NAME list, where `-` (0x2D) sorts
+    // before `/` (0x2F). Deriving the vendors before sorting, or sorting them
+    // afterwards, both get this backwards.
+    var names = [_][]const u8{
+        "monolog-http/client",
+        "monolog/monolog",
+        "monolog-http/factory",
+        "monolog/system-daemon-handler",
+    };
+    std.mem.sort([]const u8, &names, {}, lessName);
+
+    var vendors: std.ArrayList([]const u8) = .empty;
+    for (names) |n| {
+        const v = n[0 .. std.mem.indexOfScalar(u8, n, '/') orelse n.len];
+        if (!util.contains(vendors.items, v)) try vendors.append(a, v);
+    }
+    try testing.expectEqual(@as(usize, 2), vendors.items.len);
+    try testing.expectEqualStrings("monolog-http", vendors.items[0]);
+    try testing.expectEqualStrings("monolog", vendors.items[1]);
+}
+
+test "a list.json body yields its packageNames, and a malformed one yields none" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const names = try parseNames(a, "{\"packageNames\":[\"a/b\",\"c/d\"]}");
+    try testing.expectEqual(@as(usize, 2), names.len);
+    try testing.expectEqualStrings("a/b", names[0]);
+
+    // Every shape that is not a name list answers "nothing", never an error:
+    // `search` prints "Nothing matched", which is a true statement about a
+    // repository that returned something unusable.
+    for ([_][]const u8{ "", "null", "[]", "{}", "{\"packageNames\":{}}", "not json" }) |body| {
+        try testing.expectEqual(@as(usize, 0), (try parseNames(a, body)).len);
+    }
 }

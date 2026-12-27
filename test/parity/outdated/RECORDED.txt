@@ -1,4 +1,4 @@
-Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-12.
+Recorded side-by-side: composer 2.11.4 vs ppkg, 2026-12-24.
 Regenerate with ./run.sh --record.
 
 A fixture server on 127.0.0.1:8093, a real composer install from zip dists.
@@ -27,5 +27,6 @@ outdated --strict: exit status                         ok
 outdated --cooldown-period '7 days': rows              ok
 outdated --cooldown-period '7 days': exit status       ok
 outdated --cooldown-period: cooldown keys present      ok
-outdated -A (sort-by-age): exit status                 diverges as recorded: composer=0 ppkg=2
+outdated -A (sort-by-age): exit status                 ok
+outdated -A: the order itself                          ok
 outdated -M -m: exit status                            ok

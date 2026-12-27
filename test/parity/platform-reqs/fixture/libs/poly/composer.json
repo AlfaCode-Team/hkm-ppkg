@@ -1,0 +1,9 @@
+{
+    "name": "acme/poly",
+    "description": "provides a platform package, as a polyfill does",
+    "version": "1.0.0",
+    "license": "MIT",
+    "provide": { "ext-nosuchext": "*" },
+    "support": { "source": "https://example.test/poly/tree/1.0.0" },
+    "homepage": "https://example.test/poly-home"
+}

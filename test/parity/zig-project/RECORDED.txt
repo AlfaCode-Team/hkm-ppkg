@@ -1,0 +1,119 @@
+ppkg.json names the package                              ok
+ppkg.json holds a RANGE, not a pin                       ok
+ppkg.lock pins the tag                                   ok
+ppkg.lock pins a COMMIT                                  ok
+ppkg.lock carries a content-hash                         ok
+ppkg.lock says which zig wrote it                        ok
+ppkg.lock says not to edit it                            ok
+build.zig.zon has the dependency                         ok
+its url is zig's pinned spelling                         ok
+the hash carries name and version                        ok
+the hook was generated                                   ok
+the hook says DO NOT EDIT                                ok
+the hook names the module                                ok
+the fingerprint is untouched                             ok
+its security comment is untouched                        ok
+minimum_zig_version is untouched                         ok
+paths are untouched                                      ok
+the name is untouched                                    ok
+zig build test passes with the dependency                ok
+install from the lock succeeds                           ok
+it regenerated the dependency                            ok
+it regenerated the hook                                  ok
+it did NOT rewrite the lock                              ok
+and the rebuilt project still builds                     ok
+install refuses, exit 1                                  ok
+and wrote nothing: the entry is still there              ok
+--prune drops it, exit 0                                 ok
+and the entry is gone                                    ok
+marking it lazy rewrites, exit 0                         ok
+the lock records it as lazy                              ok
+build.zig.zon marks it lazy                              ok
+the hook asks for it lazily                              ok
+and no longer eagerly                                    ok
+a lazy dependency still builds and imports               ok
+a satisfied zig requirement installs                     ok
+an unsatisfied one refuses, exit 1                       ok
+and wrote nothing                                        ok
+ppkg.json is back as it was                              ok
+--dry-run exits 0                                        ok
+--dry-run wrote nothing                                  ok
+--frozen-lockfile refuses a stale lock                   ok
+init adopts, exit 0                                      ok
+ppkg.json now names the package                          ok
+as a RANGE, not as the pin                               ok
+it took the name from build.zig.zon                      ok
+and minimum_zig_version as a >= floor                    ok
+ppkg.lock pins the tag                                   ok
+ppkg.lock pins the commit                                ok
+ppkg.lock carries the zon's hash                         ok
+the hook was generated                                   ok
+build.zig.zon was not touched                            ok
+install after init resolves nothing                      ok
+and the lock it wrote is byte-identical                  ok
+the adopted project builds and imports                   ok
+a second init exits 0                                    ok
+the hand-written constraint survived                     ok
+a block init knows nothing of survived                   ok
+and the description survived                             ok
+init refuses a path dependency, exit 1                   ok
+and ppkg.json is untouched                               ok
+the stray entry is gone again                            ok
+update with no names re-resolves, exit 0                 ok
+update <the package> re-resolves it                      ok
+update <a name nobody requires>, exit 0                  ok
+and it moved no pin                                      ok
+remove exits 0                                           ok
+ppkg.json no longer requires it                          ok
+its modules override went with it                        ok
+its lazy entry went with it                              ok
+ppkg.lock no longer pins it                              ok
+build.zig.zon no longer holds it                         ok
+and the hook no longer imports it                        ok
+the fingerprint survived the removal                     ok
+remove <a name nobody requires>, exit 0                  ok
+list on a wired project, exit 0                          ok
+list names AlfaCode-Team/hkm-string                      ok
+list names ppkg.lock                                     ok
+list names build.zig.zon                                 ok
+list names ppkg_deps.zig                                 ok
+list names Toolchain                                     ok
+list with no lock, exit 1                                ok
+remove <a name only the lock holds>, exit 1              ok
+and the dependency is still there                        ok
+remove --dry-run exits 0                                 ok
+and ppkg.json still requires it                          ok
+a requirement the lock lacks, exit 1                     ok
+and the lock was not touched                             ok
+nor build.zig.zon                                        ok
+and acme/nope reached neither                            ok
+and the refusal names the way out                        ok
+a pin the constraint now rules out, exit 1               ok
+and it quotes the version it compared                    ok
+a lock a merge emptied, exit 1                           ok
+and zig update <pkg> is the way out                      ok
+then install goes through                                ok
+no lock at all is NOT a refusal                          ok
+and it wrote the lock it was missing                     ok
+--frozen-lockfile still refuses a moved hash             ok
+a moved hash alone is NOT a refusal                      ok
+and the rename reached the hook                          ok
+require <name> <name>, exit 0                            ok
+one entry in each of the three files                     ok
+and the toolchain still parses the zon                   ok
+--frozen-lockfile on remove                              ok
+--frozen-lockfile on update                              ok
+--prune on init                                          ok
+--dry-run on list                                        ok
+remove with no package                                   ok
+list with a package                                      ok
+no action named                                          ok
+an action that does not exist                            ok
+require with no package                                  ok
+install with a package                                   ok
+an option that does not exist                            ok
+a package that is not owner/repo                         ok
+a constraint nothing satisfies                           ok
+a repository that does not exist                         ok
+install with no ppkg.json names it                       ok
+require outside a zig project names it                   ok

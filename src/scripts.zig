@@ -129,6 +129,35 @@ pub const Event = enum {
     }
 };
 
+/// Whether `name` is one of Composer's own script EVENTS.
+///
+/// `Console/Application.php` skips such a name when it registers a script as a
+/// command:
+///
+///     if (!defined('Composer\Script\ScriptEvents::'.str_replace('-', '_', strtoupper($script)))) {
+///
+/// so `composer post-install-cmd` is "not defined" even though the script is
+/// declared, and `composer run-script post-install-cmd` is how it is run by
+/// hand. MEASURED: exit 1 for the first, 0 for the second.
+///
+/// The list is `Script\ScriptEvents`'s twelve constants, which is not the same
+/// as `Event` above: `post-root-package-install` is in it because the check is
+/// about Composer's constant list, and nothing here raises that event.
+pub fn isEventName(name: []const u8) bool {
+    const reserved = [_][]const u8{
+        "pre-install-cmd",           "post-install-cmd",
+        "pre-update-cmd",            "post-update-cmd",
+        "pre-status-cmd",            "post-status-cmd",
+        "pre-autoload-dump",         "post-autoload-dump",
+        "post-root-package-install", "post-create-project-cmd",
+        "pre-archive-cmd",           "post-archive-cmd",
+    };
+    for (reserved) |r| {
+        if (std.mem.eql(u8, r, name)) return true;
+    }
+    return false;
+}
+
 /// The script a `scripts-aliases` entry names, for a bare `ppkg <alias>`.
 ///
 /// Verified against Composer 2.11.2 (`Console/Application.php` around line 435,
@@ -153,6 +182,27 @@ pub fn aliasTarget(root: std.json.Value, alias: []const u8) ?[]const u8 {
     return null;
 }
 
+/// Every alias declared for `script`, in declaration order — the other
+/// direction of `aliasTarget`. `composer list` prints them before the
+/// description, as `aliased  [al|a2] Runs the aliased script …`, so the caller
+/// needs them in the order the manifest gives.
+pub fn aliasesOf(
+    allocator: std.mem.Allocator,
+    root: std.json.Value,
+    script: []const u8,
+) error{OutOfMemory}![]const []const u8 {
+    if (root != .object) return &.{};
+    const block = root.object.get("scripts-aliases") orelse return &.{};
+    if (block != .object) return &.{};
+    const v = block.object.get(script) orelse return &.{};
+    if (v != .array) return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    for (v.array.items) |item| {
+        if (item == .string) try out.append(allocator, item.string);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 /// `scripts-descriptions[script]`, the text Composer shows beside a script in
 /// `composer list` and `run-script --list`. Null when none is declared, so the
 /// caller can supply Composer's default: `Runs the <script> script as defined
@@ -170,6 +220,19 @@ pub const Options = struct {
     disabled: bool = false,
     /// `COMPOSER_DEV_MODE`, which scripts branch on.
     dev: bool = true,
+    /// Set `COMPOSER_DEV_MODE` only when the environment does not already carry
+    /// it. This is the autoload-dump path and nothing else:
+    ///
+    ///     if (!isset($_SERVER['COMPOSER_DEV_MODE'])) {
+    ///         Platform::putEnv('COMPOSER_DEV_MODE', $this->devMode ? '1' : '0');
+    ///     }
+    ///
+    /// (AutoloadGenerator.php:200). `install` and `update` go through
+    /// `Installer.php:332`, which sets it unconditionally — so the two paths
+    /// really do differ, and MEASURED they do: with `COMPOSER_DEV_MODE=3` in
+    /// the environment, `composer dump-autoload` hands its scripts `3` and
+    /// `composer install` hands them `1`.
+    dev_only_if_unset: bool = false,
     /// The PHP binary `@php` and a PHP callable are run with.
     php: []const u8 = "php",
     /// This executable, for `@composer`. Empty means `@composer` cannot run,
@@ -183,6 +246,15 @@ pub const Options = struct {
     /// `%ComSpec%`, for `.cmd`. Empty means "ask the environment", which is
     /// what every real caller wants; a test passes a literal.
     comspec: []const u8 = "",
+    /// What `run-script <name> a b` typed after the name: appended to every
+    /// command the script runs, escaped one argument at a time.
+    ///
+    /// Composer's `run-script` declares `args` as an `IS_ARRAY` argument and
+    /// hands it to `dispatchScript($script, $devMode, $args)`, which puts it on
+    /// `Event::getArguments()`; `EventDispatcher::doDispatch` then appends it to
+    /// EVERY listener of the event — so a script written as a list of two
+    /// commands runs both with the same arguments. MEASURED.
+    args: []const []const u8 = &.{},
 };
 
 /// Run every command `event` declares in the ROOT manifest.
@@ -220,7 +292,7 @@ pub fn run(
         .scripts = scripts.object,
         .opts = opts,
     };
-    return ctx.dispatch(event.name(), 0);
+    return ctx.dispatch(event.name(), 0, opts.args);
 }
 
 /// Run a script by NAME rather than by event — `hkm ppkg run-script test`.
@@ -270,7 +342,7 @@ pub fn runNamed(
         .scripts = block.?.object,
         .opts = opts,
     };
-    return ctx.dispatch(name, 0);
+    return ctx.dispatch(name, 0, opts.args);
 }
 
 /// What a project declares, for reporting without running anything.
@@ -298,7 +370,7 @@ const Context = struct {
     /// call each other, and Zig cannot infer two mutually recursive sets.
     const Fail = std.mem.Allocator.Error;
 
-    fn dispatch(self: *Context, name: []const u8, depth: usize) Fail!u8 {
+    fn dispatch(self: *Context, name: []const u8, depth: usize, args: []const []const u8) Fail!u8 {
         if (depth > 16) {
             prompt.err("scripts: too deeply nested — a script referring to itself?");
             return 1;
@@ -306,11 +378,15 @@ const Context = struct {
 
         const entry = self.scripts.get(name) orelse return 0;
         switch (entry) {
-            .string => |cmd| return self.one(cmd, depth),
+            .string => |cmd| return self.one(cmd, depth, args),
             .array => |list| {
                 for (list.items) |item| {
                     if (item != .string) continue;
-                    const code = try self.one(item.string, depth);
+                    // The same arguments go to EVERY command of the list, which
+                    // is what `doDispatch` does: it reads them off the event
+                    // once per listener. MEASURED: a two-command script run as
+                    // `run-script twice x` runs both with `'x'`.
+                    const code = try self.one(item.string, depth, args);
                     // Stop at the first failure. Continuing would run the rest
                     // of a sequence whose precondition did not hold.
                     if (code != 0) return code;
@@ -321,22 +397,45 @@ const Context = struct {
         }
     }
 
-    fn one(self: *Context, raw: []const u8, depth: usize) Fail!u8 {
-        const cmd = std.mem.trim(u8, raw, " \t\r\n");
-        if (cmd.len == 0) return 0;
+    fn one(self: *Context, raw: []const u8, depth: usize, args_in: []const []const u8) Fail!u8 {
+        const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+        if (trimmed.len == 0) return 0;
+
+        // `@no_additional_args`, anywhere in the string: the token goes and the
+        // arguments go with it.
+        //
+        //     if (is_string($callable) && str_contains($callable, '@no_additional_args')) {
+        //         $callable = Preg::replace('{ ?@no_additional_args}', '', $callable);
+        //         $additionalArgs = [];
+        //     }
+        //
+        // The optional leading space is in the pattern, so `x @no_additional_args`
+        // becomes `x` and not `x `.
+        var args = args_in;
+        var cmd = trimmed;
+        if (std.mem.indexOf(u8, trimmed, no_args_token) != null) {
+            cmd = std.mem.trim(u8, try strip(self.allocator, trimmed, no_args_token), " \t\r\n");
+            args = &.{};
+            if (cmd.len == 0) return 0;
+        }
 
         if (cmd[0] == '@') {
             const space = std.mem.indexOfScalar(u8, cmd, ' ');
             const word = if (space) |at| cmd[1..at] else cmd[1..];
             const rest = if (space) |at| std.mem.trim(u8, cmd[at + 1 ..], " \t") else "";
 
+            // `@putenv` is the one form the arguments are never appended to:
+            // `doDispatch` takes `$exec = $callable` for it and nothing else.
             if (std.mem.eql(u8, word, "putenv")) return self.putenv(rest);
             if (std.mem.eql(u8, word, "php")) {
                 // `EventDispatcher` rewrites the slashes of the SCRIPT path
                 // before putting the interpreter in front of it, so the
                 // conversion applies to `bin/console` and never to the path of
-                // php itself.
-                const path_and_args = try winFirstToken(self.allocator, self.opts.shell, rest);
+                // php itself. The arguments land on the end of the line before
+                // that rewrite, which cannot reach them: it only ever touches
+                // the first token.
+                const with_args = try self.withArgs(rest, args);
+                const path_and_args = try winFirstToken(self.allocator, self.opts.shell, with_args);
                 return self.spawnShell(
                     try std.fmt.allocPrint(self.allocator, "{s} {s}", .{ self.opts.php, path_and_args }),
                 );
@@ -353,17 +452,64 @@ const Context = struct {
                 return self.spawnShell(try std.fmt.allocPrint(
                     self.allocator,
                     "{s} {s}",
-                    .{ self.opts.self_binary, rest },
+                    .{ self.opts.self_binary, try self.withArgs(rest, args) },
                 ));
             }
-            // `@some-script` — another entry in the same block.
-            return self.dispatch(word, depth + 1);
+            // `@some-script` — another entry in the same block. Its own written
+            // arguments come first and the additional ones are merged into
+            // them, at the `@additional_args` position when it names one.
+            // These are a LIST, not a command line: the referenced script
+            // escapes them itself when it builds one.
+            return self.dispatch(word, depth + 1, try self.mergeArgs(rest, args));
         }
 
         // `Vendor\Class::method` — a PHP callable, not a program on PATH.
+        // Composer hands it the `Event`, whose `getArguments()` carries these;
+        // that object is not reproduced here (see `callable`), so neither are
+        // the arguments. Refusing to run it would be worse than running it
+        // without them, which is what Composer's own `@no_additional_args` does.
         if (isCallable(cmd)) return self.callable(cmd);
 
-        return self.spawnShell(cmd);
+        return self.spawnShell(try self.withArgs(cmd, args));
+    }
+
+    /// The arguments on a command LINE: substituted where the command names
+    /// `@additional_args`, appended otherwise, and nothing at all when there
+    /// are none (so no trailing space is added to a bare command).
+    fn withArgs(self: *Context, cmd: []const u8, args: []const []const u8) Fail![]const u8 {
+        const text = try escapeAll(self.allocator, self.opts.shell, args);
+        if (std.mem.indexOf(u8, cmd, args_token) != null) {
+            return substitute(self.allocator, cmd, args_token, text);
+        }
+        if (text.len == 0) return cmd;
+        return std.fmt.allocPrint(self.allocator, "{s} {s}", .{ cmd, text });
+    }
+
+    /// The arguments for a referenced script: a list, built from the written
+    /// tokens with the additional ones spliced in.
+    ///
+    ///     $hasAdditionalArgs = in_array('@additional_args', $script, true);
+    ///     foreach ($script as $arg) {
+    ///         if ($arg === '@additional_args') { $args = array_merge($args, $additionalArgs); }
+    ///         else { $args[] = $arg; }
+    ///     }
+    ///     if (!$hasAdditionalArgs) { $args = array_merge($args, $additionalArgs); }
+    ///
+    /// The token has to be a WHOLE argument there, where on a command line it
+    /// is a substring — that asymmetry is Composer's.
+    fn mergeArgs(self: *Context, rest: []const u8, args: []const []const u8) Fail![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        var named = false;
+        for (try splitScriptArgs(self.allocator, rest)) |tok| {
+            if (std.mem.eql(u8, tok, args_token)) {
+                named = true;
+                try out.appendSlice(self.allocator, args);
+            } else {
+                try out.append(self.allocator, tok);
+            }
+        }
+        if (!named) try out.appendSlice(self.allocator, args);
+        return out.toOwnedSlice(self.allocator);
     }
 
     /// `@putenv KEY=VALUE` — scoped to the rest of THIS event, because `env` is
@@ -467,6 +613,251 @@ const Context = struct {
         };
     }
 };
+
+/// `@additional_args` — where a script wants the arguments PUT rather than
+/// appended, and `@no_additional_args` — where it wants none of them.
+const args_token = "@additional_args";
+const no_args_token = "@no_additional_args";
+
+/// Every occurrence of `needle` removed, with one optional space in front of
+/// it: `Preg::replace('{ ?@no_additional_args}', '', $callable)`.
+fn strip(allocator: std.mem.Allocator, text: []const u8, needle: []const u8) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) {
+        if (std.mem.startsWith(u8, text[i..], needle)) {
+            // The space belongs to the pattern, so it goes with the token.
+            if (out.items.len > 0 and out.items[out.items.len - 1] == ' ') _ = out.pop();
+            i += needle.len;
+            continue;
+        }
+        try out.append(allocator, text[i]);
+        i += 1;
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// Every occurrence of `needle` replaced by `with` — `str_replace`, which is
+/// what the command-line form uses, so the token may sit inside a larger word.
+fn substitute(
+    allocator: std.mem.Allocator,
+    text: []const u8,
+    needle: []const u8,
+    with: []const u8,
+) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) {
+        if (std.mem.startsWith(u8, text[i..], needle)) {
+            try out.appendSlice(allocator, with);
+            i += needle.len;
+            continue;
+        }
+        try out.append(allocator, text[i]);
+        i += 1;
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// `ProcessExecutor::escape`, one argument.
+///
+/// On a POSIX shell that is the whole rule:
+///
+///     if ('' === $argument) return escapeshellarg($argument);      // ''
+///     if (!Platform::isWindows()) return "'".str_replace("'", "'\\''", $argument)."'";
+///
+/// The Windows branch is `cmd.exe`'s, transcribed from the same function
+/// rather than inferred, including the unicode look-alikes it folds first
+/// (those are a defence against a homoglyph being read as a quote or a path
+/// separator once `cmd.exe` has it).
+pub fn escapeArg(allocator: std.mem.Allocator, shell: Shell, arg: []const u8) error{OutOfMemory}![]const u8 {
+    if (arg.len == 0) return allocator.dupe(u8, "''");
+    if (shell != .cmd) {
+        var out: std.ArrayList(u8) = .empty;
+        try out.append(allocator, '\'');
+        for (arg) |c| {
+            if (c == '\'') {
+                try out.appendSlice(allocator, "'\\''");
+            } else {
+                try out.append(allocator, c);
+            }
+        }
+        try out.append(allocator, '\'');
+        return out.toOwnedSlice(allocator);
+    }
+
+    // strtr: a newline becomes a space, and thirteen look-alikes become the
+    // character they imitate.
+    var folded: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < arg.len) {
+        if (arg[i] == '\n') {
+            try folded.append(allocator, ' ');
+            i += 1;
+            continue;
+        }
+        var matched = false;
+        for (homoglyphs) |pair| {
+            if (std.mem.startsWith(u8, arg[i..], pair.from)) {
+                try folded.append(allocator, pair.to);
+                i += pair.from.len;
+                matched = true;
+                break;
+            }
+        }
+        if (matched) continue;
+        try folded.append(allocator, arg[i]);
+        i += 1;
+    }
+
+    // `(\\*)"` → `$1$1\"`: every backslash run before a quote is doubled and
+    // the quote escaped. `$dquotes` counts the replacements.
+    var escaped: std.ArrayList(u8) = .empty;
+    var dquotes: usize = 0;
+    i = 0;
+    while (i < folded.items.len) {
+        if (folded.items[i] == '\\') {
+            var slashes: usize = 0;
+            while (i + slashes < folded.items.len and folded.items[i + slashes] == '\\') slashes += 1;
+            if (i + slashes < folded.items.len and folded.items[i + slashes] == '"') {
+                try escaped.appendNTimes(allocator, '\\', slashes * 2);
+                try escaped.appendSlice(allocator, "\\\"");
+                dquotes += 1;
+                i += slashes + 1;
+                continue;
+            }
+            try escaped.appendNTimes(allocator, '\\', slashes);
+            i += slashes;
+            continue;
+        }
+        if (folded.items[i] == '"') {
+            try escaped.appendSlice(allocator, "\\\"");
+            dquotes += 1;
+            i += 1;
+            continue;
+        }
+        try escaped.append(allocator, folded.items[i]);
+        i += 1;
+    }
+
+    const text = escaped.items;
+    var quote = std.mem.indexOfAny(u8, text, " \t,") != null;
+    const meta = dquotes > 0 or hasPair(text, '%') or hasPair(text, '!');
+    if (!meta and !quote) quote = std.mem.indexOfAny(u8, text, "^&|<>()") != null;
+
+    var out: std.ArrayList(u8) = .empty;
+    if (quote) {
+        try out.append(allocator, '"');
+        try out.appendSlice(allocator, text);
+        // `(\\*)$` → `$1$1`: a trailing backslash run is doubled, or it would
+        // escape the closing quote.
+        var trailing: usize = 0;
+        while (trailing < text.len and text[text.len - 1 - trailing] == '\\') trailing += 1;
+        try out.appendNTimes(allocator, '\\', trailing);
+        try out.append(allocator, '"');
+    } else {
+        try out.appendSlice(allocator, text);
+    }
+
+    if (!meta) return out.toOwnedSlice(allocator);
+
+    // `(["^&|<>()%])` → `^$1`, then `(!)` → `^^$1`.
+    var caretted: std.ArrayList(u8) = .empty;
+    for (out.items) |c| {
+        if (c == '!') {
+            try caretted.appendSlice(allocator, "^^!");
+        } else if (std.mem.indexOfScalar(u8, "\"^&|<>()%", c) != null) {
+            try caretted.append(allocator, '^');
+            try caretted.append(allocator, c);
+        } else {
+            try caretted.append(allocator, c);
+        }
+    }
+    return caretted.toOwnedSlice(allocator);
+}
+
+/// `%[^%]+%|![^!]+!` — a `cmd.exe` variable reference, in either spelling.
+fn hasPair(text: []const u8, mark: u8) bool {
+    const first = std.mem.indexOfScalar(u8, text, mark) orelse return false;
+    if (first + 1 >= text.len) return false;
+    const rest = text[first + 1 ..];
+    const second = std.mem.indexOfScalar(u8, rest, mark) orelse return false;
+    // `[^%]+` is one or more, so `%%` is not a reference.
+    return second > 0;
+}
+
+const Homoglyph = struct { from: []const u8, to: u8 };
+
+/// The table `escapeArgument` folds before it quotes anything.
+const homoglyphs = [_]Homoglyph{
+    .{ .from = "\u{ff02}", .to = '"' },
+    .{ .from = "\u{02ba}", .to = '"' },
+    .{ .from = "\u{301d}", .to = '"' },
+    .{ .from = "\u{301e}", .to = '"' },
+    .{ .from = "\u{030e}", .to = '"' },
+    .{ .from = "\u{ff1a}", .to = ':' },
+    .{ .from = "\u{0589}", .to = ':' },
+    .{ .from = "\u{2236}", .to = ':' },
+    .{ .from = "\u{ff0f}", .to = '/' },
+    .{ .from = "\u{2044}", .to = '/' },
+    .{ .from = "\u{2215}", .to = '/' },
+    .{ .from = "\u{00b4}", .to = '/' },
+};
+
+/// Every argument escaped and joined with a space — `implode(' ', array_map(…))`.
+/// Empty for no arguments, which is what keeps a bare command bare.
+pub fn escapeAll(
+    allocator: std.mem.Allocator,
+    shell: Shell,
+    args: []const []const u8,
+) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (args, 0..) |a, n| {
+        if (n > 0) try out.append(allocator, ' ');
+        try out.appendSlice(allocator, try escapeArg(allocator, shell, a));
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// `EventDispatcher::splitScriptArgs` — the arguments a `@script` reference
+/// writes for itself.
+///
+///     Preg::matchAll('{(?:[^\s"\']+|"[^"]*"|\'[^\']*\'|["\'])+}', $command, $matches);
+///     // then each token has its QUOTE PAIRS removed
+///
+/// So quotes group and then vanish, an unclosed quote is kept as a character,
+/// and `a"b c"d` is one token reading `ab cd`.
+fn splitScriptArgs(allocator: std.mem.Allocator, command: []const u8) error{OutOfMemory}![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var i: usize = 0;
+    while (i < command.len) {
+        while (i < command.len and (command[i] == ' ' or command[i] == '\t' or
+            command[i] == '\n' or command[i] == '\r')) i += 1;
+        if (i >= command.len) break;
+
+        var token: std.ArrayList(u8) = .empty;
+        while (i < command.len and command[i] != ' ' and command[i] != '\t' and
+            command[i] != '\n' and command[i] != '\r')
+        {
+            const c = command[i];
+            if (c == '"' or c == '\'') {
+                if (std.mem.indexOfScalarPos(u8, command, i + 1, c)) |close| {
+                    try token.appendSlice(allocator, command[i + 1 .. close]);
+                    i = close + 1;
+                    continue;
+                }
+                // An unpaired quote is the pattern's `["\']` branch: it stays.
+                try token.append(allocator, c);
+                i += 1;
+                continue;
+            }
+            try token.append(allocator, c);
+            i += 1;
+        }
+        try out.append(allocator, try token.toOwnedSlice(allocator));
+    }
+    return out.toOwnedSlice(allocator);
+}
 
 /// `%ComSpec%`, which is what `cmd.exe` itself sets and the only value on a
 /// Windows machine that is reliably right.
@@ -588,7 +979,9 @@ fn dup(
         path,
     }));
 
-    try out.put("COMPOSER_DEV_MODE", if (opts.dev) "1" else "0");
+    if (!(opts.dev_only_if_unset and out.get("COMPOSER_DEV_MODE") != null)) {
+        try out.put("COMPOSER_DEV_MODE", if (opts.dev) "1" else "0");
+    }
     try out.put("COMPOSER_BIN_DIR", lay.bin);
     try out.put("COMPOSER_VENDOR_DIR", lay.vendor);
     if (opts.self_binary.len > 0) try out.put("COMPOSER_BINARY", opts.self_binary);
@@ -623,7 +1016,29 @@ fn phpLiteral(allocator: std.mem.Allocator, s: []const u8) ![]const u8 {
 
 const testing = std.testing;
 
-test "every event has the name composer.json spells" {
+test "scripts-aliases reads in both directions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\{"scripts":{"aliased":"./x"},"scripts-aliases":{"aliased":["al","a2"],"other":"bad"}}
+    , .{});
+
+    try std.testing.expectEqualStrings("aliased", aliasTarget(root, "al").?);
+    try std.testing.expectEqualStrings("aliased", aliasTarget(root, "a2").?);
+    try std.testing.expectEqual(@as(?[]const u8, null), aliasTarget(root, "aliased"));
+
+    const al = try aliasesOf(a, root, "aliased");
+    try std.testing.expectEqual(@as(usize, 2), al.len);
+    try std.testing.expectEqualStrings("al", al[0]);
+    try std.testing.expectEqualStrings("a2", al[1]);
+    // A declaration Composer throws on yields nothing rather than a guess, and
+    // a script with no aliases yields an empty list, not null.
+    try std.testing.expectEqual(@as(usize, 0), (try aliasesOf(a, root, "other")).len);
+    try std.testing.expectEqual(@as(usize, 0), (try aliasesOf(a, root, "nosuch")).len);
+}
+
+test "very event has the name composer.json spells" {
     try testing.expectEqualStrings("post-install-cmd", Event.post_install_cmd.name());
     try testing.expectEqualStrings("pre-update-cmd", Event.pre_update_cmd.name());
     try testing.expectEqualStrings("post-autoload-dump", Event.post_autoload_dump.name());
@@ -801,4 +1216,104 @@ test "cmd.exe is found from the environment, with Composer's fallback" {
     // An explicit option wins over both, which is what a test or a caller
     // pinning the interpreter needs.
     try testing.expectEqualStrings("X:\\cmd.exe", comspecFor(a, &env, "X:\\cmd.exe"));
+}
+
+test "a posix argument is single-quoted, with Composer's escape for a quote" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // "'".str_replace("'", "'\\''", $argument)."'"
+    try testing.expectEqualStrings("'plain'", try escapeArg(a, .posix, "plain"));
+    try testing.expectEqualStrings("'a b'", try escapeArg(a, .posix, "a b"));
+    try testing.expectEqualStrings("'it'\\''s'", try escapeArg(a, .posix, "it's"));
+    try testing.expectEqualStrings("'$HOME'", try escapeArg(a, .posix, "$HOME"));
+    try testing.expectEqualStrings("'*'", try escapeArg(a, .posix, "*"));
+    // escapeshellarg('') is '' — a pair of quotes, so an empty argument stays
+    // an argument instead of vanishing from the command line.
+    try testing.expectEqualStrings("''", try escapeArg(a, .posix, ""));
+
+    try testing.expectEqualStrings("'x' 'y'", try escapeAll(a, .posix, &.{ "x", "y" }));
+    try testing.expectEqualStrings("", try escapeAll(a, .posix, &.{}));
+}
+
+test "a cmd.exe argument follows Composer's Windows branch" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Every expectation here was computed by PHP, running the same function's
+    // Windows branch verbatim, rather than reasoned about from the regexes.
+    const cases = [_]struct { in: []const u8, out: []const u8 }{
+        .{ .in = "plain", .out = "plain" },
+        .{ .in = "a b", .out = "\"a b\"" },
+        .{ .in = "it's", .out = "it's" },
+        .{ .in = "", .out = "''" },
+        .{ .in = "a\"b", .out = "a\\^\"b" },
+        .{ .in = "c:\\path\\", .out = "c:\\path\\" },
+        .{ .in = "x\\\"y", .out = "x\\\\\\^\"y" },
+        .{ .in = "a\\\\\"b", .out = "a\\\\\\\\\\^\"b" },
+        .{ .in = "%PATH%", .out = "^%PATH^%" },
+        .{ .in = "!DELAYED!", .out = "^^!DELAYED^^!" },
+        .{ .in = "line\nbreak", .out = "\"line break\"" },
+        .{ .in = "amp&and", .out = "\"amp&and\"" },
+        .{ .in = "pipe|it", .out = "\"pipe|it\"" },
+        .{ .in = "paren(s)", .out = "\"paren(s)\"" },
+        .{ .in = "tab\there", .out = "\"tab\there\"" },
+        .{ .in = "comma,sep", .out = "\"comma,sep\"" },
+        // `%[^%]+%` is one or more, so a bare `%%` is not a variable.
+        .{ .in = "%%", .out = "%%" },
+    };
+    for (cases) |c| {
+        try testing.expectEqualStrings(c.out, try escapeArg(a, .cmd, c.in));
+    }
+
+    // A homoglyph is folded to the character it imitates BEFORE any of that,
+    // so it cannot reach cmd.exe looking like a quote.
+    try testing.expectEqualStrings("a\\^\"b", try escapeArg(a, .cmd, "a\u{ff02}b"));
+}
+
+test "the arguments land where the script says, or at the end" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // `@additional_args` is a str_replace on the command LINE, so it may sit
+    // inside a larger word.
+    try testing.expectEqualStrings(
+        "./x pre 'one' 'two' post",
+        try substitute(a, "./x pre @additional_args post", args_token, try escapeAll(a, .posix, &.{ "one", "two" })),
+    );
+
+    // `{ ?@no_additional_args}` — the optional space goes with the token.
+    try testing.expectEqualStrings("./x fixed", try strip(a, "./x fixed @no_additional_args", no_args_token));
+    // The space is BEFORE the token in the pattern, so a token at the start of
+    // the string leaves the space after it behind — MEASURED in PHP, which
+    // returns " ./x" here. `one` trims the command afterwards, so it makes no
+    // difference to what runs; the test records the function's own answer.
+    try testing.expectEqualStrings(" ./x", try strip(a, "@no_additional_args ./x", no_args_token));
+    try testing.expectEqualStrings("a b", try strip(a, "a @no_additional_args b", no_args_token));
+}
+
+test "a script reference splits its own arguments the way Composer does" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const two = try splitScriptArgs(a, "written1 'written two'");
+    try testing.expectEqual(@as(usize, 2), two.len);
+    try testing.expectEqualStrings("written1", two[0]);
+    try testing.expectEqualStrings("written two", two[1]);
+
+    // The quotes GROUP and then vanish, so `a"b c"d` is one argument.
+    const glued = try splitScriptArgs(a, "a\"b c\"d");
+    try testing.expectEqual(@as(usize, 1), glued.len);
+    try testing.expectEqualStrings("ab cd", glued[0]);
+
+    // An unpaired quote is the pattern's own `["\']` branch: it is kept.
+    const lone = try splitScriptArgs(a, "a'b");
+    try testing.expectEqual(@as(usize, 1), lone.len);
+    try testing.expectEqualStrings("a'b", lone[0]);
+
+    try testing.expectEqual(@as(usize, 0), (try splitScriptArgs(a, "   ")).len);
 }

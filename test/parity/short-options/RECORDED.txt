@@ -1,0 +1,48 @@
+-Nl: two booleans                                      ok
+-NP: two booleans                                      ok
+-lN: the same pair, other way round                    ok
+-tN over one package                                   ok
+-fjson: the value is attached                          ok
+-ofjson: a boolean, then the value                     ok
+-of json: value-taker last                             ok
+-nN: a global clustered with a local                   ok
+-Nq: q later in the run is inert                       ok
+-Nh: h later in the run is inert                       ok
+-vvN: the v run stays one token                        ok
+-N -- -zz: nothing after -- expands                    ok
+show -lM                                               ok
+show -lm                                               ok
+show -Dl                                               ok
+show -il                                               ok
+show -lA                                               ok
+show -pN                                               ok
+outdated -DM                                           ok
+outdated -aM                                           ok
+outdated -Df json                                      ok
+depends -rt                                            ok
+prohibits -rt                                          ok
+licenses -fjson                                        ok
+fund -fjson                                            ok
+audit -Df json                                         ok
+suggests -a                                            ok
+validate -A                                            ok
+bump -DR                                               ok
+config -lj                                             ok
+install -oa                                            ok
+update -mW                                             ok
+update -oam                                            ok
+dump-autoload -ao                                      ok
+require -wW                                            ok
+remove -wW                                             ok
+-no show                                               ok
+-nq show                                               ok
+-n -q show, for comparison                             ok
+-nq show is not quiet                                  ok
+-vv is not a cluster of two -v                         ok
+-vvv likewise                                          ok
+-dDIR: a global takes its value                        ok
+-qN: -q reaches ppkg's frame only                      diverges as recorded: composer silent, ppkg prints 2 line(s)
+-q -N: the same, unclustered                           diverges as recorded: composer silent, ppkg prints 2 line(s)
+-zz names the letter, not the token                    diverges as recorded: exit 1 vs 2, both name -z
+-Nz: the FIRST unknown letter                          diverges as recorded: exit 1 vs 2, both name -z
+-lz after a real letter                                diverges as recorded: exit 1 vs 2, both name -z

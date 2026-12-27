@@ -1,0 +1,36 @@
+# Rewritten by ./run.sh --record. Composer: Composer version 2.11.4 2026-12-09 16:36:26
+
+check-platform-reqs (no flags) json                  ok
+check-platform-reqs (no flags) exit                  ok
+check-platform-reqs --no-dev json                    ok
+check-platform-reqs --no-dev exit                    ok
+check-platform-reqs --lock json                      ok
+check-platform-reqs --lock exit                      ok
+check-platform-reqs --lock --no-dev json             ok
+check-platform-reqs --lock --no-dev exit             ok
+php version reported is the MACHINE's                ok
+and it is this interpreter, not the pin              ok
+a provided extension names its provider              ok
+no vendor/ falls back to the lock, json              ok
+no vendor/ falls back to the lock, exit              ok
+check-platform-reqs -f xml is not refused            ok
+and -f xml is not JSON either                        ok
+browse --show acme/plain                             ok
+browse --show acme/plain exit                        ok
+browse -H --show acme/plain                          ok
+browse -H --show acme/plain exit                     ok
+browse -Hs acme/plain                                ok
+browse -Hs acme/plain exit                           ok
+browse --show acme/poly                              ok
+browse --show acme/poly exit                         ok
+browse --show acme/nourl                             ok
+browse --show acme/nourl exit                        ok
+browse -H --show acme/nourl                          ok
+browse -H --show acme/nourl exit                     ok
+browse --show no/suchpkg                             ok
+browse --show no/suchpkg exit                        ok
+browse --show acme/plain acme/nourl                  ok
+browse --show acme/plain acme/nourl exit             ok
+browse warns in Composer's words                     ok
+browse with no package names the root                ok
+and prints the root's own homepage                   ok

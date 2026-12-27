@@ -857,7 +857,7 @@ fn askRequirements(
         if (std.mem.indexOfScalar(u8, spec.name, '/') == null) {
             // Not a package name: treat it as Composer treats every answer here,
             // as something to look up.
-            _ = advisory.search(allocator, io, spec.name, 15, advisory.default_repo) catch {};
+            _ = advisory.search(allocator, io, spec.name, &.{spec.name}, advisory.default_repo, .{}) catch {};
             continue;
         }
         if (spec.constraint) |c| {
@@ -1277,7 +1277,33 @@ fn validEmail(value: []const u8) bool {
 
 /// Where a `config` run reads and writes: the root project's manifest, or the
 /// machine's `config.json` under `-g`.
-pub fn targetFor(allocator: std.mem.Allocator, env: ?*EnvMap, root_dir: []const u8, global: bool) !?Target {
+pub fn targetFor(
+    allocator: std.mem.Allocator,
+    env: ?*EnvMap,
+    root_dir: []const u8,
+    global: bool,
+    /// `--file`: a composer.json or config.json somewhere else. Relative to the
+    /// WORKING DIRECTORY, as Composer resolves it (`Factory::getComposerFile`
+    /// is only the fallback; the option is used verbatim).
+    file: ?[]const u8,
+) !?Target {
+    // `BaseConfigCommand::initialize` refuses the pair before it reads
+    // anything, with this sentence, and Symfony turns the RuntimeException into
+    // exit 1. MEASURED on 2.11.4.
+    if (global and file != null) {
+        prompt.err("--file and --global can not be combined");
+        return null;
+    }
+    if (file) |f| {
+        const path = if (env) |e| try util.absPath(allocator, e, f) else f;
+        return .{
+            .path = path,
+            // Composer names the file as it was GIVEN, not as it resolved —
+            // the error sentence quotes the argument.
+            .name = f,
+            .base = std.fs.path.dirname(path) orelse root_dir,
+        };
+    }
     if (!global) return .{
         .path = try path_of(allocator, env, root_dir),
         .name = rootfile.manifestName(env),
@@ -1289,6 +1315,97 @@ pub fn targetFor(allocator: std.mem.Allocator, env: ?*EnvMap, root_dir: []const 
     };
     const path = try std.fs.path.join(allocator, &.{ home, "config.json" });
     return .{ .path = path, .name = path, .global = true, .base = home };
+}
+
+/// Create `$COMPOSER_HOME/config.json` — and, for the `config` command only,
+/// `auth.json` — when `--global` names a file that is not there yet.
+///
+/// `BaseConfigCommand::initialize` touches config.json, writes
+/// `{"config":{}}` and chmods it 0600; `ConfigCommand::initialize` does the
+/// same for auth.json with the seven empty auth blocks. MEASURED byte for byte
+/// against a fresh COMPOSER_HOME, including the 0600 mode. `repository`
+/// extends only the BASE class, so it seeds config.json and not auth.json.
+pub fn ensureGlobal(allocator: std.mem.Allocator, io: Io, env: ?*EnvMap, with_auth: bool) !void {
+    const home = auth.composerHome(allocator, env) orelse return;
+    Dir.cwd().createDirPath(io, home) catch {};
+
+    const config_body =
+        \\{
+        \\    "config": {}
+        \\}
+        \\
+    ;
+    const auth_body =
+        \\{
+        \\    "bitbucket-oauth": {},
+        \\    "github-oauth": {},
+        \\    "gitlab-oauth": {},
+        \\    "gitlab-token": {},
+        \\    "http-basic": {},
+        \\    "bearer": {},
+        \\    "forgejo-token": {}
+        \\}
+        \\
+    ;
+    try seed(io, try std.fs.path.join(allocator, &.{ home, "config.json" }), config_body);
+    if (!with_auth) return;
+    try seed(io, try std.fs.path.join(allocator, &.{ home, "auth.json" }), auth_body);
+}
+
+/// Write `body` to `path` at mode 0600, unless the file is already there.
+/// Failure is silent: Composer's own `touch`/`chmod` are wrapped in `Silencer`,
+/// and a home directory that cannot be written is reported by the read that
+/// follows, with the path in it.
+fn seed(io: Io, path: []const u8, body: []const u8) !void {
+    if (util.fileExists(io, path)) return;
+    var f = Dir.cwd().createFile(io, path, .{}) catch return;
+    defer f.close(io);
+    var buf: [256]u8 = undefined;
+    var w = f.writer(io, &buf);
+    w.interface.writeAll(body) catch return;
+    w.interface.flush() catch return;
+    // Composer's `Silencer::call('chmod', ..., 0600)`: these hold tokens.
+    if (@import("builtin").os.tag != .windows) {
+        f.setPermissions(io, @fromBackingInt(@intCast(@as(std.posix.mode_t, 0o600)))) catch {};
+    }
+}
+
+/// The auth file that goes with a target: `$COMPOSER_HOME/auth.json` under
+/// `--global`, and `auth.json` BESIDE the config file otherwise
+/// (`BaseConfigCommand::getAuthConfigFile`).
+pub fn authFileFor(allocator: std.mem.Allocator, env: ?*EnvMap, t: Target) ![]const u8 {
+    if (t.global) {
+        const home = auth.composerHome(allocator, env) orelse return error.NoComposerHome;
+        return std.fs.path.join(allocator, &.{ home, "auth.json" });
+    }
+    const dir = std.fs.path.dirname(t.path) orelse ".";
+    return std.fs.path.join(allocator, &.{ dir, "auth.json" });
+}
+
+/// `/^repos?(?:itories)?\.(.+)/` — the repository NAME a `config` key names,
+/// or null when the key is not a repositories key.
+///
+/// Split on the FIRST dot only, because a repository name contains dots:
+/// `config repo.packagist.org false` names `packagist.org`, which the generic
+/// dotted-path splitter would read as three segments.
+pub fn repositoryName(key: []const u8) ?[]const u8 {
+    const dot = std.mem.indexOfScalar(u8, key, '.') orelse return null;
+    const head = key[0..dot];
+    const rest = key[dot + 1 ..];
+    if (rest.len == 0) return null;
+    if (std.mem.eql(u8, head, "repo") or
+        std.mem.eql(u8, head, "repos") or
+        std.mem.eql(u8, head, "repositories")) return rest;
+    return null;
+}
+
+test "repositoryName accepts Composer's three spellings and keeps dotted names whole" {
+    try std.testing.expectEqualStrings("foo", repositoryName("repositories.foo").?);
+    try std.testing.expectEqualStrings("foo", repositoryName("repos.foo").?);
+    try std.testing.expectEqualStrings("packagist.org", repositoryName("repo.packagist.org").?);
+    try std.testing.expect(repositoryName("repositories") == null);
+    try std.testing.expect(repositoryName("repository.foo") == null);
+    try std.testing.expect(repositoryName("vendor-dir") == null);
 }
 
 /// The ROOT manifest's path — `$COMPOSER` names it. Every function in this

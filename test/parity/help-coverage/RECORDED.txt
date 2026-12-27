@@ -1,0 +1,82 @@
+install: 27 option(s) × 1 spelling(s)                  ok
+update: 37 option(s) × 3 spelling(s)                   ok
+require: 32 option(s) × 3 spelling(s)                  ok
+remove: 25 option(s) × 2 spelling(s)                   ok
+reinstall: 12 option(s) × 1 spelling(s)                ok
+autoload: 12 option(s) × 3 spelling(s)                 ok
+resolve: 5 option(s) × 1 spelling(s)                   ok
+lock: 2 option(s) × 1 spelling(s)                      ok
+outdated: 17 option(s) × 1 spelling(s)                 ok
+show: 23 option(s) × 2 spelling(s)                     ok
+why: 3 option(s) × 2 spelling(s)                       ok
+prohibits: 3 option(s) × 2 spelling(s)                 ok
+licenses: 3 option(s) × 2 spelling(s)                  ok
+suggests: 5 option(s) × 2 spelling(s)                  ok
+fund: 1 option(s) × 2 spelling(s)                      ok
+audit: 7 option(s) × 1 spelling(s)                     ok
+search: 4 option(s) × 2 spelling(s)                    ok
+status: 1 option(s) × 1 spelling(s)                    ok
+validate: 7 option(s) × 1 spelling(s)                  ok
+check-platform-reqs: 4 option(s) × 2 spelling(s)       ok
+browse: 2 option(s) × 2 spelling(s)                    ok
+archive: 4 option(s) × 1 spelling(s)                   ok
+exec: 1 option(s) × 1 spelling(s)                      ok
+run-script: 4 option(s) × 3 spelling(s)                ok
+init: 12 option(s) × 1 spelling(s)                     ok
+config: 11 option(s) × 1 spelling(s)                   ok
+repository: 5 option(s) × 2 spelling(s)                ok
+policy: 2 option(s) × 1 spelling(s)                    ok
+bump: 3 option(s) × 1 spelling(s)                      ok
+clear-cache: 2 option(s) × 3 spelling(s)               ok
+diagnose: 2 option(s) × 2 spelling(s)                  ok
+create-project: 5 option(s) × 2 spelling(s)            ok
+self-update: 1 option(s) × 2 spelling(s)               ok
+global: 0 option(s) × 1 spelling(s)                    ok
+completion: 1 option(s) × 1 spelling(s)                ok
+zig: 3 option(s) × 1 spelling(s)                       ok
+compat: 0 option(s) × 1 spelling(s)                    ok
+content-hash: 0 option(s) × 1 spelling(s)              ok
+about: 0 option(s) × 1 spelling(s)                     ok
+list: 6 option(s) × 1 spelling(s)                      ok
+help: 3 option(s) × 1 spelling(s)                      ok
+install: 22 Composer option(s)                         ok
+update: 33 Composer option(s)                          ok
+require: 30 Composer option(s)                         ok
+remove: 23 Composer option(s)                          ok
+reinstall: 12 Composer option(s)                       ok
+autoload: 11 Composer option(s)                        ok
+resolve: 0 Composer option(s)                          ok
+lock: 0 Composer option(s)                             ok
+outdated: 15 Composer option(s)                        ok
+show: 23 Composer option(s)                            ok
+why: 3 Composer option(s)                              ok
+prohibits: 3 Composer option(s)                        ok
+licenses: 3 Composer option(s)                         ok
+suggests: 5 Composer option(s)                         ok
+fund: 1 Composer option(s)                             ok
+audit: 7 Composer option(s)                            ok
+search: 4 Composer option(s)                           ok
+status: 0 Composer option(s)                           ok
+validate: 7 Composer option(s)                         ok
+check-platform-reqs: 3 Composer option(s)              ok
+browse: 2 Composer option(s)                           ok
+archive: 4 Composer option(s)                          ok
+exec: 1 Composer option(s)                             ok
+run-script: 4 Composer option(s)                       ok
+init: 11 Composer option(s)                            ok
+config: 11 Composer option(s)                          ok
+repository: 5 Composer option(s)                       ok
+policy: 2 Composer option(s)                           ok
+bump: 3 Composer option(s)                             ok
+clear-cache: 1 Composer option(s)                      ok
+diagnose: 0 Composer option(s)                         ok
+create-project: 24 Composer option(s)                  ok
+self-update: 11 Composer option(s)                     ok
+global: 0 Composer option(s)                           ok
+completion: 1 Composer option(s)                       ok
+zig: 0 Composer option(s)                              ok
+compat: 0 Composer option(s)                           ok
+content-hash: 0 Composer option(s)                     ok
+about: 0 Composer option(s)                            ok
+list: 3 Composer option(s)                             ok
+help: 2 Composer option(s)                             ok

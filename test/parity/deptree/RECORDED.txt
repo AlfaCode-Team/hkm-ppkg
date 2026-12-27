@@ -1,0 +1,40 @@
+why acme/c                                           ok
+why acme/c -r                                        ok
+why acme/c --tree                                    ok
+why acme/a                                           ok
+why acme/a --recursive                               ok
+why acme/b --recursive                               ok
+depends acme/sib -r                                  ok
+why acme/sib --tree                                  ok
+why acme/l4 --tree                                   ok
+why acme/prov --recursive                            ok
+why acme/legacy-c --tree                             ok
+why acme/cyc1 --tree                                 ok
+why acme/cyc2 --tree                                 ok
+why acme/selfreq --tree                              ok
+why acme/multi --tree                                ok
+why php                                              ok
+why php --tree                                       ok
+why ext-json                                         ok
+prohibits acme/c 2.0                                 ok
+prohibits acme/c 2.0 -r                              ok
+prohibits acme/c 2.0 --tree                          ok
+prohibits acme/c 1.0.0                               ok
+prohibits acme/b 2.0 --tree                          ok
+prohibits acme/l4 2.0 -r                             ok
+prohibits acme/cyc1 2.0 --tree                       ok
+prohibits php 5.0                                    ok
+prohibits php 5.0 --tree                             ok
+show --tree                                          ok
+show --tree -f json                                  ok
+show acme/a --tree                                   ok
+show acme/l1 --tree                                  ok
+show acme/cyc1 --tree                                ok
+show acme/selfreq --tree                             ok
+show acme/nodesc --tree -f json                      ok
+show acme/multi --tree -f json                       ok
+show --tree --no-dev                                 ok
+show --tree --locked                                 ok
+show --tree --latest                                 ok
+show --tree --path                                   ok
+show nosuch/pkg --tree                               ok

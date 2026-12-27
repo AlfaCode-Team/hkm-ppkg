@@ -38,8 +38,10 @@ const installers = @import("installers.zig");
 const pack = @import("pack.zig");
 const auth = @import("auth.zig");
 const prompt = @import("report.zig");
+const ambiguity = @import("ambiguity.zig");
 const util = @import("util.zig");
 const policy = @import("policy.zig");
+const advisory = @import("advisory.zig");
 const bridge = @import("bridge.zig");
 const pluginrun = @import("pluginrun.zig");
 const constraint = @import("constraint.zig");
@@ -398,7 +400,7 @@ pub fn run(
     const check_platform = !opts.ignore_platform.all and
         checksPlatform(allocator, declared, placed.items);
     if (check_platform) {
-        try writePlatformCheck(allocator, io, lay, declared, placed.items);
+        try writePlatformCheck(allocator, io, lay, declared, placed.items, opts.ignore_platform);
     } else {
         const stale = try std.fs.path.join(allocator, &.{ vendor_dir, "composer", "platform_check.php" });
         Dir.cwd().deleteFile(io, stale) catch {};
@@ -488,6 +490,39 @@ pub fn run(
     );
     if (summary.exit_code == 0) summary.exit_code = if (dumper.script_exit != 0) dumper.script_exit else post;
 
+    // `install --audit`. Composer runs this AFTER `post-install-cmd`
+    // (`Installer.php` dispatches the script at 463 and reads the audit config
+    // at 471), so it goes here rather than beside the gate above, and a hook
+    // that fixed something is reflected in what the audit sees.
+    //
+    // On `install` the flag is BOTH switches: without it Composer does not
+    // audit at all, and with it a finding returns `ERROR_AUDIT_FAILED` — 5.
+    // `update`/`require`/`remove` audit through the resolver instead and never
+    // set that code, which is why this block is install-only.
+    if (opts.policy.audit and summary.exit_code == 0 and !summary.refused) {
+        const found = advisory.audit(allocator, io, env, root_dir, .{
+            .dev = opts.dev,
+            .format = switch (opts.policy.audit_format) {
+                .table => .table,
+                .plain => .plain,
+                .json => .json,
+                .summary => .summary,
+            },
+        }) catch |e| blk: {
+            // Composer catches TransportException here and prints "Failed to
+            // audit installed packages" WITHOUT failing the install: an audit
+            // that could not reach its source has found nothing, and must not
+            // be reported as a clean bill of health either.
+            prompt.err(try std.fmt.allocPrint(
+                allocator,
+                "Failed to audit installed packages ({s}). The install itself completed.",
+                .{@errorName(e)},
+            ));
+            break :blk 0;
+        };
+        if (found != 0) summary.exit_code = 5;
+    }
+
     return summary;
 }
 
@@ -562,6 +597,13 @@ const Dumper = struct {
             return;
         }
         self.plan = plan;
+
+        // Composer's AutoloadGenerator reports ambiguity from whichever command
+        // called it, `install` included — always with the duplicates filter on,
+        // because only `dump-autoload` declares `--strict-ambiguous`.
+        const amb_classes = try ambiguity.filterClasses(self.allocator, plan.ambiguous, false);
+        const amb_folders = try ambiguity.folders(self.allocator, plan.class_paths, false);
+        for (try ambiguity.report(self.allocator, amb_classes, amb_folders)) |line| prompt.warn(line);
 
         _ = try scripts_mod.run(self.allocator, self.io, self.env, self.lay, .pre_autoload_dump, self.opts.scripts);
         try autoload.write(self.allocator, self.io, self.vendor_dir, plan);
@@ -1810,13 +1852,23 @@ fn writePlatformCheck(
     lay: layout.Layout,
     declared: manifest.Manifest,
     packages: []const lockfile.Package,
+    /// `--ignore-platform-req[s]`. Composer hands the same filter to its
+    /// AutoloadGenerator, so an ignored requirement is left OUT of the
+    /// generated file rather than written and then waived at runtime.
+    ///
+    /// Only the full-ignore form can act here. The `name+` form waives an
+    /// UPPER bound, and `platformcheck.render` reads only php's LOWER bound and
+    /// the extension names — it never emits an upper-bound test — so there is
+    /// nothing for `+` to lift, and it is a no-op by construction rather than
+    /// by omission.
+    ignore: platform.Ignore,
 ) !void {
     var list: std.ArrayList(platformcheck.Package) = .empty;
     // The ROOT package is part of the check too: its own `"php": "^8.2"` is
     // usually the highest floor in the tree and the one the operator wrote.
     try list.append(allocator, .{
         .name = declared.name,
-        .requires = declared.require,
+        .requires = try keptRequires(allocator, declared.require, ignore),
         .provides = declared.provide,
         .replaces = declared.replace,
     });
@@ -1825,25 +1877,60 @@ fn writePlatformCheck(
         const m = manifest.fromObject(allocator, pkg.raw.object) catch continue;
         try list.append(allocator, .{
             .name = pkg.name,
-            .requires = m.require,
+            .requires = try keptRequires(allocator, m.require, ignore),
             .provides = m.provide,
             .replaces = m.replace,
             .dev = pkg.dev,
         });
     }
 
+    try writePlatformCheckFrom(allocator, io, lay, declared, list.items);
+}
+
+/// Render and write `platform_check.php` from an already-built package list.
+///
+/// Split out so `dump-autoload` can regenerate the file from the INSTALLED
+/// tree, which is the repository Composer's own `dump-autoload` hands to its
+/// generator. The caller has already applied `--ignore-platform-req[s]` to the
+/// requirements in `list`.
+pub fn writePlatformCheckFrom(
+    allocator: std.mem.Allocator,
+    io: Io,
+    lay: layout.Layout,
+    declared: manifest.Manifest,
+    list: []const platformcheck.Package,
+) !void {
     const mode = platformcheck.Mode.fromConfig(declared.config_platform_check);
     const path = try std.fs.path.join(allocator, &.{ lay.vendor, "composer", "platform_check.php" });
 
     // Nothing to check: Composer unlinks the file and drops the `require` from
     // `autoload_real.php`. `runtime.alignAutoloadReal` does the second half —
     // the two have to move together, or the tree fatals on a missing file.
-    const body = (try platformcheck.render(allocator, list.items, mode)) orelse {
+    const body = (try platformcheck.render(allocator, list, mode)) orelse {
         Dir.cwd().deleteFile(io, path) catch {};
         return;
     };
 
     try util.writeFileAtomic(io, path, body);
+}
+
+/// The requirements that survive `--ignore-platform-req[s]`.
+///
+/// Non-platform requirements are never touched: the flag names itself after
+/// "php & ext- packages" and waiving `symfony/console` would be a different,
+/// much larger promise.
+pub fn keptRequires(
+    allocator: std.mem.Allocator,
+    deps: []const manifest.Dep,
+    ignore: platform.Ignore,
+) ![]const manifest.Dep {
+    if (!ignore.any()) return deps;
+    var kept: std.ArrayList(manifest.Dep) = .empty;
+    for (deps) |d| {
+        if (manifest.isPlatformName(d.name) and ignore.covers(d.name)) continue;
+        try kept.append(allocator, d);
+    }
+    return kept.toOwnedSlice(allocator);
 }
 
 /// Does this project have anything for `platform_check.php` to check?
@@ -2989,4 +3076,43 @@ test "the strict verdict is 6 for a class its psr-4 rule cannot load, and 0 for 
     // The same folder with the class in its own file is clean: no violation.
     try util.writeFileAtomic(io, file, "<?php\nnamespace Acme;\nclass Wrong {}\n");
     try std.testing.expectEqual(@as(u8, 0), try strictPsrVerdict(a, io, lay, plan, vendor));
+}
+
+test "--ignore-platform-req drops only the platform requirements it names" {
+    const a = testing.allocator;
+    const deps = [_]manifest.Dep{
+        .{ .name = "php", .constraint = "^8.2" },
+        .{ .name = "ext-intl", .constraint = "*" },
+        .{ .name = "ext-mbstring", .constraint = "*" },
+        .{ .name = "symfony/console", .constraint = "^6.0" },
+    };
+
+    // Nothing ignored: the slice is handed back untouched.
+    const none = try keptRequires(a, &deps, .{});
+    try testing.expectEqual(@as(usize, 4), none.len);
+
+    // MEASURED 2026-12-23 against `composer install --ignore-platform-req=ext-mbstring`
+    // with `config.platform-check: true`: the generated platform_check.php keeps
+    // `extension_loaded('intl')` and drops `extension_loaded('mbstring')`.
+    const one = try keptRequires(a, &deps, .{ .names = &.{"ext-mbstring"} });
+    defer a.free(one);
+    try testing.expectEqual(@as(usize, 3), one.len);
+    for (one) |d| try testing.expect(!std.mem.eql(u8, d.name, "ext-mbstring"));
+
+    // A non-platform requirement is never waived by this flag, whatever is named.
+    const pkg = try keptRequires(a, &deps, .{ .names = &.{"symfony/console"} });
+    defer a.free(pkg);
+    try testing.expectEqual(@as(usize, 4), pkg.len);
+
+    // `*` covers every platform name and no package name.
+    const all = try keptRequires(a, &deps, .{ .all = true });
+    defer a.free(all);
+    try testing.expectEqual(@as(usize, 1), all.len);
+    try testing.expectEqualStrings("symfony/console", all[0].name);
+
+    // The `+` form waives an UPPER bound. platform_check emits no upper-bound
+    // test, so the requirement stays — a no-op by construction, not by omission.
+    const upper = try keptRequires(a, &deps, .{ .names = &.{"php+"} });
+    defer a.free(upper);
+    try testing.expectEqual(@as(usize, 4), upper.len);
 }

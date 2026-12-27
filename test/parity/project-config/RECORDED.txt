@@ -1,0 +1,34 @@
+two values are type and url                            ok
+one value false disables                               ok
+one value 0 disables                                   ok
+a value starting { is JSON                             ok
+one value true is refused                              ok
+no value at all is refused                             ok
+--unset removes the entry                              ok
+repo. is the same key                                  ok
+repos. is the same key                                 ok
+the name is after the FIRST dot                        ok
+--append one entry                                     ok
+--append a disable entry                               ok
+a plain key                                            ok
+a bool key                                             ok
+--unset a plain key                                    ok
+write then read back                                   ok
+--file writes the other file                           ok
+--file a plain key                                     diverges as recorded: composer=0 ppkg=1 line(s) matching
+--file -f spelling                                     diverges as recorded: composer=0 ppkg=1 line(s) matching
+--file= spelling                                       diverges as recorded: composer=0 ppkg=1 line(s) matching
+--file and --global together                           ok
+--file that does not exist                             ok
+config --global seeds both                             diverges as recorded: composer=0 ppkg=1 line(s) matching
+config --global -g spelling                            diverges as recorded: composer=0 ppkg=1 line(s) matching
+config --global a repository                           ok
+config --global --unset empties the block              diverges as recorded: composer=1 ppkg=0 line(s) matching
+repository add                                         ok
+repository --global add                                ok
+repository --file add                                  ok
+repository --file -f spelling                          ok
+repository --file that is absent                       ok
+repository --file and --global                         ok
+repository list                                        ok
+repository --global list                               ok

@@ -35,6 +35,7 @@ const std = @import("std");
 const rootfile = @import("rootfile.zig");
 const layout = @import("layout.zig");
 const manifest = @import("manifest.zig");
+const ambiguity = @import("ambiguity.zig");
 const classmap = @import("classmap.zig");
 const runtime = @import("runtime.zig");
 
@@ -69,6 +70,11 @@ pub const FileEntry = struct {
 pub const ClassEntry = struct {
     fqcn: []const u8,
     path: Path,
+    /// The file as the SCAN found it — an absolute path. Not written anywhere:
+    /// it is what the ambiguity report quotes, and Composer quotes the same
+    /// absolute form. Empty for the one entry that is injected rather than
+    /// scanned (`Composer\InstalledVersions`).
+    abs: []const u8 = "",
 };
 
 /// Everything the five files are rendered from.
@@ -76,6 +82,13 @@ pub const Plan = struct {
     psr4: []const Psr,
     psr0: []const Psr,
     classes: []const ClassEntry,
+    /// Classes the scan found in more than one FILE, UNFILTERED — the caller
+    /// applies Composer's duplicates filter, because `--strict-ambiguous` is
+    /// exactly the choice to skip it.
+    ambiguous: []const ambiguity.ClassAmbiguity = &.{},
+    /// Every path in the class map, then every losing path above: the list
+    /// `ClassMap::findAmbiguousFolders` is given.
+    class_paths: []const []const u8 = &.{},
     files: []const FileEntry,
     /// `include-path` directories, in package-map order — root first, then the
     /// installed packages. Composer writes these to `include_paths.php` and
@@ -277,10 +290,14 @@ pub fn plan(
     std.mem.sort(Psr, merged0, {}, prefixDescending);
     std.mem.sort(ClassEntry, classes.items, {}, classAscending);
 
+    const deduped = try dedupeClasses(allocator, classes.items);
+
     return .{
         .psr4 = merged4,
         .psr0 = merged0,
-        .classes = try dedupeClasses(allocator, classes.items),
+        .classes = deduped.classes,
+        .ambiguous = deduped.ambiguous,
+        .class_paths = deduped.paths,
         .files = try files.toOwnedSlice(allocator),
         .include_paths = try include_paths.toOwnedSlice(allocator),
         .root_target = try rootTargetLoader(allocator, lay, root),
@@ -1006,7 +1023,7 @@ fn acceptFile(
 
     const psr = switch (mode) {
         .classmap => {
-            for (file_classes) |f| try classes.append(allocator, .{ .fqcn = f.fqcn, .path = anchored });
+            for (file_classes) |f| try classes.append(allocator, .{ .fqcn = f.fqcn, .path = anchored, .abs = f.path });
             return;
         },
         .psr => |p| p,
@@ -1024,7 +1041,7 @@ fn acceptFile(
     for (file_classes) |f| {
         const sub_path = (try expectedSubPath(allocator, f.fqcn, psr.prefix, psr.kind == .psr0)) orelse continue;
         if (std.mem.eql(u8, sub_path, real_sub)) {
-            try valid.append(allocator, .{ .fqcn = f.fqcn, .path = anchored });
+            try valid.append(allocator, .{ .fqcn = f.fqcn, .path = anchored, .abs = f.path });
         }
     }
 
@@ -1325,15 +1342,68 @@ fn mergeByPrefix(allocator: std.mem.Allocator, rules: []const Psr) ![]Psr {
     return out.toOwnedSlice(allocator);
 }
 
+/// What a dedupe produced: the map, and what it had to throw away.
+const Deduped = struct {
+    classes: []const ClassEntry,
+    ambiguous: []const ambiguity.ClassAmbiguity,
+    /// The map's paths, then the discarded ones. Composer assembles exactly
+    /// this list before looking for case-only folder collisions.
+    paths: []const []const u8,
+};
+
 /// First declaration of a class wins, matching Composer, which keeps the first
 /// and warns about the rest.
-fn dedupeClasses(allocator: std.mem.Allocator, sorted: []const ClassEntry) ![]const ClassEntry {
+///
+/// `sorted` is sorted by class name with a STABLE sort, so entries for one
+/// class are still in scan order and the first of them is the one Composer's
+/// `addClass` would have kept. A later entry whose path is the SAME file is
+/// not ambiguous — Composer's check is `$filePath !== getClassPath($class)`,
+/// and one file scanned twice through two rules is one declaration.
+fn dedupeClasses(allocator: std.mem.Allocator, sorted: []const ClassEntry) !Deduped {
     var out: std.ArrayList(ClassEntry) = .empty;
+    var ambiguous: std.ArrayList(ambiguity.ClassAmbiguity) = .empty;
+    var others: std.ArrayList([]const u8) = .empty;
+    var discarded: std.ArrayList([]const u8) = .empty;
+
     for (sorted) |c| {
-        if (out.items.len > 0 and std.mem.eql(u8, out.items[out.items.len - 1].fqcn, c.fqcn)) continue;
-        try out.append(allocator, c);
+        const same = out.items.len > 0 and std.mem.eql(u8, out.items[out.items.len - 1].fqcn, c.fqcn);
+        if (!same) {
+            try flushAmbiguity(allocator, &out, &others, &ambiguous);
+            try out.append(allocator, c);
+            continue;
+        }
+        const kept = out.items[out.items.len - 1];
+        if (std.mem.eql(u8, kept.abs, c.abs)) continue;
+        try others.append(allocator, c.abs);
+        try discarded.append(allocator, c.abs);
     }
-    return out.toOwnedSlice(allocator);
+    try flushAmbiguity(allocator, &out, &others, &ambiguous);
+
+    var paths: std.ArrayList([]const u8) = .empty;
+    for (out.items) |c| if (c.abs.len > 0) try paths.append(allocator, c.abs);
+    try paths.appendSlice(allocator, discarded.items);
+
+    return .{
+        .classes = try out.toOwnedSlice(allocator),
+        .ambiguous = try ambiguous.toOwnedSlice(allocator),
+        .paths = try paths.toOwnedSlice(allocator),
+    };
+}
+
+fn flushAmbiguity(
+    allocator: std.mem.Allocator,
+    out: *std.ArrayList(ClassEntry),
+    others: *std.ArrayList([]const u8),
+    ambiguous: *std.ArrayList(ambiguity.ClassAmbiguity),
+) !void {
+    if (others.items.len == 0) return;
+    const kept = out.items[out.items.len - 1];
+    try ambiguous.append(allocator, .{
+        .fqcn = kept.fqcn,
+        .kept = kept.abs,
+        .others = try others.toOwnedSlice(allocator),
+    });
+    others.* = .empty;
 }
 
 fn prefixDescending(_: void, a: Psr, b: Psr) bool {

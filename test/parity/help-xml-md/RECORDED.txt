@@ -1,0 +1,26 @@
+list --format=xml parses, and exits 0                      ok
+the root is <symfony name version>                         ok
+it carries <commands> then <namespaces>                    ok
+every <command> has Symfony's five children, in order      ok
+<defaults> appears exactly where a value is accepted       ok
+the same rule holds in Composer's XML                      ok
+shortcuts= only where there is more than one short spelling ok, 42 of them
+every markdown heading is underlined to its own width      ok, 42 sections
+Composer's markdown reads back the same way                ok, 37 sections
+every index anchor points at a section that exists         ok, 67 entries
+the index is sorted                                        ok
+a project script is a command in XML and in markdown       ok
+help <cmd> --format=xml equals its entry in the list       ok
+help <cmd> --format=md equals its section in the list      ok
+--short json is four keys, in order, on both tools         ok
+--short usage is exactly the aliases of the full descriptor ok, 42 commands
+--short xml is <usages> and <description>, on both tools   ok
+--short md carries no option or argument heading           ok
+--raw changes nothing in a machine shape, on both tools    ok
+ppkg's json, xml and md agree on every structural fact     ok, 42 commands
+shared (command, option/argument) groups compared          1282
+groups skipped for want of a counterpart                   command 6, option 22, argument 24, md option 22, md argument 24
+completion <shell> is_required                             diverges as recorded: ppkg requires it; Composer's XML says optional and then exits 2 anyway
+completion <shell> Is required                             diverges as recorded: the same divergence, as markdown spells it
+create-project <package> is_required                       diverges as recorded: ppkg requires it and says so; Composer's XML says optional
+create-project <package> Is required                       diverges as recorded: the same divergence, as markdown spells it

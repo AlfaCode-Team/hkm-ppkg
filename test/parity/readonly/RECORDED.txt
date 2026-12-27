@@ -1,4 +1,4 @@
-Recorded side-by-side: composer 2.11.2 vs ppkg, 2026-12-12.
+Recorded side-by-side: composer 2.11.4 vs ppkg, 2026-12-24.
 Regenerate with ./run.sh --record.
 
 The fixture is built by Composer (path repositories), and both tools read that tree.
@@ -66,7 +66,7 @@ show -s -N: the root name                      ok
 show acme/a -P: name                           ok
 show acme/a -P: install path                   ok
 show acme/b -D: not a direct dependency, exit status ok
-show acme/a: the versions line                 diverges as recorded: composer=* 1.2.0 ppkg=
+show acme/a: the versions line                 ok
 install: failing pre-install-cmd, exit status  ok
 install: failing pre-install-cmd does not claim up to date ok
 install: compat refusal (only + exclude), exit status ok

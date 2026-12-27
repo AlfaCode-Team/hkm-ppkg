@@ -31,6 +31,8 @@ var color_err = false;
 var detected_out = false;
 var detected_err = false;
 var quiet_mode = false;
+/// `--raw`: every writer drops the gutter, the corners and the colour.
+var plain_mode = false;
 
 /// This terminal, as the package's output sink.
 pub fn sink() ppkg.report.Sink {
@@ -47,6 +49,7 @@ pub fn sink() ppkg.report.Sink {
         .blank = blank,
         .raw = raw,
         .quiet = setQuiet,
+        .undecorate = setPlain,
         .color = setColor,
         .ask = ask,
     };
@@ -176,6 +179,16 @@ pub fn setQuiet(on: bool) void {
     quiet_mode = on;
 }
 
+/// `--raw`: the same content with no frame around it.
+///
+/// Colour goes with the frame rather than being switched off separately: the
+/// styles are concatenated into the format strings at compile time, so the
+/// plain spelling of each writer simply has none. A reader who wants colour
+/// without the gutter has `--ansi`, which this does not touch.
+pub fn setPlain(on: bool) void {
+    plain_mode = on;
+}
+
 /// `--ansi` (true), `--no-ansi` (false), or back to what `init` detected (null).
 /// Colour on a non-tty is a legitimate request: it is how a CI log viewer that
 /// understands ANSI gets coloured output through a pipe.
@@ -283,35 +296,45 @@ const corner_top = green ++ "┌" ++ reset;
 const corner_bot = green ++ "└" ++ reset;
 
 pub fn intro(title: []const u8) void {
+    if (plain_mode) return out("{s}\n", .{title});
     out("\n" ++ corner_top ++ "  " ++ bold ++ "{s}" ++ reset ++ "\n" ++ bar ++ "\n", .{title});
 }
 
 pub fn outro(message: []const u8) void {
+    if (plain_mode) return out("{s}\n", .{message});
     out(bar ++ "\n" ++ corner_bot ++ "  " ++ green ++ "{s}" ++ reset ++ "\n\n", .{message});
 }
 
 pub fn note(line: []const u8) void {
+    if (plain_mode) return out("  {s}\n", .{line});
     out(bar ++ "  {s}\n", .{line});
 }
 
 pub fn ok(line: []const u8) void {
+    if (plain_mode) return out("  {s}\n", .{line});
     out(bar ++ "  " ++ green ++ "✓" ++ reset ++ " {s}\n", .{line});
 }
 
 pub fn muted(line: []const u8) void {
+    if (plain_mode) return out("  {s}\n", .{line});
     out(bar ++ "  " ++ gray ++ "{s}" ++ reset ++ "\n", .{line});
 }
 
 /// stderr: commentary, not the answer.
 pub fn warn(line: []const u8) void {
+    if (plain_mode) return diag("  {s}\n", .{line});
     diag(bar ++ "  " ++ yellow ++ "▲ {s}" ++ reset ++ "\n", .{line});
 }
 
 pub fn blank() void {
+    if (plain_mode) return out("\n", .{});
     out(bar ++ "\n", .{});
 }
 
 pub fn section(title: []const u8) void {
+    // At column 0, where the frame would have indented it: a section heading
+    // that lines up with its own rows is no longer a heading.
+    if (plain_mode) return out("{s}\n", .{title});
     out(bar ++ "  " ++ bold ++ "{s}" ++ reset ++ "\n", .{title});
 }
 
@@ -319,6 +342,13 @@ pub fn section(title: []const u8) void {
 /// the column still gets a gap, or a long usage line reads as one word.
 pub fn item(key: []const u8, desc: []const u8) void {
     const w = displayWidth(key);
+    if (plain_mode) {
+        if (w >= 30) return out("  {s}  {s}\n", .{ key, desc });
+        var pad_buf: [30]u8 = undefined;
+        const pad = pad_buf[0 .. 30 - w];
+        @memset(pad, ' ');
+        return out("  {s}{s}{s}\n", .{ key, pad, desc });
+    }
     if (w >= 30) {
         out(bar ++ "  " ++ cyan ++ "{s}" ++ reset ++ "  " ++ gray ++ "{s}" ++ reset ++ "\n", .{ key, desc });
         return;

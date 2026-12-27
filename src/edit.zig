@@ -22,11 +22,13 @@ const jsonedit = @import("jsonedit.zig");
 const packagist = @import("packagist.zig");
 const constraint = @import("constraint.zig");
 const resolve = @import("resolve.zig");
+const lockfile = @import("lock.zig");
 const policy_mod = @import("policy.zig");
 const install = @import("install.zig");
 const fetch = @import("fetch.zig");
 const platform = @import("platform.zig");
 const util = @import("util.zig");
+const settings = @import("settings.zig");
 const scripts_mod = @import("scripts.zig");
 const platform_mod = @import("platform.zig");
 const prompt = @import("report.zig");
@@ -90,13 +92,32 @@ pub const Options = struct {
     with_all_dependencies: bool = false,
     /// `-w` — the same, except for packages the root requires directly.
     with_dependencies: bool = false,
+    /// `remove --unused` — also remove every package the lock holds that no
+    /// root requirement reaches. `remove` only.
+    unused: bool = false,
     /// `--update-no-dev` — resolve and install without the dev requirements,
     /// even when adding to `require-dev`.
     update_no_dev: bool = false,
+    /// `-m, --minimal-changes` — during a `-w`/`-W` update, keep the
+    /// transitive packages the lock already holds where they are.
+    minimal_changes: bool = false,
     prefer_lowest: bool = false,
     prefer_stable: bool = false,
     /// `--ignore-platform-req` — platform requirements not to enforce.
     ignore_platform: platform_mod.Ignore = .{},
+    /// `-a, --classmap-authoritative` — a classmap that is the whole truth, so
+    /// a class absent from it is not then searched for on disk.
+    classmap_authoritative: bool = false,
+    /// `--apcu-autoloader` and `--apcu-autoloader-prefix <p>`.
+    apcu: bool = false,
+    apcu_prefix: ?[]const u8 = null,
+    /// `--no-progress` — drop the per-package lines, keep the summary.
+    quiet_progress: bool = false,
+    /// `--prefer-dist` / `--prefer-source` / `--prefer-install <which>`.
+    prefer: ?settings.Preference = null,
+    /// `--strict-psr-autoloader` — a PSR-4 namespace that does not resolve to
+    /// its directory is an error rather than a warning.
+    strict_psr: bool = false,
     /// The ROOT package's `scripts`, passed to the update and install this
     /// command runs on the user's behalf.
     scripts: scripts_mod.Options = .{},
@@ -183,14 +204,107 @@ pub fn require(
 }
 
 /// `hkm ppkg remove <name>…`
+/// The locked packages no root requirement reaches — `remove --unused`.
+///
+/// `RemoveCommand` seeds `$required` from the root's `require` AND
+/// `require-dev`, then runs a fixed point: any locked package whose NAMES meet
+/// something already required contributes its own `require` targets and drops
+/// out of the candidate set. Whatever is still a candidate when a pass finds
+/// nothing is unused.
+///
+/// "NAMES" is `$package->getNames()`, not `getName()` — a package that
+/// `provide`s or `replace`s something required counts as required. Reading
+/// that as the package name alone would report a replacement package as
+/// unused and remove something the tree depends on.
+fn unusedNames(
+    allocator: std.mem.Allocator,
+    root: manifest.Manifest,
+    packages: []const lockfile.Package,
+) ![]const []const u8 {
+    var required: std.StringHashMapUnmanaged(void) = .empty;
+    for ([_][]const manifest.Dep{ root.require, root.require_dev }) |list| {
+        for (list) |d| try required.put(allocator, d.name, {});
+    }
+
+    // The candidate set, which shrinks as packages are found to be reachable.
+    var cand: std.ArrayList(lockfile.Package) = .empty;
+    for (packages) |pkg| try cand.append(allocator, pkg);
+
+    var found = true;
+    while (found) {
+        found = false;
+        var i: usize = 0;
+        while (i < cand.items.len) {
+            const pkg = cand.items[i];
+            if (!reaches(required, pkg)) {
+                i += 1;
+                continue;
+            }
+            // Reachable: its own requirements become required too, and it
+            // leaves the candidate set.
+            if (pkg.raw == .object) {
+                if (pkg.raw.object.get("require")) |req| {
+                    if (req == .object) {
+                        for (req.object.keys()) |k| try required.put(allocator, k, {});
+                    }
+                }
+            }
+            _ = cand.orderedRemove(i);
+            found = true;
+        }
+    }
+
+    var out: std.ArrayList([]const u8) = .empty;
+    for (cand.items) |pkg| try out.append(allocator, pkg.name);
+    return out.toOwnedSlice(allocator);
+}
+
+/// Does any name this package answers to appear in `required`?
+fn reaches(required: std.StringHashMapUnmanaged(void), pkg: lockfile.Package) bool {
+    if (required.contains(pkg.name)) return true;
+    if (pkg.raw != .object) return false;
+    for ([_][]const u8{ "provide", "replace" }) |key| {
+        if (pkg.raw.object.get(key)) |v| {
+            if (v == .object) {
+                for (v.object.keys()) |k| if (required.contains(k)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 pub fn remove(
     allocator: std.mem.Allocator,
     io: Io,
     env: *EnvMap,
     root_dir: []const u8,
-    names: []const []const u8,
+    names_in: []const []const u8,
     opts: Options,
 ) !u8 {
+    // `--unused` adds the lock's unreachable packages to whatever was named,
+    // and is the one case where naming nothing is allowed — Composer's own
+    // guard is `packages === [] && !getOption('unused')`.
+    var names = names_in;
+    var unused_added: usize = 0;
+    if (opts.unused) {
+        const lock = lockfile.read(allocator, io, env, root_dir) catch null orelse {
+            prompt.err("A valid composer.lock file is required to run this command with --unused");
+            return 1;
+        };
+        const root = (try manifest.readRoot(allocator, io, env, root_dir)) orelse manifest.Manifest{};
+        const extra = try unusedNames(allocator, root, lock.packages);
+        if (names.len == 0 and extra.len == 0) {
+            // Composer's wording, and its exit status: this is not a failure.
+            prompt.note("No unused packages to remove");
+            return 0;
+        }
+        var merged: std.ArrayList([]const u8) = .empty;
+        for (names) |n| try merged.append(allocator, n);
+        for (extra) |n| try merged.append(allocator, n);
+        names = merged.items;
+        unused_added = extra.len;
+    }
+
     if (names.len == 0) {
         prompt.err("Nothing to remove. Give at least one package name.");
         return 2;
@@ -212,6 +326,8 @@ pub fn remove(
     const other: []const u8 = if (opts.dev) "require" else "require-dev";
 
     var removed: usize = 0;
+    // The names this removal frees, which become the resolution's allow-list.
+    var touched: std.ArrayList([]const u8) = .empty;
     for (names) |pattern| {
         // `symfony/*` removes everything matching, which Composer supports
         // through `BasePackage::packageNameToRegexp`.
@@ -219,6 +335,7 @@ pub fn remove(
         for (here) |name| {
             _ = try doc.removeLink(section, name);
             removed += 1;
+            try touched.append(allocator, name);
             prompt.item(name, try std.fmt.allocPrint(allocator, "removed from {s}", .{section}));
         }
         if (here.len > 0) continue;
@@ -239,10 +356,25 @@ pub fn remove(
             continue;
         }
 
-        prompt.muted(try std.fmt.allocPrint(allocator, "  {s} is not required; nothing to do.", .{pattern}));
+        // An `--unused` name is EXPECTED not to be in the manifest — that is
+        // what made it unused. Composer says so in these words and carries on
+        // to the re-lock, which is where the package actually leaves.
+        if (opts.unused) {
+            prompt.item(pattern, "is not required in your composer.json and has not been removed");
+            // It is not in the manifest, but it IS what this run is removing,
+            // so it belongs in the allow-list or the re-resolve would pin it.
+            try touched.append(allocator, pattern);
+        } else {
+            prompt.muted(try std.fmt.allocPrint(allocator, "  {s} is not required; nothing to do.", .{pattern}));
+        }
     }
 
-    if (removed == 0) return 0;
+    // `--unused` re-locks even when the manifest did not change: the orphans it
+    // found are in the LOCK, not in `require`, so removing nothing from the
+    // manifest is the normal case and the re-resolve is the whole point.
+    // MEASURED: `composer remove --unused` reports "Lock file operations: 0
+    // installs, 0 updates, 1 removal" with an untouched `require`.
+    if (removed == 0 and unused_added == 0) return 0;
 
     const after = try doc.output();
     if (opts.dry_run) {
@@ -251,15 +383,36 @@ pub fn remove(
     }
 
     try util.writeFileAtomic(io, path, after);
-    return try settle(allocator, io, env, root_dir, path, before, &.{}, opts);
+    // The transitive modes are accepted on `remove` and cannot change its
+    // outcome, in Composer as here. `setUpdateAllowList` gets the REMOVED
+    // names, and by the time the update runs those packages are out of the
+    // manifest, so the walk that `-w`/`-W` widens has nothing to start from.
+    // MEASURED on a tree where psr/log is both a root requirement and a
+    // dependency of the package being removed: `composer remove monolog/monolog`
+    // leaves psr/log at 1.0.2 with no flag, with `-W`, and with
+    // `--no-update-with-dependencies` alike. Expanding from the lock's record
+    // of what the removed package USED to require moved it to 1.1.4 here, which
+    // is a change Composer does not make.
+    var settle_opts = opts;
+    settle_opts.with_dependencies = false;
+    settle_opts.with_all_dependencies = false;
+    return try settle(allocator, io, env, root_dir, path, before, touched.items, settle_opts);
 }
 
 /// Re-lock and install, restoring the manifest if either step fails.
 ///
 /// `touched` are the packages this edit named. They become the resolution's
 /// allow-list, because `require` is a PARTIAL update in Composer and always
-/// has been: adding one package must not silently bump the other forty. A
-/// removal passes none, since taking a package out can only free constraints.
+/// has been: adding one package must not silently bump the other forty.
+///
+/// A removal passes its own names, for the same reason. This used to pass none
+/// — "taking a package out can only free constraints" — which made `remove` a
+/// FULL resolve that could move anything. MEASURED: `RemoveCommand` starts from
+/// `Request::UPDATE_LISTED_WITH_TRANSITIVE_DEPS_NO_ROOT_REQUIRE`, so Composer
+/// keeps the other root requirements pinned, and `--no-update-with-dependencies`
+/// narrows it to the listed packages alone. With an empty allow-list
+/// `pinNames` returns before it ever reads `with_dependencies`, so all three of
+/// remove's dependency flags were accepted and dropped.
 fn settle(
     allocator: std.mem.Allocator,
     io: Io,
@@ -288,6 +441,7 @@ fn settle(
         .only = touched,
         .with_dependencies = opts.with_dependencies,
         .with_all_dependencies = opts.with_all_dependencies,
+        .minimal_changes = opts.minimal_changes,
         .prefer_lowest = opts.prefer_lowest,
         .prefer_stable = opts.prefer_stable,
         .ignore_platform = opts.ignore_platform,
@@ -319,6 +473,15 @@ fn settle(
         .scripts = opts.scripts,
         .dev = !opts.update_no_dev,
         .ignore_platform = opts.ignore_platform,
+        // Composer's require/remove carry install's autoloader options and hand
+        // them to the same generator; without these the flags parsed above
+        // would have been accepted and then dropped on the floor.
+        .classmap_authoritative = opts.classmap_authoritative,
+        .apcu = opts.apcu,
+        .apcu_prefix = opts.apcu_prefix,
+        .quiet_progress = opts.quiet_progress,
+        .prefer = opts.prefer,
+        .enforce_strict_psr = opts.strict_psr,
         // Composer's RequireCommand and RemoveCommand both drive `Installer`
         // with `update(true)`, so the script pair is the update one.
         .update = true,
@@ -543,4 +706,75 @@ test "sort-packages is read from the manifest text" {
         \\{"name": "acme/app"}
     ));
     try testing.expect(!sortPackages("not json at all"));
+}
+
+/// Build a locked package whose `raw` carries the given JSON object.
+fn lockedFrom(allocator: std.mem.Allocator, json_text: []const u8) !lockfile.Package {
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json_text, .{});
+    const obj = parsed.value;
+    return .{
+        .name = obj.object.get("name").?.string,
+        .version = "1.0.0",
+        .raw = obj,
+    };
+}
+
+test "unused walks to a fixed point and keeps what the root reaches" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+
+    // root requires A. A requires B. C is reachable from nothing.
+    const pkgs = [_]lockfile.Package{
+        try lockedFrom(al, "{\"name\":\"v/a\",\"require\":{\"v/b\":\"^1.0\"}}"),
+        try lockedFrom(al, "{\"name\":\"v/b\"}"),
+        try lockedFrom(al, "{\"name\":\"v/c\"}"),
+    };
+    const root = manifest.Manifest{ .require = &.{.{ .name = "v/a", .constraint = "^1.0" }} };
+    const unused = try unusedNames(al, root, &pkgs);
+    try testing.expectEqual(@as(usize, 1), unused.len);
+    try testing.expectEqualStrings("v/c", unused[0]);
+}
+
+test "unused counts a package that provides or replaces a required name" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+
+    // Nothing is named `psr/log-implementation` directly; v/impl PROVIDES it.
+    // Reading `getNames()` as the package name alone would call v/impl unused
+    // and remove something the tree depends on.
+    for ([_][]const u8{ "provide", "replace" }) |key| {
+        const text = try std.fmt.allocPrint(
+            al,
+            "{{\"name\":\"v/impl\",\"{s}\":{{\"psr/log-implementation\":\"1.0\"}}}}",
+            .{key},
+        );
+        const pkgs = [_]lockfile.Package{try lockedFrom(al, text)};
+        const root = manifest.Manifest{
+            .require = &.{.{ .name = "psr/log-implementation", .constraint = "1.0" }},
+        };
+        const unused = try unusedNames(al, root, &pkgs);
+        try testing.expectEqual(@as(usize, 0), unused.len);
+    }
+}
+
+test "unused seeds from require-dev as well as require" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+
+    const pkgs = [_]lockfile.Package{
+        try lockedFrom(al, "{\"name\":\"v/tool\"}"),
+        try lockedFrom(al, "{\"name\":\"v/stray\"}"),
+    };
+    const root = manifest.Manifest{
+        .require_dev = &.{.{ .name = "v/tool", .constraint = "^1.0" }},
+    };
+    const unused = try unusedNames(al, root, &pkgs);
+    try testing.expectEqual(@as(usize, 1), unused.len);
+    try testing.expectEqualStrings("v/stray", unused[0]);
 }

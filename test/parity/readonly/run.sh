@@ -301,11 +301,14 @@ check "show acme/a -P: install path" "$c" "$p"
 ( cd "$d" && "$ppkg" show acme/b -D >/dev/null 2>&1 ); p_rc=$?
 check "show acme/b -D: not a direct dependency, exit status" "$c_rc" "$p_rc"
 
-# The lookup prints Composer's detail view; ppkg prints the one-line row and
-# a warning. Recorded: Composer's answer is its `versions` line, ppkg has none.
+# Both tools print the detail view. Until 2026-12-24 this was a recorded
+# divergence — ppkg printed a one-line row and a warning, so it had no
+# `versions` line at all. The whole view is compared row by row in
+# test/parity/show-detail; what this asserts is that the reader `readonly`
+# exercises, over a tree REAL Composer built, reaches the same answer.
 c=$( cd "$d" && composer show acme/a 2>/dev/null | sed -n 's/^versions : //p' )
 p=$( cd "$d" && "$ppkg" show acme/a 2>/dev/null | sed -n 's/^versions : //p' )
-row "show acme/a: the versions line" "* 1.2.0" "" "$c" "$p"
+check "show acme/a: the versions line" "$c" "$p"
 
 # ── install: a refused run exits non-zero (P6 item 3) ─────────────────────────
 # A refusal or a failing pre-install hook installs nothing, so it must not exit

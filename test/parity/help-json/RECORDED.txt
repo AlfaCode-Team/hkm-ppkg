@@ -1,0 +1,11 @@
+list --format=json parses, and exits 0                     ok
+application carries name and version                       ok
+every descriptor has Symfony's six keys, in order          ok
+an empty argument map is [] as PHP encodes one             ok
+a project script is a command on both                      ok
+its alias is in the namespace, which is sorted             ok
+help <cmd> --format=json equals its entry in the list      ok
+help <script> --format=json describes the script           ok
+shared (command, option/argument) groups compared          666
+completion <shell> is_required                             diverges as recorded: ppkg requires it; Composer's JSON says optional and then exits 2 anyway
+create-project <package> is_required                       diverges as recorded: ppkg requires it and says so; Composer's JSON says optional

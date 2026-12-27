@@ -79,6 +79,13 @@ pub const Fact = struct {
     normalized: []const u8,
     /// Did this come from `config.platform` rather than from the runtime?
     overridden: bool = false,
+    /// What the RUNTIME said, when an override replaced a real value. Empty
+    /// when the override invented a package the machine does not have.
+    ///
+    /// Kept because Composer's description for an overridden package names it:
+    /// `Package overridden via config.platform, actual: 8.6.1`, or
+    /// `, same as actual` when the two agree. Nothing else reads it.
+    actual_pretty: []const u8 = "",
     /// A name this machine ANSWERS TO without having a library of that name.
     ///
     /// `lib-libxml` provides `lib-dom-libxml`: a constraint on the latter is
@@ -367,6 +374,7 @@ fn applyOverrides(
                     .pretty = o.constraint,
                     .normalized = try lock.normalizeVersion(allocator, o.constraint),
                     .overridden = true,
+                    .actual_pretty = f.pretty,
                 };
             }
             replaced = true;
@@ -708,4 +716,101 @@ test "checkWith: php+ passes a version above the ceiling and fails one below the
     // says nothing about the floor.
     const below = plat.checkWith(a, .{ .name = "php", .constraint = ">=9.0" }, upper);
     try std.testing.expect(below == .conflict);
+}
+
+/// A platform package's description, as `PlatformRepository` builds it.
+///
+/// `why`, `prohibits` and `show --platform` print this; nothing decides
+/// anything by it. The families are Composer's own:
+///
+///   php, php-debug, php-zts, php-64bit, php-ipv6 → fixed sentences
+///   ext-<name>                                   → "The <name> PHP extension"
+///   composer, composer-plugin-api, …             → fixed sentences
+///   lib-<name>                                   → "The <name> library", UNLESS
+///                                                  the call site passed its own
+///
+/// An override replaces the description outright: `addOverriddenPackage` writes
+/// `Package overridden via config.platform` and the caller appends what the
+/// machine actually reported.
+///
+/// ## What this does NOT reproduce
+///
+/// Composer's `addLibrary` takes a per-library `$description` at many of its
+/// call sites — `lib-curl`, `lib-icu` and others carry wording this does not
+/// have, and ppkg's `probe.php` does not collect it. So a `lib-*` package gets
+/// the generic sentence, which is right for the libraries Composer leaves to
+/// the default and wrong for the rest. Declared in `docs/COMPOSER-PARITY.md`.
+/// Composer's `' (actual version: X)' `suffix for an extension whose version
+/// string will not normalise is likewise absent: the probe has already
+/// normalised by the time this is reached.
+pub fn describe(allocator: std.mem.Allocator, f: Fact) ![]const u8 {
+    if (f.overridden) {
+        if (f.actual_pretty.len == 0) return "Package overridden via config.platform";
+        // `$package->getVersion() === $overrider->getVersion()` — the
+        // NORMALISED versions, so `7.4` and `7.4.0` count as the same actual.
+        const actual_norm = lock.normalizeVersion(allocator, f.actual_pretty) catch f.actual_pretty;
+        if (std.mem.eql(u8, actual_norm, f.normalized)) {
+            return "Package overridden via config.platform, same as actual";
+        }
+        return std.fmt.allocPrint(
+            allocator,
+            "Package overridden via config.platform, actual: {s}",
+            .{f.actual_pretty},
+        );
+    }
+    const fixed = [_]struct { name: []const u8, text: []const u8 }{
+        .{ .name = "php", .text = "The PHP interpreter" },
+        .{ .name = "php-debug", .text = "The PHP interpreter, with debugging symbols" },
+        .{ .name = "php-zts", .text = "The PHP interpreter, with Zend Thread Safety" },
+        .{ .name = "php-64bit", .text = "The PHP interpreter, 64bit" },
+        .{ .name = "php-ipv6", .text = "The PHP interpreter, with IPv6 support" },
+        .{ .name = "composer", .text = "Composer package" },
+        .{ .name = "composer-plugin-api", .text = "The Composer Plugin API" },
+        .{ .name = "composer-runtime-api", .text = "The Composer Runtime API" },
+        .{ .name = "hhvm", .text = "The HHVM Runtime (64bit)" },
+    };
+    for (fixed) |e| if (std.ascii.eqlIgnoreCase(f.name, e.name)) return e.text;
+    if (std.mem.startsWith(u8, f.name, "ext-")) {
+        return std.fmt.allocPrint(allocator, "The {s} PHP extension", .{f.name["ext-".len..]});
+    }
+    if (std.mem.startsWith(u8, f.name, "lib-")) {
+        return std.fmt.allocPrint(allocator, "The {s} library", .{f.name["lib-".len..]});
+    }
+    return "";
+}
+
+test "a platform description follows Composer's families" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const eq = std.testing.expectEqualStrings;
+
+    try eq("The PHP interpreter", try describe(a, .{ .name = "php", .pretty = "8.6.1", .normalized = "8.6.1.0" }));
+    try eq("The json PHP extension", try describe(a, .{ .name = "ext-json", .pretty = "8.6.1", .normalized = "8.6.1.0" }));
+    try eq("The curl library", try describe(a, .{ .name = "lib-curl", .pretty = "8.7.1", .normalized = "8.7.1.0" }));
+    try eq("The Composer Runtime API", try describe(a, .{ .name = "composer-runtime-api", .pretty = "2.2.2", .normalized = "2.2.2.0" }));
+
+    // MEASURED on a project pinning `config.platform.php = 7.4.0` under PHP
+    // 8.6.1: `composer why php --tree` heads the tree with
+    // `php 7.4.0 Package overridden via config.platform, actual: 8.6.1`.
+    try eq("Package overridden via config.platform, actual: 8.6.1", try describe(a, .{
+        .name = "php",
+        .pretty = "7.4.0",
+        .normalized = "7.4.0.0",
+        .overridden = true,
+        .actual_pretty = "8.6.1",
+    }));
+    try eq("Package overridden via config.platform, same as actual", try describe(a, .{
+        .name = "php",
+        .pretty = "8.6.1",
+        .normalized = "8.6.1.0",
+        .overridden = true,
+        .actual_pretty = "8.6.1",
+    }));
+    try eq("Package overridden via config.platform", try describe(a, .{
+        .name = "ext-invented",
+        .pretty = "1.0",
+        .normalized = "1.0.0.0",
+        .overridden = true,
+    }));
 }

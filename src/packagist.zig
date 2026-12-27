@@ -54,6 +54,11 @@ pub const Error = error{
 /// download counts.
 pub const notification_url = "https://packagist.org/downloads/";
 
+/// `list`, as packagist's own `packages.json` advertises it (fetched
+/// 2026-12-24). Hardcoded for the same reason `metadata-url` is: the default
+/// layout needs no request to discover, and every other repository is asked.
+pub const list_endpoint = "https://packagist.org/packages/list.json";
+
 /// Which repository produced a candidate.
 ///
 /// It decides one thing in the lock and nothing else: `notification-url` is a
@@ -167,6 +172,11 @@ pub const Protocol = struct {
     /// `metadata-url`, canonicalised against `repo`, with `%package%` intact.
     /// Empty means "use the v2 default", `{repo}/p2/%package%.json`.
     metadata_url: []const u8 = "",
+    /// `list` — the url that answers `{"packageNames":[…]}` for the WHOLE
+    /// repository. Canonicalised against `repo`. Read only by
+    /// `show --available`/`--all`, which is the one surface that enumerates a
+    /// repository rather than looking a name up.
+    list_url: []const u8 = "",
     /// `available-packages` — the exact names this repository has.
     available: []const []const u8 = &.{},
     /// `available-package-patterns` — the same, as `*` patterns.
@@ -209,6 +219,7 @@ pub const Protocol = struct {
     pub const packagist: Protocol = .{
         .repo = default_repo,
         .notify_url = notification_url,
+        .list_url = list_endpoint,
     };
 
     /// Can this repository have `name` at all?
@@ -326,6 +337,9 @@ pub fn discover(
     if (strValue(obj, "notify-batch") orelse strValue(obj, "notify")) |u| {
         p.notify_url = try canonicalUrl(allocator, base, u);
     }
+    if (strValue(obj, "list")) |u| {
+        p.list_url = try canonicalUrl(allocator, base, u);
+    }
 
     // `packages` is only PARTIAL content when a metadata-url is also declared;
     // on its own it is the whole repository. Either way it is read the same.
@@ -377,10 +391,12 @@ pub fn discover(
     //     in no PHP file at all, so there is no divergence to report: composer
     //     keeps its metadata fresh with a conditional GET per document, not
     //     with a changes feed.
-    //   * `list` and `search` reach no surface of this package. Resolution
-    //     never enumerates a repository — both tools look a name up exactly —
-    //     and `ppkg search` queries packagist directly whatever a project
-    //     declares, so honouring the key would change nothing.
+    //   * `search` reaches no surface of this package: `ppkg search` queries
+    //     packagist directly whatever a project declares, so honouring the key
+    //     would change nothing. `list` DOES now — `show --available` and
+    //     `show --all` enumerate every declared repository through it, which
+    //     is the only place either tool asks a repository for its contents
+    //     rather than for one name.
     //
     // And all five are published by packagist's OWN root document (fetched
     // 2026-12-13: `list`, `search`, `providers-api`, `filter`,

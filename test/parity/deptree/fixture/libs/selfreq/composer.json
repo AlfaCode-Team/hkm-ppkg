@@ -1,0 +1,1 @@
+{"name":"acme/selfreq","version":"1.0.0","description":"requires itself","require":{"acme/selfreq":"^1.0"}}

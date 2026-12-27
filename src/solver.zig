@@ -96,6 +96,32 @@ pub const Options = struct {
     /// lock, not that it silently moved something the operator did not ask to
     /// move.
     pins: []const Pin = &.{},
+    /// Temporary constraints: which versions may enter the pool AT ALL.
+    ///
+    /// `--with vendor/name:^2.0`, the `vendor/name:^2.0` form of the packages
+    /// argument, and `--patch-only`. Composer applies these in `PoolBuilder`,
+    /// before the solver sees anything (PoolBuilder.php:297) — a version the
+    /// constraint excludes is removed from the pool rather than merely
+    /// deprioritised, so the search FAILS instead of quietly picking something
+    /// the operator ruled out.
+    ///
+    /// Distinct from `pins`, which say what may MOVE: `--with` alone is a full
+    /// update, and a temporary constraint on a transitive dependency is
+    /// honoured even though nobody asked for that package by name.
+    temporary: []const Temporary = &.{},
+    /// `--minimal-changes` (`-m`): the version each package is ALREADY at,
+    /// which the search should take before anything newer.
+    ///
+    /// Composer builds this in `Installer::createPolicy` from the locked
+    /// repository, excluding the update allow-list, and `DefaultPolicy::
+    /// pruneToBestVersion` then returns only the literals at that version
+    /// WHEN ANY EXIST — falling through to the ordinary highest-wins rule when
+    /// none do. That "when any exist" is the whole flag: a package that cannot
+    /// stay where it is still moves, rather than making the run unsatisfiable.
+    /// Here that is a sort key, because this solver tries candidates in order
+    /// and backtracks, so a preference that cannot hold is left behind the
+    /// same way.
+    preferred: []const Pin = &.{},
     /// Upper bound on decisions attempted, so a pathological graph terminates.
     max_steps: usize = 20_000,
     metadata: packagist.Options = .{},
@@ -113,6 +139,17 @@ pub const Options = struct {
     /// lock. A flag that is written and never consulted here is the R4 defect:
     /// `"acme/lib": "dev-main"` then looks unsatisfiable under a stable floor.
     stability_flags: []const StabilityFlag = &.{},
+};
+
+/// A temporary constraint on one package name.
+pub const Temporary = struct {
+    /// Lowercase package name. Matched against every name the candidate
+    /// answers to — its own, its `replace`s and its `provide`s — because that
+    /// is `Package::getNames()`, which is what Composer keys this filter on.
+    name: []const u8,
+    /// The constraint. A candidate whose OWN version falls outside it is
+    /// removed, even when the match came through a `provide`.
+    allows: constraint.Constraint,
 };
 
 /// One root alias, reduced to what the search needs.
@@ -376,6 +413,7 @@ const State = struct {
                 if (!std.mem.eql(u8, c.version, want)) continue;
             }
             const v = constraint.parseVersion(c.version) orelse continue;
+            if (!try self.temporaryAllows(c, v)) continue;
             if (!try self.fitsDemands(name, c, v, pinned != null)) continue;
             if (self.isForbidden(c, v)) continue;
             if (self.conflictsWithChosen(c)) continue;
@@ -447,6 +485,40 @@ const State = struct {
     }
 
     /// The version `name` is held at, when this is a partial update.
+    /// Composer's pool filter for `--with` / `--patch-only`: a candidate is
+    /// removed when any name it answers to carries a temporary constraint its
+    /// own version does not satisfy.
+    ///
+    /// The `replace`/`provide` lists are only read when there IS a temporary
+    /// constraint — walking them per candidate on every ordinary run would
+    /// cost a JSON lookup per package per step for nothing.
+    fn temporaryAllows(self: *State, c: packagist.Candidate, v: constraint.Version) !bool {
+        if (self.opts.temporary.len == 0) return true;
+
+        for (self.opts.temporary) |t| {
+            if (std.ascii.eqlIgnoreCase(t.name, c.name)) {
+                if (!t.allows.matches(v)) return false;
+                continue;
+            }
+            if (try self.answersTo(c, t.name)) {
+                if (!t.allows.matches(v)) return false;
+            }
+        }
+        return true;
+    }
+
+    /// Does `c` replace or provide `name`? (Its own name is checked by the
+    /// caller, which has it to hand.)
+    fn answersTo(self: *State, c: packagist.Candidate, name: []const u8) !bool {
+        for (try c.replaces(self.allocator)) |r| {
+            if (std.ascii.eqlIgnoreCase(r.name, name)) return true;
+        }
+        for (try c.provides(self.allocator)) |r| {
+            if (std.ascii.eqlIgnoreCase(r.name, name)) return true;
+        }
+        return false;
+    }
+
     fn pinFor(self: *State, name: []const u8) ?[]const u8 {
         for (self.opts.pins) |p| {
             if (std.ascii.eqlIgnoreCase(p.name, name)) return p.version;
@@ -550,6 +622,7 @@ const State = struct {
     }
 
     fn acceptable(self: *State, name: []const u8, c: packagist.Candidate, v: constraint.Version) !bool {
+        if (!try self.temporaryAllows(c, v)) return false;
         if (!try self.fitsDemands(name, c, v, self.pinFor(name) != null)) return false;
         return !self.isForbidden(c, v);
     }
@@ -694,6 +767,20 @@ fn decisionByName(_: void, a: Decision, b: Decision) bool {
 fn betterFirst(opts: Options, a: packagist.Candidate, b: packagist.Candidate) bool {
     const va = constraint.parseVersion(a.version) orelse return false;
     const vb = constraint.parseVersion(b.version) orelse return true;
+
+    // `--minimal-changes`: the locked version first, ahead of `prefer-stable`
+    // and of the ordinary ordering — Composer prunes to it before either is
+    // consulted (DefaultPolicy::pruneToBestVersion, before the comparison
+    // loop).
+    if (opts.preferred.len > 0) {
+        for (opts.preferred) |want| {
+            if (!std.ascii.eqlIgnoreCase(want.name, a.name)) continue;
+            const ka = std.mem.eql(u8, a.version, want.version);
+            const kb = std.mem.eql(u8, b.version, want.version);
+            if (ka != kb) return ka;
+            break;
+        }
+    }
 
     if (opts.prefer_stable) {
         const sa = va.stability == .stable or va.stability == .patch;
@@ -1212,6 +1299,77 @@ test "a pinned package is offered only the version the lock holds" {
         .pins = &.{.{ .name = "acme/lib", .version = "1.0.0" }},
     });
     try testing.expectEqualStrings("1.0.0", try chosenVersion(pinned, "acme/lib"));
+}
+
+test "a temporary constraint removes versions from the pool, not just from the top" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var fake: FakePool = .{ .entries = &.{
+        .{ .name = "acme/lib", .versions = &.{ "1.9.0", "1.5.0", "1.0.0" } },
+    } };
+    const roots = [_]Requirement{try rootReq(a, "acme/lib", "^1.0")};
+
+    const limited = try solve(a, fake.pool(), &roots, .{
+        .temporary = &.{.{ .name = "acme/lib", .allows = try constraint.parse(a, "1.5.*") }},
+    });
+    try testing.expectEqualStrings("1.5.0", try chosenVersion(limited, "acme/lib"));
+
+    // And when NOTHING is left, the run is unsatisfiable rather than quietly
+    // served something the operator excluded — `--with` is a filter, not a hint.
+    const empty = try solve(a, fake.pool(), &roots, .{
+        .temporary = &.{.{ .name = "acme/lib", .allows = try constraint.parse(a, "^3.0") }},
+    });
+    try testing.expect(empty == .unsatisfiable);
+}
+
+test "a temporary constraint also catches a package through what it provides" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Composer keys the pool filter on `getNames()`, so a constraint named
+    // against a PROVIDED name removes the providing package's own versions.
+    var fake: FakePool = .{ .entries = &.{
+        .{ .name = "acme/impl", .versions = &.{ "2.0.0 provides acme/iface:1.0.0", "1.0.0 provides acme/iface:1.0.0" } },
+    } };
+    const roots = [_]Requirement{try rootReq(a, "acme/impl", "^1.0 || ^2.0")};
+
+    const outcome = try solve(a, fake.pool(), &roots, .{
+        .temporary = &.{.{ .name = "acme/iface", .allows = try constraint.parse(a, "^1.0") }},
+    });
+    // 2.0.0 is removed: the constraint is matched against the PACKAGE's version.
+    try testing.expectEqualStrings("1.0.0", try chosenVersion(outcome, "acme/impl"));
+}
+
+test "a preferred version wins unless it cannot be used" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var fake: FakePool = .{ .entries = &.{
+        .{ .name = "acme/app", .versions = &.{"1.0.0 requires acme/lib:^1.0"} },
+        .{ .name = "acme/lib", .versions = &.{ "1.9.0", "1.5.0", "1.0.0" } },
+    } };
+    const roots = [_]Requirement{try rootReq(a, "acme/app", "^1.0")};
+
+    // `--minimal-changes`: the locked 1.0.0 is taken even though 1.9.0 fits.
+    const held = try solve(a, fake.pool(), &roots, .{
+        .preferred = &.{.{ .name = "acme/lib", .version = "1.0.0" }},
+    });
+    try testing.expectEqualStrings("1.0.0", try chosenVersion(held, "acme/lib"));
+
+    // A preference the constraints cannot honour is left behind rather than
+    // making the run fail — the whole difference between this and a pin.
+    var narrowed: FakePool = .{ .entries = &.{
+        .{ .name = "acme/app", .versions = &.{"1.0.0 requires acme/lib:^1.5"} },
+        .{ .name = "acme/lib", .versions = &.{ "1.9.0", "1.5.0", "1.0.0" } },
+    } };
+    const moved = try solve(a, narrowed.pool(), &roots, .{
+        .preferred = &.{.{ .name = "acme/lib", .version = "1.0.0" }},
+    });
+    try testing.expectEqualStrings("1.9.0", try chosenVersion(moved, "acme/lib"));
 }
 
 test "prefer-lowest takes the floor of every constraint" {

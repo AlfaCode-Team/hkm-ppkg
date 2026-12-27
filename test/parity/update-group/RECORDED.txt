@@ -1,0 +1,42 @@
+--with on a root require                                 ok
+--with a pattern over root requires                      ok
+--with on a transitive name                              ok
+--with outside the manifest                              ok
+--with a pattern, outside                                ok
+--with with no constraint                                DECLARED: exit composer=1 ppkg=2
+--with= spelling                                         ok
+shorthand, colon                                         ok
+shorthand, equals                                        ok
+shorthand, space                                         ok
+--patch-only from a floor lock                           ok
+--patch-only -W                                          ok
+--patch-only with --with                                 ok
+--patch-only on the newest lock                          ok
+--patch-only with no lock                                ok
+-m after a manifest edit                                 ok
+no -m after the same edit                                ok
+-m with a package argument                               ok
+config.update-with-minimal-changes                       ok
+-m on a fresh lock                                       ok
+bump on a stale lock                                     ok
+bump --dry-run                                           ok
+bump                                                     ok
+bump one package                                         ok
+bump a filter carrying a constraint                      ok
+bump a filter matching nothing                           ok
+bump -D                                                  ok
+bump -R                                                  ok
+bump on a project (no warning)                           ok
+bump keeps each constraint's kind                        ok
+bump with no lock                                        ok
+--bump-after-update                                      ok
+--bump-after-update=dev                                  ok
+--bump-after-update=no-dev                               ok
+--bump-after-update=all                                  ok
+--bump-after-update=bogus                                ok
+--bump-after-update --dry-run                            ok
+--bump-after-update --lock                               ok
+--bump-after-update, partial                             ok
+config.bump-after-update                                 ok
+--bump-after-update, nothing moved                       ok
+update -i                                                ok

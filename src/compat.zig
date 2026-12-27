@@ -392,8 +392,6 @@ fn platformAndConfig(
         .{ .key = "github-protocols", .detail = "is not read. Composer clones a GitHub repository over each protocol in this list, in order, and moves to the next when one fails (Util/Git.php). This package clones a GitHub repository over one URL and never tries another transport, so a repository reachable only over ssh fails to fetch here. The host is the same either way: this is a failure to fetch, not a different source." },
         .{ .key = "source-fallback", .detail = "has no effect here, and none in Composer 2.11.2, which reads it nowhere. Measured: a dist download that fails is fatal with this true or false. This package does the same, so the install result matches; do not rely on this key to fall back to source." },
         .{ .key = "allow-missing-requirements", .detail = "is not read. Composer refuses an install (exit 4) when composer.json requires a package the lock does not contain, unless this is true. Measured against 2.11.2: exit 4 with false, exit 0 with true. This package never compares the lock with composer.json and installs the lock as written, exit 0 either way, so with false or unset it installs where Composer refuses." },
-        .{ .key = "bump-after-update", .detail = "is not read. Composer rewrites the constraints in composer.json after an update when this is true, \"dev\" or \"no-dev\" (UpdateCommand.php). This package never edits composer.json on update. Run `ppkg bump` after the update if you want that." },
-        .{ .key = "update-with-minimal-changes", .detail = "is not read. Composer keeps each package at its installed version where the constraints allow, and changes only what the update requires (UpdateCommand.php). This package has no minimal-changes mode, so an update here can move a package that Composer would leave where it is." },
         .{ .key = "store-auths", .detail = "is not read. Composer reads it only when it prompts for a credential, and this package never prompts: a missing credential fails and names the host. Nothing is stored at a prompt, because there is no prompt." },
         .{ .key = "use-parent-dir", .detail = "is not read. With true, Composer walks up from the working directory to a parent composer.json and uses it silently. This package reads only the working directory, so a command run in a subdirectory fails with \"No composer.json\" where Composer would act on the parent project." },
         .{ .key = "github-expose-hostname", .detail = "is not read, and changes no output here. Composer reads it only when it writes the token-creation note for GitHub, where it adds the machine's hostname (Util/GitHub.php). This package has no token-creation flow." },
@@ -1054,11 +1052,12 @@ pub fn withCheckout(
 /// The first three refuse the project for Composer, so they BLOCK here. The
 /// last is ignored by Composer, so it is no finding here either.
 ///
-/// A valid `scripts-aliases` declaration is still a WARNING: this package reads
-/// it (`scripts.aliasTarget`) but no command line resolves a script by alias, so
-/// `composer <alias>` has no equivalent here. `scripts-descriptions` is NOT a
-/// finding any more — `run-script --list` shows the text, with Composer's own
-/// fallback sentence for a script that declares none.
+/// A valid `scripts-aliases` declaration is NO finding any more: `ppkg <alias>`
+/// runs the script it names, as `composer <alias>` does, and `ppkg list` prints
+/// the aliases beside it. (`run-script` still refuses an alias — so does
+/// Composer's.) `scripts-descriptions` is not a finding either — `run-script
+/// --list` and `list` show the text, with Composer's own fallback sentence for a
+/// script that declares none.
 ///
 /// The per-event warnings are gone too: `pre-/post-status-cmd` and
 /// `pre-/post-archive-cmd` are now raised by `ppkg status` and `ppkg archive`.
@@ -1081,10 +1080,8 @@ fn scriptsFindings(allocator: std.mem.Allocator, root_json: std.json.Value, out:
                     });
                     continue;
                 }
-                var all_strings = true;
                 for (v.array.items) |item| {
                     if (item != .string) {
-                        all_strings = false;
                         try out.append(allocator, .{
                             .severity = .blocking,
                             .subject = "scripts-aliases",
@@ -1092,15 +1089,6 @@ fn scriptsFindings(allocator: std.mem.Allocator, root_json: std.json.Value, out:
                         });
                         break;
                     }
-                }
-                // A list Composer refuses is already a block; saying it also "declares
-                // aliases" would be a second claim about a declaration that does not work.
-                if (all_strings and v.array.items.len > 0) {
-                    try out.append(allocator, .{
-                        .severity = .warning,
-                        .subject = "scripts-aliases",
-                        .detail = try std.fmt.allocPrint(allocator, "'{s}' declares aliases. This package reads them but does not yet run a script by an alias on the command line, so `composer <alias>` has no equivalent here. `run-script` refuses an alias, as Composer does.", .{script}),
-                    });
                 }
             }
         }
@@ -1682,9 +1670,9 @@ test "each config key this package reads nowhere is one named warning, and nothi
     const a = arena.allocator();
 
     const keys = [_][]const u8{
-        "github-protocols",  "source-fallback",             "allow-missing-requirements",
-        "bump-after-update", "update-with-minimal-changes", "store-auths",
-        "use-parent-dir",    "github-expose-hostname",      "bitbucket-expose-hostname",
+        "github-protocols",          "source-fallback", "allow-missing-requirements",
+        "store-auths",               "use-parent-dir",  "github-expose-hostname",
+        "bitbucket-expose-hostname",
     };
     for (keys) |key| {
         const json = try std.fmt.allocPrint(a, "{{\"{s}\": true}}", .{key});
@@ -1784,7 +1772,7 @@ test "isNumericBranch is the regex \\d+\\..+ and nothing looser" {
     try testing.expect(!isNumericBranch("feature/2.x"));
 }
 
-test "a malformed scripts-aliases or scripts-descriptions blocks, because Composer throws on it; a valid one warns" {
+test "a malformed scripts-aliases or scripts-descriptions blocks, because Composer throws on it; a valid one is no finding" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1804,14 +1792,12 @@ test "a malformed scripts-aliases or scripts-descriptions blocks, because Compos
     try testing.expectEqual(@as(usize, 3), bad.items.len);
     for (bad.items) |f| try testing.expectEqual(Severity.blocking, f.severity);
 
-    // A valid alias is still unreachable: ONE warning. A valid description is
-    // no longer a finding, because `run-script --list` shows it now.
+    // A valid alias and a valid description are both honoured now — `ppkg t`
+    // runs `test`, and `list`/`run-script --list` print the description — so
+    // neither is a finding.
     var ok: std.ArrayList(Finding) = .empty;
     try scriptsFindings(a, try parse(a, "{\"scripts\":{\"test\":\"x\"},\"scripts-aliases\":{\"test\":[\"t\"]},\"scripts-descriptions\":{\"test\":\"Runs it\"}}"), &ok);
-    try testing.expectEqual(@as(usize, 1), ok.items.len);
-    try testing.expectEqual(Severity.warning, ok.items[0].severity);
-    try testing.expectEqualStrings("scripts-aliases", ok.items[0].subject);
-    try testing.expect(std.mem.indexOf(u8, ok.items[0].detail, "'test'") != null);
+    try testing.expectEqual(@as(usize, 0), ok.items.len);
 
     // An empty alias list is declared and reaches nothing: no finding.
     var none: std.ArrayList(Finding) = .empty;

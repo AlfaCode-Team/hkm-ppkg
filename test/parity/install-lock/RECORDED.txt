@@ -1,0 +1,29 @@
+a lock that answers: exit                              ok
+a lock that answers: the sentences                     ok
+and neither warned about a stale lock                  ok
+require gained a package by hand: exit                 ok
+require gained a package by hand: the sentences        ok
+both warn that the lock is behind                      ok
+neither installed the missing package                  ok
+a constraint widened past the pin: exit                ok
+a constraint widened past the pin: the sentences       ok
+hash refreshed, package still absent: exit             ok
+hash refreshed, package still absent: the sentences    ok
+and neither says the lock is stale                     ok
+--no-dev over a dev requirement: exit                  ok
+--no-dev over a dev requirement: the sentences         ok
+the same tree with the dev set: exit                   ok
+the same tree with the dev set: the sentences          ok
+a lock with its dev section deleted: exit              ok
+a lock with its dev section deleted: the sentences     ok
+and both blame the section, not a package              ok
+the same lock under --no-dev: exit                     ok
+the same lock under --no-dev: the sentences            ok
+and with no require-dev in the manifest: exit          ok
+and with no require-dev in the manifest: the sentences ok
+neither left a vendor/ behind                          ok
+a manifest edit that moves no requirement: exit        ok
+a manifest edit that moves no requirement: the sentences ok
+both warn, and both install anyway                     ok
+--dry-run over a lock that cannot answer: exit         ok
+--dry-run over a lock that cannot answer: the sentences ok
