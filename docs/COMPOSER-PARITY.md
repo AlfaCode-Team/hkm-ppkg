@@ -234,11 +234,28 @@ fallback to the mirrors, so CI stays red until that release is republished at 0.
 The rule itself stands: an implicit split means a construct valid in one toolchain
 builds green and breaks the other repository.
 
+**The same rule, for Composer: `.composer-baseline` moved from 2.11.2 to 2.11.4 on
+2026-12-27**, and the move was forced rather than chosen. Every measurement in this
+release was taken against 2.11.4, and this document's header said so, while the pin —
+the version CI installs and the version `RECORDED.txt` is *defined* against — still said
+2.11.2. One harness caught it: `script-alias` passed locally and went red on both CI
+platforms, because 2.11.2 prints `A script named rm would override a Composer command and
+has been skipped` on `composer rm` where 2.11.4 prints nothing. ppkg has that warning and
+emits it on `list`; on `rm` it is silent, as 2.11.4 is.
+
+That is what a pin is for, and the lesson is the one R15 already states: a document
+claiming one version while the build pins another is the same implicit split, and it
+stays invisible until a row depends on the difference. The procedure in `CONTRIBUTING.md`
+— re-record the harness that disagrees and bump the pin in the same change — was followed,
+and what the move obliges was re-derived rather than assumed: `PLUGIN_API_VERSION` 2.11.0
+and `RUNTIME_API_VERSION` 2.2.2 are unchanged between the two and match `platform.zig`,
+and `composer list` reports 37 commands in both.
+
 ---
 
 ## Part 2 — The Surface
 
-### 2.1 Commands — 37 in Composer 2.11.2
+### 2.1 Commands — 37 in Composer 2.11.4
 
 Name coverage is effectively complete. The gap is in **flags and semantics**. Counts are
 Composer's non-global options; the twelve application-wide flags (`-q -v -V -n --ansi

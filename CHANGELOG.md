@@ -27,6 +27,19 @@ because that is the change that matters to a consumer.
   `dump-autoload --strict-ambiguous` and `validate --with-dependencies`.
   `docs/COMPOSER-PARITY.md` carries a dated note per group with the measurement
   behind it.
+- **The recorded baseline moves to Composer 2.11.4**, which is the version every
+  measurement in this release was taken against. `.composer-baseline` still said
+  `2.11.2`, so CI judged these harnesses with a Composer none of them had been
+  recorded against, and `script-alias` went red on both platforms for it: 2.11.2
+  prints `A script named rm would override a Composer command and has been
+  skipped` on `composer rm`, 2.11.4 prints nothing, and ppkg — which has the
+  warning, and emits it on `list` — is silent there like 2.11.4. Measured on
+  both phars from identical fixtures, alternating, repeatably.
+  The obligations the move carries were discharged rather than assumed:
+  `PluginInterface::PLUGIN_API_VERSION` is `2.11.0` and
+  `Composer::RUNTIME_API_VERSION` is `2.2.2` in BOTH versions, matching
+  `platform.zig`, and `composer list` still reports 37 commands, so the Part 2.1
+  count stands. The other 28 harnesses pass against both versions unchanged.
 - **`install` no longer installs a lock that does not answer `composer.json`.**
   It read the lock and nothing else: a requirement added by hand, or a
   constraint widened after a merge, was installed AROUND — the lock's packages
