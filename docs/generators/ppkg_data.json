@@ -1,0 +1,3727 @@
+{
+ "version": "ppkg 0.5.0",
+ "groups": [
+  {
+   "name": "Commands",
+   "commands": [
+    "install",
+    "autoload",
+    "resolve",
+    "outdated",
+    "show",
+    "why",
+    "licenses",
+    "validate",
+    "check-platform-reqs",
+    "require",
+    "remove",
+    "run-script",
+    "update",
+    "lock",
+    "compat",
+    "list",
+    "help"
+   ]
+  },
+  {
+   "name": "Manifest",
+   "commands": [
+    "init",
+    "config",
+    "repository",
+    "policy",
+    "bump"
+   ]
+  },
+  {
+   "name": "Reports",
+   "commands": [
+    "audit",
+    "search",
+    "status",
+    "suggests",
+    "fund",
+    "browse",
+    "prohibits"
+   ]
+  },
+  {
+   "name": "Tree",
+   "commands": [
+    "exec",
+    "reinstall",
+    "clear-cache",
+    "archive"
+   ]
+  },
+  {
+   "name": "Machine",
+   "commands": [
+    "diagnose",
+    "create-project",
+    "global",
+    "self-update",
+    "completion"
+   ]
+  }
+ ],
+ "commands": {
+  "install": {
+   "description": "build vendor/ from composer.lock \u2014 no resolution",
+   "usage": [
+    "ppkg install [options] [--] [<path>]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory; the current one by default"
+    }
+   ],
+   "options": [
+    {
+     "name": "--apcu-autoloader",
+     "text": "memoise class lookups in APCu"
+    },
+    {
+     "name": "--apcu-autoloader-prefix=P",
+     "text": "a prefix for the APCu cache; implies --apcu-autoloader"
+    },
+    {
+     "name": "--audit",
+     "text": "audit the installed tree when the install finishes"
+    },
+    {
+     "name": "--audit-format=F",
+     "text": "that audit's format: table, plain, json or summary"
+    },
+    {
+     "name": "-a, --classmap-authoritative",
+     "text": "the classmap is the whole truth; never fall back to the filesystem"
+    },
+    {
+     "name": "--dev",
+     "text": "include require-dev (the default; present for symmetry)"
+    },
+    {
+     "name": "--download-only",
+     "text": "fill the cache and stop; write no vendor tree"
+    },
+    {
+     "name": "--dry-run",
+     "text": "report what would happen and write nothing"
+    },
+    {
+     "name": "-f, --force",
+     "text": "reinstall a package already at the locked reference"
+    },
+    {
+     "name": "--ignore-platform-req=NAME",
+     "text": "do not enforce this php/ext-* requirement (repeatable; `php+` for php and up)"
+    },
+    {
+     "name": "--ignore-platform-reqs",
+     "text": "do not enforce any php/ext-* requirement"
+    },
+    {
+     "name": "--ignore-unsupported",
+     "text": "carry on past a declaration this tool does not model"
+    },
+    {
+     "name": "--no-autoloader",
+     "text": "place the packages and generate nothing"
+    },
+    {
+     "name": "--no-blocking",
+     "text": "let every policy through for this run, cooldown included"
+    },
+    {
+     "name": "--no-dev",
+     "text": "leave require-dev out"
+    },
+    {
+     "name": "--no-install",
+     "text": "re-lock, and do not touch vendor/"
+    },
+    {
+     "name": "--no-progress",
+     "text": "drop the per-package lines, keep the summary"
+    },
+    {
+     "name": "--no-security-blocking",
+     "text": "deprecated spelling of --no-blocking"
+    },
+    {
+     "name": "--no-suggest",
+     "text": "accepted and inert, as Composer's is"
+    },
+    {
+     "name": "--optimize",
+     "text": "scan the psr-0/psr-4 roots into the classmap; `-o` here is --optimize-autoloader, as it is under Composer"
+    },
+    {
+     "name": "-o, --optimize-autoloader",
+     "text": "scan the psr-0/psr-4 roots into the classmap"
+    },
+    {
+     "name": "--prefer-dist",
+     "text": "take the published archive (the default)"
+    },
+    {
+     "name": "--prefer-install=WHICH",
+     "text": "dist, source or auto"
+    },
+    {
+     "name": "--prefer-source",
+     "text": "take a working copy, with its VCS metadata"
+    },
+    {
+     "name": "--require-checksums",
+     "text": "refuse a dist the lock records no checksum for"
+    },
+    {
+     "name": "--strict-psr",
+     "text": "exit non-zero when a class is not where psr-4 says"
+    },
+    {
+     "name": "--strict-psr-autoloader",
+     "text": "the same check, on the install path"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "`--require-checksums` refuses a dist the lock records no checksum for; without it the count of unverified archives is reported and the install proceeds.",
+    "Set BOOT_CACHE aside: this command never resolves. A composer.json newer than the lock is reported, not acted on."
+   ]
+  },
+  "autoload": {
+   "description": "regenerate vendor/composer/autoload_*.php \u2014 no network",
+   "usage": [
+    "ppkg autoload [options] [--] [<path>]"
+   ],
+   "aliases": [
+    "dump-autoload",
+    "dump"
+   ],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory"
+    }
+   ],
+   "options": [
+    {
+     "name": "--apcu",
+     "text": "memoise class lookups in APCu"
+    },
+    {
+     "name": "--apcu-prefix=P",
+     "text": "a prefix for the APCu cache; implies --apcu"
+    },
+    {
+     "name": "--check",
+     "text": "compare instead of writing, and exit non-zero on a difference"
+    },
+    {
+     "name": "-a, --classmap-authoritative",
+     "text": "the classmap is the whole truth; never fall back to the filesystem"
+    },
+    {
+     "name": "--dev",
+     "text": "include require-dev (the default; present for symmetry)"
+    },
+    {
+     "name": "--dry-run",
+     "text": "report what would happen and write nothing"
+    },
+    {
+     "name": "--ignore-platform-req=NAME",
+     "text": "do not enforce this php/ext-* requirement (repeatable; `php+` for php and up)"
+    },
+    {
+     "name": "--ignore-platform-reqs",
+     "text": "do not enforce any php/ext-* requirement"
+    },
+    {
+     "name": "--no-dev",
+     "text": "leave require-dev out"
+    },
+    {
+     "name": "-o, --optimize",
+     "text": "scan the psr-0/psr-4 roots into the classmap"
+    },
+    {
+     "name": "--strict-ambiguous",
+     "text": "exit 2 when one class is found in more than one file"
+    },
+    {
+     "name": "--strict-psr",
+     "text": "exit non-zero when a class is not where psr-4 says"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "The dev mode comes from vendor/composer/installed.json, not from this command line: the last install decided it."
+   ]
+  },
+  "resolve": {
+   "description": "resolve composer.json against the repositories, writing nothing",
+   "usage": [
+    "ppkg resolve [options] [--] [<path>]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory"
+    }
+   ],
+   "options": [
+    {
+     "name": "--check",
+     "text": "compare instead of writing, and exit non-zero on a difference"
+    },
+    {
+     "name": "--ignore-unsupported",
+     "text": "carry on past a declaration this tool does not model"
+    },
+    {
+     "name": "--no-dev",
+     "text": "leave require-dev out"
+    },
+    {
+     "name": "--refresh",
+     "text": "re-read the repositories rather than answering from the cache"
+    },
+    {
+     "name": "--with-dev-branches",
+     "text": "consider dev-* branches as candidate versions"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "ppkg's own: Composer has no command that resolves without installing. `--check` diffs the result against composer.lock."
+   ]
+  },
+  "outdated": {
+   "description": "compare installed versions against the repositories",
+   "usage": [
+    "ppkg outdated [options] [--] [<path>|<package>]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory"
+    },
+    {
+     "name": "package",
+     "text": "one package, or a name with a wildcard (*)"
+    }
+   ],
+   "options": [
+    {
+     "name": "-a, --all",
+     "text": "every installed package, with its newest version"
+    },
+    {
+     "name": "--constrained",
+     "text": "only packages held back by a constraint in composer.json"
+    },
+    {
+     "name": "--cooldown-period=DAYS",
+     "text": "override policy.cooldown.period for this run; 0 disables it"
+    },
+    {
+     "name": "-D, --direct",
+     "text": "only the packages the root package requires itself"
+    },
+    {
+     "name": "-f, --format=FORMAT",
+     "text": "text (the default) or json"
+    },
+    {
+     "name": "--ignore=NAME",
+     "text": "leave this package out (repeatable, wildcards allowed)"
+    },
+    {
+     "name": "--ignore-platform-req=NAME",
+     "text": "do not enforce this php/ext-* requirement (repeatable; `php+` for php and up)"
+    },
+    {
+     "name": "--ignore-platform-reqs",
+     "text": "do not enforce any php/ext-* requirement"
+    },
+    {
+     "name": "--locked",
+     "text": "answer from composer.lock instead of vendor/"
+    },
+    {
+     "name": "-M, --major-only",
+     "text": "only packages whose newest release is a major move"
+    },
+    {
+     "name": "-m, --minor-only",
+     "text": "only packages whose newest release is a minor move"
+    },
+    {
+     "name": "--no-dev",
+     "text": "leave require-dev out"
+    },
+    {
+     "name": "-o, --outdated",
+     "text": "only the rows with something newer"
+    },
+    {
+     "name": "-p, --patch-only",
+     "text": "hold every package to its patch line"
+    },
+    {
+     "name": "-A, --sort-by-age",
+     "text": "oldest installed release first, with its age"
+    },
+    {
+     "name": "--strict",
+     "text": "exit non-zero when there is anything to report"
+    },
+    {
+     "name": "--with-dev-branches",
+     "text": "consider dev-* branches as candidate versions"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "show": {
+   "description": "what is installed, or one package in detail",
+   "usage": [
+    "ppkg show [options] [--] [<package> [<version>]]"
+   ],
+   "aliases": [
+    "info"
+   ],
+   "arguments": [
+    {
+     "name": "package",
+     "text": "the package to inspect, or a name with a wildcard (*)"
+    },
+    {
+     "name": "version",
+     "text": "a version or constraint to inspect"
+    }
+   ],
+   "options": [
+    {
+     "name": "--all",
+     "text": "every installed package, with its newest version"
+    },
+    {
+     "name": "-a, --available",
+     "text": "what the repositories offer, rather than what is installed"
+    },
+    {
+     "name": "--cooldown-period=DAYS",
+     "text": "override policy.cooldown.period for this run; 0 disables it"
+    },
+    {
+     "name": "-D, --direct",
+     "text": "only the packages the root package requires itself"
+    },
+    {
+     "name": "-f, --format=FORMAT",
+     "text": "text (the default) or json"
+    },
+    {
+     "name": "--ignore=NAME",
+     "text": "leave this package out (repeatable, wildcards allowed)"
+    },
+    {
+     "name": "--ignore-platform-req=NAME",
+     "text": "do not enforce this php/ext-* requirement (repeatable; `php+` for php and up)"
+    },
+    {
+     "name": "--ignore-platform-reqs",
+     "text": "do not enforce any php/ext-* requirement"
+    },
+    {
+     "name": "-i, --installed",
+     "text": "installed packages only (the default; present for symmetry)"
+    },
+    {
+     "name": "-l, --latest",
+     "text": "add the newest installable version to every row"
+    },
+    {
+     "name": "--locked",
+     "text": "answer from composer.lock instead of vendor/"
+    },
+    {
+     "name": "-M, --major-only",
+     "text": "only packages whose newest release is a major move"
+    },
+    {
+     "name": "-m, --minor-only",
+     "text": "only packages whose newest release is a minor move"
+    },
+    {
+     "name": "-N, --name-only",
+     "text": "names alone, one per line"
+    },
+    {
+     "name": "--no-dev",
+     "text": "leave require-dev out"
+    },
+    {
+     "name": "-o, --outdated",
+     "text": "only the rows with something newer"
+    },
+    {
+     "name": "--patch-only",
+     "text": "hold every package to its patch line"
+    },
+    {
+     "name": "-P, --path",
+     "text": "where each package sits on disk"
+    },
+    {
+     "name": "-p, --platform",
+     "text": "the platform packages: php, ext-*, lib-*"
+    },
+    {
+     "name": "-s, --self",
+     "text": "the root package, rather than its dependencies"
+    },
+    {
+     "name": "-A, --sort-by-age",
+     "text": "oldest installed release first, with its age"
+    },
+    {
+     "name": "--strict",
+     "text": "exit non-zero when there is anything to report"
+    },
+    {
+     "name": "-t, --tree",
+     "text": "draw the walk as a tree"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "The licence line prints the SPDX IDENTIFIER, not Composer's resolved name and url."
+   ]
+  },
+  "why": {
+   "description": "which installed packages require it",
+   "usage": [
+    "ppkg why [options] [--] <package>"
+   ],
+   "aliases": [
+    "depends"
+   ],
+   "arguments": [
+    {
+     "name": "package",
+     "text": "the package to explain"
+    }
+   ],
+   "options": [
+    {
+     "name": "--locked",
+     "text": "answer from composer.lock instead of vendor/"
+    },
+    {
+     "name": "-r, --recursive",
+     "text": "follow each dependent up to the root project"
+    },
+    {
+     "name": "-t, --tree",
+     "text": "draw the walk as a tree"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "licenses": {
+   "description": "licence summary of what is installed",
+   "usage": [
+    "ppkg licenses [options] [--] [<path>]"
+   ],
+   "aliases": [
+    "license"
+   ],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory"
+    }
+   ],
+   "options": [
+    {
+     "name": "-f, --format=FORMAT",
+     "text": "text (the default) or json"
+    },
+    {
+     "name": "--locked",
+     "text": "answer from composer.lock instead of vendor/"
+    },
+    {
+     "name": "--no-dev",
+     "text": "leave require-dev out"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "validate": {
+   "description": "check composer.json for mistakes that break installs later",
+   "usage": [
+    "ppkg validate [options] [--] [<path>]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory, or the manifest itself"
+    }
+   ],
+   "options": [
+    {
+     "name": "--check-lock",
+     "text": "check the lock even when config.lock is false"
+    },
+    {
+     "name": "--no-check-all",
+     "text": "do not report a constraint that is too strict or too loose"
+    },
+    {
+     "name": "--no-check-lock",
+     "text": "do not check whether the lock is current"
+    },
+    {
+     "name": "--no-check-publish",
+     "text": "do not report what would stop a publish"
+    },
+    {
+     "name": "--no-check-version",
+     "text": "do not warn about a `version` key"
+    },
+    {
+     "name": "--strict",
+     "text": "exit non-zero when there is anything to report"
+    },
+    {
+     "name": "-A, --with-dependencies",
+     "text": "validate every installed dependency's manifest too"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "Weaker than `composer validate`, and it says so in its own output: the schema is checked by hand here, not against res/composer-schema.json."
+   ]
+  },
+  "check-platform-reqs": {
+   "description": "does this machine satisfy every php/ext-* requirement",
+   "usage": [
+    "ppkg check-platform-reqs [options]"
+   ],
+   "aliases": [
+    "platform"
+   ],
+   "options": [
+    {
+     "name": "-f, --format=FORMAT",
+     "text": "text (the default) or json"
+    },
+    {
+     "name": "--lock",
+     "text": "read composer.lock instead of the installed tree"
+    },
+    {
+     "name": "--no-dev",
+     "text": "leave require-dev out"
+    },
+    {
+     "name": "--php=VERSION",
+     "text": "answer for this php version rather than the running one"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "Exit 2 means a requirement is ABSENT, which is Composer's meaning. It collides with this tool's usage code; the command's meaning wins."
+   ]
+  },
+  "require": {
+   "description": "add a dependency, re-lock and install",
+   "usage": [
+    "ppkg require [options] [--] <package>[:<constraint>]\u2026"
+   ],
+   "aliases": [
+    "req",
+    "r"
+   ],
+   "arguments": [
+    {
+     "name": "package",
+     "text": "`vendor/name` or `vendor/name:^1.2`"
+    }
+   ],
+   "options": [
+    {
+     "name": "--apcu-autoloader",
+     "text": "memoise class lookups in APCu"
+    },
+    {
+     "name": "--apcu-autoloader-prefix=P",
+     "text": "a prefix for the APCu cache; implies --apcu-autoloader"
+    },
+    {
+     "name": "--audit-format=F",
+     "text": "that audit's format: table, plain, json or summary"
+    },
+    {
+     "name": "-a, --classmap-authoritative",
+     "text": "the classmap is the whole truth; never fall back to the filesystem"
+    },
+    {
+     "name": "--dev",
+     "text": "include require-dev (the default; present for symmetry)"
+    },
+    {
+     "name": "--dry-run",
+     "text": "report what would happen and write nothing"
+    },
+    {
+     "name": "--fixed",
+     "text": "write the exact version, not a caret range"
+    },
+    {
+     "name": "--ignore-platform-req=NAME",
+     "text": "do not enforce this php/ext-* requirement (repeatable; `php+` for php and up)"
+    },
+    {
+     "name": "--ignore-platform-reqs",
+     "text": "do not enforce any php/ext-* requirement"
+    },
+    {
+     "name": "--ignore-unsupported",
+     "text": "carry on past a declaration this tool does not model"
+    },
+    {
+     "name": "-m, --minimal-changes",
+     "text": "move only what has to move"
+    },
+    {
+     "name": "--no-audit",
+     "text": "skip the audit this command would otherwise run"
+    },
+    {
+     "name": "--no-blocking",
+     "text": "let every policy through for this run, cooldown included"
+    },
+    {
+     "name": "--no-cooldown",
+     "text": "ignore the cooldown policy for this run; the others still apply"
+    },
+    {
+     "name": "--no-install",
+     "text": "re-lock, and do not touch vendor/"
+    },
+    {
+     "name": "--no-progress",
+     "text": "drop the per-package lines, keep the summary"
+    },
+    {
+     "name": "--no-security-blocking",
+     "text": "deprecated spelling of --no-blocking"
+    },
+    {
+     "name": "--no-suggest",
+     "text": "accepted and inert, as Composer's is"
+    },
+    {
+     "name": "--no-update",
+     "text": "edit composer.json only; implies --no-install"
+    },
+    {
+     "name": "-o, --optimize-autoloader",
+     "text": "scan the psr-0/psr-4 roots into the classmap"
+    },
+    {
+     "name": "--prefer-dist",
+     "text": "take the published archive (the default)"
+    },
+    {
+     "name": "--prefer-install=WHICH",
+     "text": "dist, source or auto"
+    },
+    {
+     "name": "--prefer-lowest",
+     "text": "take the floor of every constraint"
+    },
+    {
+     "name": "--prefer-source",
+     "text": "take a working copy, with its VCS metadata"
+    },
+    {
+     "name": "--prefer-stable",
+     "text": "prefer a stable release where one satisfies the constraint"
+    },
+    {
+     "name": "--refresh",
+     "text": "re-read the repositories rather than answering from the cache"
+    },
+    {
+     "name": "--sort-packages",
+     "text": "keep the require block sorted"
+    },
+    {
+     "name": "--update-no-dev",
+     "text": "run the update that follows with --no-dev"
+    },
+    {
+     "name": "-W, --update-with-all-dependencies",
+     "text": "let every inherited dependency move, root requirements included"
+    },
+    {
+     "name": "-w, --update-with-dependencies",
+     "text": "let inherited dependencies move with the named ones"
+    },
+    {
+     "name": "--with-all-dependencies",
+     "text": "let every inherited dependency move, root requirements included"
+    },
+    {
+     "name": "--with-dependencies",
+     "text": "let inherited dependencies move with the named ones"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "A positional path is not accepted here, because a bare argument is a PACKAGE NAME. Use -d."
+   ]
+  },
+  "remove": {
+   "description": "drop a dependency, re-lock and install",
+   "usage": [
+    "ppkg remove [options] [--] <package>\u2026"
+   ],
+   "aliases": [
+    "rm"
+   ],
+   "arguments": [
+    {
+     "name": "package",
+     "text": "the package to remove"
+    }
+   ],
+   "options": [
+    {
+     "name": "--apcu-autoloader",
+     "text": "memoise class lookups in APCu"
+    },
+    {
+     "name": "--apcu-autoloader-prefix=P",
+     "text": "a prefix for the APCu cache; implies --apcu-autoloader"
+    },
+    {
+     "name": "--audit-format=F",
+     "text": "that audit's format: table, plain, json or summary"
+    },
+    {
+     "name": "-a, --classmap-authoritative",
+     "text": "the classmap is the whole truth; never fall back to the filesystem"
+    },
+    {
+     "name": "--dev",
+     "text": "include require-dev (the default; present for symmetry)"
+    },
+    {
+     "name": "--dry-run",
+     "text": "report what would happen and write nothing"
+    },
+    {
+     "name": "--ignore-platform-req=NAME",
+     "text": "do not enforce this php/ext-* requirement (repeatable; `php+` for php and up)"
+    },
+    {
+     "name": "--ignore-platform-reqs",
+     "text": "do not enforce any php/ext-* requirement"
+    },
+    {
+     "name": "--ignore-unsupported",
+     "text": "carry on past a declaration this tool does not model"
+    },
+    {
+     "name": "-m, --minimal-changes",
+     "text": "move only what has to move"
+    },
+    {
+     "name": "--no-audit",
+     "text": "skip the audit this command would otherwise run"
+    },
+    {
+     "name": "--no-blocking",
+     "text": "let every policy through for this run, cooldown included"
+    },
+    {
+     "name": "--no-cooldown",
+     "text": "ignore the cooldown policy for this run; the others still apply"
+    },
+    {
+     "name": "--no-install",
+     "text": "re-lock, and do not touch vendor/"
+    },
+    {
+     "name": "--no-progress",
+     "text": "drop the per-package lines, keep the summary"
+    },
+    {
+     "name": "--no-security-blocking",
+     "text": "deprecated spelling of --no-blocking"
+    },
+    {
+     "name": "--no-update",
+     "text": "edit composer.json only; implies --no-install --no-update-with-dependencies do not let inherited dependencies move"
+    },
+    {
+     "name": "-o, --optimize-autoloader",
+     "text": "scan the psr-0/psr-4 roots into the classmap"
+    },
+    {
+     "name": "--refresh",
+     "text": "re-read the repositories rather than answering from the cache"
+    },
+    {
+     "name": "--unused",
+     "text": "also drop every locked package nothing else requires"
+    },
+    {
+     "name": "--update-no-dev",
+     "text": "run the update that follows with --no-dev"
+    },
+    {
+     "name": "-W, --update-with-all-dependencies",
+     "text": "let every inherited dependency move, root requirements included"
+    },
+    {
+     "name": "-w, --update-with-dependencies",
+     "text": "let inherited dependencies move with the named ones"
+    },
+    {
+     "name": "--with-all-dependencies",
+     "text": "let every inherited dependency move, root requirements included"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "A positional path is not accepted here, because a bare argument is a PACKAGE NAME. Use -d."
+   ]
+  },
+  "run-script": {
+   "description": "run one entry from the project's scripts block",
+   "usage": [
+    "ppkg run-script [options] [--] [<script> [<args>\u2026]]"
+   ],
+   "aliases": [
+    "run",
+    "script"
+   ],
+   "arguments": [
+    {
+     "name": "script",
+     "text": "the script to run"
+    },
+    {
+     "name": "args",
+     "text": "passed to the script"
+    }
+   ],
+   "options": [
+    {
+     "name": "--dev",
+     "text": "COMPOSER_DEV_MODE=1 for this run (the default)"
+    },
+    {
+     "name": "-l, --list",
+     "text": "the scripts this project declares, with their descriptions"
+    },
+    {
+     "name": "--no-dev",
+     "text": "COMPOSER_DEV_MODE=0 for this run"
+    },
+    {
+     "name": "--timeout=SECONDS",
+     "text": "cap a script's run time \u2014 REFUSED, see Notes"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "`--timeout` is refused rather than accepted and ignored: nothing here stops a script that overruns.",
+    "A script is also a command of its own name \u2014 `ppkg <script>` \u2014 see `ppkg list`."
+   ]
+  },
+  "update": {
+   "description": "resolve composer.json and WRITE composer.lock",
+   "usage": [
+    "ppkg update [options] [--] [<path>|<package>\u2026]"
+   ],
+   "aliases": [
+    "upgrade",
+    "u"
+   ],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory, when no package is named"
+    },
+    {
+     "name": "package",
+     "text": "move only these packages; `vendor/name:^2.0` constrains this run alone"
+    }
+   ],
+   "options": [
+    {
+     "name": "--apcu-autoloader",
+     "text": "memoise class lookups in APCu"
+    },
+    {
+     "name": "--apcu-autoloader-prefix=P",
+     "text": "a prefix for the APCu cache; implies --apcu-autoloader"
+    },
+    {
+     "name": "--audit-format=F",
+     "text": "that audit's format: table, plain, json or summary"
+    },
+    {
+     "name": "--bump-after-update[=dev|no-dev]",
+     "text": "run bump over whatever moved"
+    },
+    {
+     "name": "-a, --classmap-authoritative",
+     "text": "the classmap is the whole truth; never fall back to the filesystem"
+    },
+    {
+     "name": "--dev",
+     "text": "include require-dev (the default; present for symmetry)"
+    },
+    {
+     "name": "--dry-run",
+     "text": "report what would happen and write nothing"
+    },
+    {
+     "name": "--ignore-platform-req=NAME",
+     "text": "do not enforce this php/ext-* requirement (repeatable; `php+` for php and up)"
+    },
+    {
+     "name": "--ignore-platform-reqs",
+     "text": "do not enforce any php/ext-* requirement"
+    },
+    {
+     "name": "--ignore-unsupported",
+     "text": "carry on past a declaration this tool does not model"
+    },
+    {
+     "name": "--install",
+     "text": "install the resolved tree as well as writing the lock"
+    },
+    {
+     "name": "-i, --interactive",
+     "text": "choose from the packages that can move"
+    },
+    {
+     "name": "--lock",
+     "text": "rewrite composer.lock without moving any version"
+    },
+    {
+     "name": "-m, --minimal-changes",
+     "text": "move only what has to move"
+    },
+    {
+     "name": "--no-audit",
+     "text": "skip the audit this command would otherwise run"
+    },
+    {
+     "name": "--no-autoloader",
+     "text": "place the packages and generate nothing"
+    },
+    {
+     "name": "--no-blocking",
+     "text": "let every policy through for this run, cooldown included"
+    },
+    {
+     "name": "--no-cooldown",
+     "text": "ignore the cooldown policy for this run; the others still apply"
+    },
+    {
+     "name": "--no-dev",
+     "text": "leave require-dev out"
+    },
+    {
+     "name": "--no-install",
+     "text": "re-lock, and do not touch vendor/"
+    },
+    {
+     "name": "--no-progress",
+     "text": "drop the per-package lines, keep the summary"
+    },
+    {
+     "name": "--no-security-blocking",
+     "text": "deprecated spelling of --no-blocking"
+    },
+    {
+     "name": "--no-suggest",
+     "text": "accepted and inert, as Composer's is"
+    },
+    {
+     "name": "-o, --optimize-autoloader",
+     "text": "scan the psr-0/psr-4 roots into the classmap"
+    },
+    {
+     "name": "--patch-only",
+     "text": "hold every package to its patch line"
+    },
+    {
+     "name": "--prefer-dist",
+     "text": "take the published archive (the default)"
+    },
+    {
+     "name": "--prefer-install=WHICH",
+     "text": "dist, source or auto"
+    },
+    {
+     "name": "--prefer-lowest",
+     "text": "take the floor of every constraint"
+    },
+    {
+     "name": "--prefer-source",
+     "text": "take a working copy, with its VCS metadata"
+    },
+    {
+     "name": "--prefer-stable",
+     "text": "prefer a stable release where one satisfies the constraint"
+    },
+    {
+     "name": "--refresh",
+     "text": "re-read the repositories rather than answering from the cache"
+    },
+    {
+     "name": "--root-reqs",
+     "text": "restrict the update to the root package's own requirements"
+    },
+    {
+     "name": "--strict-psr-autoloader",
+     "text": "the same check, on the install path"
+    },
+    {
+     "name": "--with=PKG:C",
+     "text": "a constraint for this run only, written nowhere (repeatable)"
+    },
+    {
+     "name": "-W, --with-all-dependencies",
+     "text": "let every inherited dependency move, root requirements included"
+    },
+    {
+     "name": "-w, --with-dependencies",
+     "text": "let inherited dependencies move with the named ones"
+    },
+    {
+     "name": "--with-dev-branches",
+     "text": "consider dev-* branches as candidate versions"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "lock": {
+   "description": "is composer.lock in canonical form",
+   "usage": [
+    "ppkg lock [options] [--] [<path>]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory"
+    }
+   ],
+   "options": [
+    {
+     "name": "--check",
+     "text": "compare instead of writing, and exit non-zero on a difference"
+    },
+    {
+     "name": "--diff",
+     "text": "print what differs rather than only whether it does"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "ppkg's own. It compares the lock against the bytes this tool would write for the same resolution."
+   ]
+  },
+  "compat": {
+   "description": "can this tool handle this project, or is composer required",
+   "usage": [
+    "ppkg compat [options] [--] [<path>]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "ppkg's own, and the one to run first: it answers from the manifest without touching the network."
+   ]
+  },
+  "list": {
+   "description": "the command index, and this project's scripts",
+   "usage": [
+    "ppkg list [--format FORMAT] [--raw] [--short]"
+   ],
+   "aliases": [],
+   "options": [
+    {
+     "name": "--format=FORMAT",
+     "text": "txt (the default), xml, json or md \u2014 Symfony's four; the default is spelled `txt`, not `text`"
+    },
+    {
+     "name": "--raw",
+     "text": "every command as `name  description` and nothing else \u2014 no banner, no options, no headings"
+    },
+    {
+     "name": "--short",
+     "text": "each command by name, description and aliases only"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "`ppkg help <command>` prints one command's options. `ppkg help` and `ppkg --help` print this index, where Composer's `help` with no argument describes the `help` command itself.",
+    "--short reaches only --format=json, xml and md, which is where Composer honours it too: Symfony's text descriptor never reads the option, so `composer list --short` is byte-identical to `composer list`."
+   ]
+  },
+  "help": {
+   "description": "the options of one command, or the index",
+   "usage": [
+    "ppkg help [--format FORMAT] [--raw] [--] [<command>]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "command",
+     "text": "the command to describe"
+    }
+   ],
+   "options": [
+    {
+     "name": "--format=FORMAT",
+     "text": "txt (the default), xml, json or md \u2014 Symfony's four; the default is spelled `txt`, not `text`"
+    },
+    {
+     "name": "--raw",
+     "text": "no frame: the same lines with nothing drawn round them"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "A project script is a command too, so `ppkg help <script>` describes it from `scripts-descriptions` and `scripts-aliases`.",
+    "--format takes all four of Symfony's shapes, and `-h` wins over a command's own options in either order \u2014 so `ppkg show -h --format=xml` describes show, as Composer does.",
+    "--raw keeps every section and takes the frame off. Composer's also strips its markup, which MANGLES the usage line of any command with a positional \u2014 `composer help show --raw` prints `show [options] [--] [\\ [\\]]`, because `strip_tags` eats `<package>`. This keeps the line.",
+    "An unknown option is IGNORED here, which is parity: `composer help --no-such-flag` also exits 0 and prints the screen. Every other command of this tool refuses one."
+   ]
+  },
+  "init": {
+   "description": "write a new composer.json, asking as composer init does",
+   "usage": [
+    "ppkg init [options]"
+   ],
+   "aliases": [],
+   "options": [
+    {
+     "name": "--author=NAME",
+     "text": "the author line to write"
+    },
+    {
+     "name": "-a, --autoload=DIR",
+     "text": "a PSR-4 mapping from the package namespace to this directory"
+    },
+    {
+     "name": "--description=TEXT",
+     "text": "the description to write"
+    },
+    {
+     "name": "-f, --force",
+     "text": "overwrite an existing composer.json"
+    },
+    {
+     "name": "--homepage=URL",
+     "text": "the homepage to write"
+    },
+    {
+     "name": "-l, --license=SPDX",
+     "text": "the licence to write"
+    },
+    {
+     "name": "--name=VENDOR/PKG",
+     "text": "the package name to write"
+    },
+    {
+     "name": "--repository=URL",
+     "text": "a repository to look the package up in (repeatable)"
+    },
+    {
+     "name": "--require=PKG:C",
+     "text": "a dependency to write as well (repeatable)"
+    },
+    {
+     "name": "--require-dev=PKG:C",
+     "text": "a require-dev entry to write (repeatable)"
+    },
+    {
+     "name": "-s, --stability=S",
+     "text": "the minimum-stability to write"
+    },
+    {
+     "name": "--type=TYPE",
+     "text": "the package type to write: library, project, metapackage\u2026"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "config": {
+   "description": "read or write one composer.json key",
+   "usage": [
+    "ppkg config [options] [--] [<key> [<value>\u2026]]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "key",
+     "text": "the setting, dotted: `config.vendor-dir`"
+    },
+    {
+     "name": "value",
+     "text": "the value to write"
+    }
+   ],
+   "options": [
+    {
+     "name": "--absolute",
+     "text": "print a *-dir value as an absolute path"
+    },
+    {
+     "name": "--append",
+     "text": "add at the END (lowest priority) rather than the front"
+    },
+    {
+     "name": "-a, --auth",
+     "text": "read or write auth.json rather than composer.json"
+    },
+    {
+     "name": "-e, --editor",
+     "text": "open the file in $EDITOR"
+    },
+    {
+     "name": "-f, --file=FILE",
+     "text": "read or write this manifest rather than the project's"
+    },
+    {
+     "name": "-g, --global",
+     "text": "act on $COMPOSER_HOME rather than this project"
+    },
+    {
+     "name": "-j, --json",
+     "text": "read the value as JSON (extra.*, policy.* and audit.ignore* only)"
+    },
+    {
+     "name": "-l, --list",
+     "text": "every setting and its value"
+    },
+    {
+     "name": "-m, --merge",
+     "text": "merge into the current value rather than replacing it"
+    },
+    {
+     "name": "--source",
+     "text": "say which file each value came from"
+    },
+    {
+     "name": "--unset",
+     "text": "remove the key"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "repository": {
+   "description": "list/add/remove/set-url/get-url/enable/disable a repositories entry",
+   "usage": [
+    "ppkg repository [options] [--] [<action> [<name> [<url>]]]"
+   ],
+   "aliases": [
+    "repo"
+   ],
+   "arguments": [
+    {
+     "name": "action",
+     "text": "list, add, remove, set-url, get-url, enable or disable"
+    },
+    {
+     "name": "name",
+     "text": "the repository's name"
+    },
+    {
+     "name": "url",
+     "text": "its url, for add and set-url"
+    }
+   ],
+   "options": [
+    {
+     "name": "--after=NAME",
+     "text": "insert the new repository after this one"
+    },
+    {
+     "name": "--append",
+     "text": "add at the END (lowest priority) rather than the front"
+    },
+    {
+     "name": "--before=NAME",
+     "text": "insert the new repository before this one"
+    },
+    {
+     "name": "-f, --file=FILE",
+     "text": "act on this file instead of the default one"
+    },
+    {
+     "name": "-g, --global",
+     "text": "act on $COMPOSER_HOME rather than this project"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "ppkg's own: Composer edits `repositories` through `config`, which this also supports."
+   ]
+  },
+  "policy": {
+   "description": "record a dependency-policy source",
+   "usage": [
+    "ppkg policy [options] [--] <action> [<args>\u2026]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "action",
+     "text": "add-source, remove-source or list"
+    },
+    {
+     "name": "args",
+     "text": "that action's own arguments"
+    }
+   ],
+   "options": [
+    {
+     "name": "-f, --file=FILE",
+     "text": "act on this file instead of the default one"
+    },
+    {
+     "name": "-g, --global",
+     "text": "act on $COMPOSER_HOME rather than this project"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "Recorded, NOT enforced: nothing in this tool reads a policy source back when it resolves."
+   ]
+  },
+  "bump": {
+   "description": "raise each constraint to the installed version",
+   "usage": [
+    "ppkg bump [options] [--] [<package>\u2026]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "package",
+     "text": "limit the bump to these"
+    }
+   ],
+   "options": [
+    {
+     "name": "-D, --dev-only",
+     "text": "bump only what require-dev asks for"
+    },
+    {
+     "name": "--dry-run",
+     "text": "report what would happen and write nothing"
+    },
+    {
+     "name": "-R, --no-dev-only",
+     "text": "bump only what require asks for"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "A `dev-` locked package is left alone: Composer reads extra.branch-alias and bumps to the aliased version."
+   ]
+  },
+  "audit": {
+   "description": "security advisories against the locked versions",
+   "usage": [
+    "ppkg audit [options] [--] [<path>]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory"
+    }
+   ],
+   "options": [
+    {
+     "name": "--abandoned=HOW",
+     "text": "what an abandoned package does: ignore, report or fail"
+    },
+    {
+     "name": "-D, --direct",
+     "text": "only the packages the root package requires itself"
+    },
+    {
+     "name": "-f, --format=FORMAT",
+     "text": "table (the default), plain, json or summary"
+    },
+    {
+     "name": "--ignore-severity=LEVEL",
+     "text": "pass over advisories at this severity (repeatable)"
+    },
+    {
+     "name": "--ignore-unreachable",
+     "text": "a source that will not answer is not an error"
+    },
+    {
+     "name": "--locked",
+     "text": "answer from composer.lock instead of vendor/"
+    },
+    {
+     "name": "--no-dev",
+     "text": "leave require-dev out"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "The summary line names `composer audit`, verbatim as Composer prints it; the resolver's own report says `ppkg audit`.",
+    "`--format=text` is refused here, where it is accepted on `show` and `outdated`: this command's set is Composer's own for `audit`."
+   ]
+  },
+  "search": {
+   "description": "look a package up on packagist",
+   "usage": [
+    "ppkg search [options] [--] <terms>\u2026"
+   ],
+   "aliases": [
+    "find"
+   ],
+   "arguments": [
+    {
+     "name": "terms",
+     "text": "one or more words to search for"
+    }
+   ],
+   "options": [
+    {
+     "name": "-f, --format=FORMAT",
+     "text": "text (the default) or json"
+    },
+    {
+     "name": "-N, --only-name",
+     "text": "match package NAMES only, not descriptions"
+    },
+    {
+     "name": "-O, --only-vendor",
+     "text": "report the matching vendors, not their packages"
+    },
+    {
+     "name": "-t, --type=TYPE",
+     "text": "restrict to one package type"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "status": {
+   "description": "which installed packages differ from the lock",
+   "usage": [
+    "ppkg status [options] [--] [<path>]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory"
+    }
+   ],
+   "options": [
+    {
+     "name": "--no-scripts",
+     "text": "run none of the project's scripts"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "suggests": {
+   "description": "optional companions that are not installed",
+   "usage": [
+    "ppkg suggests [options] [--] [<package>\u2026]"
+   ],
+   "aliases": [
+    "suggest"
+   ],
+   "arguments": [
+    {
+     "name": "package",
+     "text": "limit the report to these packages"
+    }
+   ],
+   "options": [
+    {
+     "name": "-a, --all",
+     "text": "every suggestion, including ones already installed"
+    },
+    {
+     "name": "--by-package",
+     "text": "group by the package doing the suggesting (the default)"
+    },
+    {
+     "name": "--by-suggestion",
+     "text": "group by the package being suggested"
+    },
+    {
+     "name": "--list",
+     "text": "the suggested package names alone, one per line"
+    },
+    {
+     "name": "--no-dev",
+     "text": "leave require-dev out"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "fund": {
+   "description": "how to support the installed packages",
+   "usage": [
+    "ppkg fund [options] [--] [<path>]"
+   ],
+   "aliases": [
+    "funding"
+   ],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory"
+    }
+   ],
+   "options": [
+    {
+     "name": "-f, --format=FORMAT",
+     "text": "text (the default) or json"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "browse": {
+   "description": "open a package's repository in a browser",
+   "usage": [
+    "ppkg browse [options] [--] [<package>\u2026]"
+   ],
+   "aliases": [
+    "home"
+   ],
+   "arguments": [
+    {
+     "name": "package",
+     "text": "the package, or none for the root package"
+    }
+   ],
+   "options": [
+    {
+     "name": "-H, --homepage",
+     "text": "the homepage rather than the repository url"
+    },
+    {
+     "name": "-s, --show",
+     "text": "print the url instead of opening it"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "prohibits": {
+   "description": "what stands in the way of that version",
+   "usage": [
+    "ppkg prohibits [options] [--] <package> <version>"
+   ],
+   "aliases": [
+    "why-not"
+   ],
+   "arguments": [
+    {
+     "name": "package",
+     "text": "the package"
+    },
+    {
+     "name": "version",
+     "text": "the version or constraint asked about"
+    }
+   ],
+   "options": [
+    {
+     "name": "--locked",
+     "text": "answer from composer.lock instead of vendor/"
+    },
+    {
+     "name": "-r, --recursive",
+     "text": "follow each dependent up to the root project"
+    },
+    {
+     "name": "-t, --tree",
+     "text": "draw the walk as a tree"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "Answered from the installed tree alone: Composer also looks the asked-for version up remotely and adds what it finds to the walk."
+   ]
+  },
+  "exec": {
+   "description": "run a binary from the project's bin dir",
+   "usage": [
+    "ppkg exec [options] [--] [<binary> [<args>\u2026]]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "binary",
+     "text": "the binary to run"
+    },
+    {
+     "name": "args",
+     "text": "passed to it untouched"
+    }
+   ],
+   "options": [
+    {
+     "name": "-l, --list",
+     "text": "the binaries this project's dependencies installed"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "The global flags are read only BEFORE the binary's name; everything after it belongs to the program."
+   ]
+  },
+  "reinstall": {
+   "description": "delete a package so the next install replaces it",
+   "usage": [
+    "ppkg reinstall [options] [--] <package>\u2026"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "package",
+     "text": "the package to reinstall; a wildcard (*) is allowed"
+    }
+   ],
+   "options": [
+    {
+     "name": "--apcu-autoloader",
+     "text": "memoise class lookups in APCu"
+    },
+    {
+     "name": "--apcu-autoloader-prefix=P",
+     "text": "a prefix for the APCu cache; implies --apcu-autoloader"
+    },
+    {
+     "name": "-a, --classmap-authoritative",
+     "text": "the classmap is the whole truth; never fall back to the filesystem"
+    },
+    {
+     "name": "--ignore-platform-req=NAME",
+     "text": "do not enforce this php/ext-* requirement (repeatable; `php+` for php and up)"
+    },
+    {
+     "name": "--ignore-platform-reqs",
+     "text": "do not enforce any php/ext-* requirement"
+    },
+    {
+     "name": "--no-autoloader",
+     "text": "place the packages and generate nothing"
+    },
+    {
+     "name": "--no-progress",
+     "text": "drop the per-package lines, keep the summary"
+    },
+    {
+     "name": "-o, --optimize-autoloader",
+     "text": "scan the psr-0/psr-4 roots into the classmap"
+    },
+    {
+     "name": "--prefer-dist",
+     "text": "take the published archive (the default)"
+    },
+    {
+     "name": "--prefer-install=WHICH",
+     "text": "dist, source or auto"
+    },
+    {
+     "name": "--prefer-source",
+     "text": "take a working copy, with its VCS metadata"
+    },
+    {
+     "name": "--type=TYPE",
+     "text": "reinstall every installed package of this type (repeatable)"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "clear-cache": {
+   "description": "empty the download and metadata cache",
+   "usage": [
+    "ppkg clear-cache [options]"
+   ],
+   "aliases": [
+    "clearcache",
+    "cc"
+   ],
+   "options": [
+    {
+     "name": "--gc",
+     "text": "collect expired entries only \u2014 REFUSED, see Notes"
+    },
+    {
+     "name": "--no-scripts",
+     "text": "run none of the project's scripts"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "`--gc` is refused rather than run as a no-op: Composer expires three cache directories by their own rules, and this keeps those roles in one root."
+   ]
+  },
+  "archive": {
+   "description": "write this project out as a tar or zip",
+   "usage": [
+    "ppkg archive [options] [--] [<path>]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory"
+    }
+   ],
+   "options": [
+    {
+     "name": "--dir=DIR",
+     "text": "write the archive into this directory"
+    },
+    {
+     "name": "--file=NAME",
+     "text": "the archive's file name; the format is appended to it"
+    },
+    {
+     "name": "-f, --format=FORMAT",
+     "text": "tar (the default), tar.gz, tar.bz2 or zip"
+    },
+    {
+     "name": "--ignore-filters",
+     "text": "archive everything, ignoring .gitignore and archive.exclude"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "Project-only: Composer can archive a NAMED dependency, which means resolving and downloading it."
+   ]
+  },
+  "diagnose": {
+   "description": "can this machine and this project do the work",
+   "usage": [
+    "ppkg diagnose [options] [--] [<path>]"
+   ],
+   "aliases": [
+    "doctor"
+   ],
+   "arguments": [
+    {
+     "name": "path",
+     "text": "the project directory"
+    }
+   ],
+   "options": [
+    {
+     "name": "--no-network",
+     "text": "skip every check that would leave this machine"
+    },
+    {
+     "name": "--offline",
+     "text": "skip the packagist reachability check"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "create-project": {
+   "description": "start a new project from a package",
+   "usage": [
+    "ppkg create-project [options] [--] <package> [<directory> [<version>]]"
+   ],
+   "aliases": [
+    "create"
+   ],
+   "arguments": [
+    {
+     "name": "package",
+     "text": "the package to install"
+    },
+    {
+     "name": "directory",
+     "text": "where to put it"
+    },
+    {
+     "name": "version",
+     "text": "the version to take"
+    }
+   ],
+   "options": [
+    {
+     "name": "--ignore-lock",
+     "text": "resolve afresh rather than installing the package's own lock"
+    },
+    {
+     "name": "--no-dev",
+     "text": "leave require-dev out"
+    },
+    {
+     "name": "--no-install",
+     "text": "re-lock, and do not touch vendor/"
+    },
+    {
+     "name": "--no-lock",
+     "text": "write no composer.lock for the new project"
+    },
+    {
+     "name": "--no-scripts",
+     "text": "run none of the project's scripts"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "Composer has twenty-four options here and this takes five. Refused by name, not ignored: --add-repository, --ask, --audit-format, --dev, --ignore-platform-req, --ignore-platform-reqs, --no-audit, --no-blocking, --no-cooldown, --no-custom-installers, --no-progress, --no-secure-http, --no-security-blocking, --prefer-dist, --prefer-install, --prefer-source, --remove-vcs, --repository, --repository-url, --require, --stability, --keep-vcs."
+   ]
+  },
+  "global": {
+   "description": "run a command against $COMPOSER_HOME",
+   "usage": [
+    "ppkg global <command> [<args>\u2026]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "command",
+     "text": "the command to run there"
+    },
+    {
+     "name": "args",
+     "text": "its own arguments"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "self-update": {
+   "description": "is a newer release out, and how to get it",
+   "usage": [
+    "ppkg self-update [options]"
+   ],
+   "aliases": [
+    "selfupdate"
+   ],
+   "options": [
+    {
+     "name": "--check",
+     "text": "accepted and inert: this command only ever reports"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "It reports and never overwrites: the binary belongs to Homebrew, an installer or a build tree. So every flag that would change or revert an installation is refused by name: --1, --2, --2.2, --clean-backups, --no-progress, --preview, --rollback, --set-channel-only, --snapshot, --stable, --update-keys."
+   ]
+  },
+  "completion": {
+   "description": "a completion script for bash, zsh or fish",
+   "usage": [
+    "ppkg completion [--] <shell>"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "shell",
+     "text": "bash, zsh or fish"
+    }
+   ],
+   "options": [
+    {
+     "name": "--debug",
+     "text": "the completion script's own tracing"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ]
+  },
+  "zig": {
+   "description": "manage a Zig project: ppkg.json, ppkg.lock, build.zig.zon",
+   "usage": [
+    "ppkg zig [options] [--] <action> [<args>\u2026]"
+   ],
+   "aliases": [],
+   "arguments": [
+    {
+     "name": "action",
+     "text": "init, require, install, update, remove or list"
+    },
+    {
+     "name": "args",
+     "text": "for require: owner/repo, or owner/repo:constraint; for update and remove: owner/repo"
+    }
+   ],
+   "options": [
+    {
+     "name": "--dry-run",
+     "text": "report what would happen and write nothing"
+    },
+    {
+     "name": "--frozen-lockfile",
+     "text": "install exactly what ppkg.lock says; fail if it is stale"
+    },
+    {
+     "name": "--prune",
+     "text": "drop build.zig.zon dependencies ppkg.json does not name"
+    }
+   ],
+   "global_options": [
+    {
+     "name": "-q, --quiet",
+     "text": "no output on stdout; errors still go to stderr"
+    },
+    {
+     "name": "-n, --no-interaction",
+     "text": "never prompt; take the default"
+    },
+    {
+     "name": "-d, --working-dir=DIR",
+     "text": "act on this project rather than the current directory"
+    },
+    {
+     "name": "--no-cache",
+     "text": "neither read nor write the download cache"
+    },
+    {
+     "name": "--ansi|--no-ansi",
+     "text": "force colour on, or off with --no-ansi"
+    },
+    {
+     "name": "--no-plugins",
+     "text": "do not run composer plugins (install, update)"
+    },
+    {
+     "name": "-v, -vv, -vvv",
+     "text": "more detail; three levels"
+    },
+    {
+     "name": "--profile",
+     "text": "accepted; this tool already reports its own timing"
+    },
+    {
+     "name": "-h, --help",
+     "text": "this screen, for the command it follows"
+    },
+    {
+     "name": "-V, --version",
+     "text": "the version of this tool"
+    }
+   ],
+   "notes": [
+    "ppkg's own, and the only part of this tool that is not about PHP: Zig's package manager has no name-based install, no version constraint and no update, so these supply them.",
+    "`ppkg.json` holds the ranges and `ppkg.lock` the exact commits and hashes \u2014 Composer's two files. `build.zig.zon` is GENERATED from the lock: ppkg replaces its `.dependencies` and leaves `.fingerprint`, `.paths` and every comment alone.",
+    "`require` with no constraint resolves the newest tag and writes `^major.minor`, as `composer require` does. `install` installs what the lock says and resolves NOTHING, `update` re-resolves, `remove` takes a name back out, and `list` reports what the files say without fetching anything.",
+    "`init` adopts a project already managed with `zig fetch --save`: it writes `ppkg.json` and `ppkg.lock` from what `build.zig.zon` already holds, with no network, and it is ADDITIVE \u2014 an existing `ppkg.json` keeps every line, where `composer init` overwrites `composer.json`.",
+    "Every operation is PARTIAL, as Composer's are: `require`, `remove` and `update <owner/repo>` move only the packages they name and leave every other pin where the lock has it. `update` with no names re-resolves the lot.",
+    "Once `ppkg.lock` exists, `install` is faithful to it: a requirement the lock does not hold \u2014 or holds at a version the manifest has since ruled out \u2014 is refused BY NAME, the way `composer install` refuses one, rather than quietly resolved behind the lock's back. `ppkg zig update <owner/repo>` is the way out, and it is named in the refusal. A project with no lock at all is not refused: it resolves and writes one.",
+    "An option an action cannot honour is refused: only `install` takes --frozen-lockfile, only install/update/remove take --prune, and `list` takes neither it nor --dry-run.",
+    "`\"require\": { \"zig\": \"^0.17\" }` is checked against `zig version` before anything is resolved, in Composer's algebra \u2014 on a 0.x release `^` pins the minor \u2014 and a nightly's `-dev.<n>+<hash>` suffix is read as the prerelease `-dev`.",
+    "It also writes `ppkg_deps.zig`, one `addImport` per dependency, so `build.zig` needs one line \u2014 `@import(\"ppkg_deps.zig\").addAll(b, exe.root_module, .{ .target = target, .optimize = optimize })` \u2014 and never a `b.dependency` call. Names in `ppkg.json`'s `lazy` array are asked for with `b.lazyDependency` instead; `modules` overrides the module name to import when it is not the package's own.",
+    "A dependency in `build.zig.zon` that `ppkg.json` does not name is NAMED and the install refused, never silently dropped; `--prune` drops it on purpose.",
+    "Needs `zig` on PATH ($ZIG overrides): the package hash is a digest the toolchain computes, and a second implementation of it would be wrong the first time either side changed."
+   ]
+  }
+ },
+ "list_screen": "ppkg\n\nCommands\nppkg install [path]           build vendor/ from composer.lock \u2014 no resolution\nppkg autoload [path]          regenerate vendor/composer/autoload_*.php \u2014 no network\nppkg resolve [path]           resolve composer.json against packagist (--check diffs the lock)\nppkg outdated [path]          compare installed versions against packagist\nppkg show [name]              list installed packages (-t draws the require tree)\nppkg why <pkg>                which installed packages require it (-r, -t)\nppkg licenses                 licence summary of what is installed\nppkg validate                 check composer.json for mistakes that break installs later\nppkg check-platform-reqs      does this machine satisfy every php/ext-* requirement\nppkg require <pkg>[:<c>]      add a dependency, re-lock and install\nppkg remove <pkg>             drop a dependency, re-lock and install\nppkg run-script <name>        run one entry from the project's scripts block\nppkg update [path]            resolve composer.json and WRITE composer.lock\nppkg lock --check             is composer.lock in canonical form\nppkg update <pkg>\u2026            move only the named packages (-w / -W for their deps)\nppkg compat [path]            can this tool handle this project, or is composer required\nppkg list                     this screen\nppkg help <command>           that command's own arguments, options and notes\nManifest\nppkg init                     write a new composer.json, asking as composer init does\nppkg config <key> [val]       read or write one composer.json key (--list, --unset)\nppkg repository <action>      list/add/remove/set-url/get-url/enable/disable\nppkg policy add-source        record a dependency-policy source (NOT enforced)\nppkg bump [pkg\u2026]              raise each constraint to the installed version (-D, -R)\nReports\nppkg audit                    security advisories against the locked versions\nppkg search <terms>           look a package up on packagist\nppkg status                   which installed packages differ from the lock\nppkg suggests                 optional companions that are not installed\nppkg fund                     how to support the installed packages\nppkg browse [pkg\u2026]            open a package's repository in a browser (-s prints it)\nppkg prohibits <pkg> <v>      what stands in the way of that version (-r, -t)\nTree\nppkg exec [bin] [args]        run a binary from the project's bin dir\nppkg reinstall <pkg>          delete a package so the next install replaces it\nppkg clear-cache              empty the download and metadata cache\nppkg archive [-f zip]         write this project out as a tar or zip\nMachine\nppkg diagnose                 can this machine and this project do the work\nppkg create-project v/p [dir] start a new project from a package\nppkg global <cmd> \u2026           run a command against $COMPOSER_HOME\nppkg self-update              is a newer release out, and how to get it\nppkg completion <shell>       a completion script for bash, zsh or fish\nOptions \u2014 every command\n-q, --quiet                   no output on stdout; errors still go to stderr\n-n, --no-interaction          never prompt; take the default\n-d, --working-dir DIR         act on this project rather than the current directory\n--no-cache                    neither read nor write the download cache\n--ansi|--no-ansi              force colour on or off\n--no-plugins                  do not run composer plugins (install, update)\nOptions\n--no-dev                      autoload: skip autoload-dev rules\n-o, --optimize                autoload: scan psr-4 roots into the classmap\n--check                       autoload: compare against what is on disk instead of writing\n-a, --classmap-authoritative  autoload/install: never fall back to the filesystem\n--apcu-autoloader             autoload/install: memoise class lookups in APCu\n--strict-psr                  autoload: fail when a class is not where psr-4 says\n--dry-run                     install: report what would happen, write nothing\n--force, -f                   install: reinstall packages already at the locked reference\n--prefer-source / --prefer-dist  install: a working copy, or a published archive\n--ignore-platform-reqs        install/update/show/outdated: do not enforce php/ext-* (also `=name`, `=php+`)\n--no-autoloader               install: place packages, generate nothing\n--download-only               install: fill the cache and stop\n--no-progress                 install: drop the per-package lines, keep the summary\n-w / -W                       update/require: also move dependencies / all dependencies\n--prefer-lowest, --prefer-stable  update: take the floor, or prefer stable releases\n--lock                        update: rewrite the lock without moving any version\n--root-reqs                   update: restrict the update to direct requirements\n--with <pkg:constraint>       update: a constraint for this run only (repeatable)\n--patch-only                  update: hold every locked package to its patch line\n-m, --minimal-changes         update/require/remove: move only what has to move\n-i, --interactive             update: choose from the packages that can move\n--bump-after-update[=dev|no-dev]  update: run bump on what moved\n--dev                         require: write to require-dev instead of require\n--fixed                       require: write the exact version, not a caret range\n--no-update                   require/remove: edit composer.json only\n--no-install                  require/remove: re-lock but do not touch vendor/\n--no-scripts                  install/update/require: do not run the project's scripts\n--require-checksums           install: refuse a dist the lock records no checksum for\n-f, --format                  archive: tar (default), tar.gz or zip\n--dir, --file                 archive: where to write it, and under what name\n--ignore-filters              archive: ignore .gitignore and archive.exclude\n--offline                     diagnose: skip the packagist reachability check\n-l, --latest                  show: add the newest installable version to every row (= `outdated --all`)\n-o, --outdated                show: only the rows with something newer (= `outdated`)\n-M / -m / --patch-only        show/outdated: limit to major, minor or patch moves\n-A, --sort-by-age             show/outdated: oldest installed release first, with its age\n--strict                      show/outdated: exit 1 when anything is outdated\n--ignore NAME                 show/outdated: leave this package out (repeatable)\n-r, --recursive               why/prohibits: follow each dependent up to the root project\n-t, --tree                    why/prohibits: the same walk drawn as a tree; show: the requires UNDER each root requirement\n-N, --only-name               search: match package NAMES only, not descriptions\n-O, --only-vendor             search: report the matching vendors, not their packages\n-t, --type                    search: restrict to one package type (`-t` is --tree elsewhere)\n--lock                        check-platform-reqs: read the lock instead of vendor/\n--no-dev                      check-platform-reqs: skip require-dev and the dev packages\n-H, --homepage                browse: the homepage rather than the repository\n-s, --show                    browse: print the url instead of opening it",
+ "examples": {
+  "php": [
+   {
+    "title": "Check a manifest before anything else touches it",
+    "command": "ppkg validate",
+    "output": "ppkg validate\n\nnot checked by ppkg: the rest of Composer's JSON schema, its license, version and constraint checks. Any of them can change Composer's exit code.\n\n\u25b2 no composer.lock \u2014 installs will not be reproducible\n\u25b2 1 warning(s)",
+    "exit": 0,
+    "note": "validate reads composer.json alone. It needs no lock, no vendor/ and no network, so it is the cheapest thing to run first."
+   },
+   {
+    "title": "Resolve the manifest and write a lock",
+    "command": "ppkg update",
+    "output": "ppkg resolve\n\npath repositories             2 pinned from disk\nroot requirements             1\nstability floor               stable\npolicy                        advisories, malware block this run\nresolved                      1 packages in 0ms\npackages                      1\npackages-dev                  0\ncontent-hash                  494c294ec57de310b4785336f7c9796c\n\n\u2713 composer.lock written.\nRun `ppkg install` to bring vendor/ in line with it.\n\n1080 bytes\n\npolicy                        malware block this run; advisories, abandoned and cooldown are checked by update, not install\n[1/1] probe/one (1.0.0)\n\u25b2 packagist.org is switched off and no composer repository is declared: nothing here can serve a package that is not a path, vcs, package or artifact entry.",
+    "exit": 0,
+    "note": "update is the only command that resolves and writes composer.lock. Here the two dependencies are path repositories, so it completes with no network at all."
+   },
+   {
+    "title": "Install exactly what the lock says",
+    "command": "ppkg install",
+    "output": "ppkg install\n\npolicy                        malware block this run; advisories, abandoned and cooldown are checked by update, not install\n[1/1] probe/one (1.0.0)\ninstalled                     0\nlinked                        1  (path repositories)\n\n\u2713 vendor/ is up to date.\n\n4ms",
+    "exit": 0,
+    "note": "install resolves NOTHING. It reads composer.lock and builds vendor/ from it, which is why it is the command CI should run."
+   },
+   {
+    "title": "See what is installed",
+    "command": "ppkg show",
+    "output": "ppkg show\n\nprobe/one 1.0.0\n\n1 shown  \u00b7  1 installed (0 require-dev)",
+    "exit": 0,
+    "note": ""
+   },
+   {
+    "title": "Draw the require tree",
+    "command": "ppkg show -t",
+    "output": "probe/one 1.0.0",
+    "exit": 0,
+    "note": ""
+   },
+   {
+    "title": "Ask who requires a package",
+    "command": "ppkg why probe/one",
+    "output": "probe/root - requires probe/one (^1.0)",
+    "exit": 0,
+    "note": ""
+   },
+   {
+    "title": "Licences of what is installed",
+    "command": "ppkg licenses",
+    "output": "ppkg licenses\n\nNo declared licence\nprobe/one\n\n1 package(s)",
+    "exit": 0,
+    "note": ""
+   },
+   {
+    "title": "Does this machine satisfy the platform requirements",
+    "command": "ppkg check-platform-reqs",
+    "output": "ppkg check-platform-reqs\n\nChecking platform requirements for packages in the vendor dir\n\nphp                           8.6.1\nextensions                    64 loaded\n\n\nsatisfied                     0\n\nevery platform requirement is satisfied",
+    "exit": 0,
+    "note": ""
+   },
+   {
+    "title": "Is the lock in canonical form",
+    "command": "ppkg lock --check",
+    "output": "ppkg lock --check\n\non disk                       1080 bytes\nre-rendered                   1080 bytes\n\n\u2713 Byte-identical \u2014 the lock is in canonical form.\n\nmatch",
+    "exit": 0,
+    "note": ""
+   },
+   {
+    "title": "Regenerate the autoloader without touching the network",
+    "command": "ppkg autoload -o",
+    "output": "ppkg autoload\n\npackages                      1\npsr-4 rules                   1\nclassmap                      2 classes\nfiles                         0\n\n\u2713 Autoloader regenerated.\n\n1ms  \u00b7  no network",
+    "exit": 0,
+    "note": ""
+   },
+   {
+    "title": "install REFUSES a lock that does not answer the manifest",
+    "command": "ppkg install",
+    "output": "ppkg install\n\n\n- Required package \"probe/two\" is not present in the lock file.\nThis usually happens when composer files are incorrectly merged or the composer.json file is manually edited.\nPrefer `ppkg require` over editing the manifest by hand, and re-run `ppkg update --lock` after a merge.\n\nnothing installed\n\n\u25b2 The lock file is not up to date with the latest changes in composer.json. You may be getting outdated dependencies. It is recommended that you run `ppkg update` or `ppkg update <package name>`.\n\n\u25a0  composer.lock does not answer composer.json, so there is nothing safe to install.",
+    "exit": 4,
+    "note": "probe/two was added to composer.json by hand and the lock was left alone. Composer exits 4 here and names the requirement; so does ppkg. Neither installs around it."
+   }
+  ],
+  "zig": [
+   {
+    "title": "Adopt a project that build.zig.zon already describes",
+    "command": "ppkg zig init",
+    "output": "ppkg zig init\n\nPackages\nnone \u2014 `ppkg zig require <owner/repo>` adds one\n\nFiles\n\u2713 ppkg.json\n\u2713 ppkg.lock\n\u2713 ppkg_deps.zig\n\nOne line to add to build.zig\n@import(\"ppkg_deps.zig\")      addAll(b, exe.root_module, .{ .target = target, .optimize = optimize });\n\nup to date",
+    "exit": 0,
+    "note": "init is ADDITIVE and needs no network: it writes ppkg.json and ppkg.lock from what build.zig.zon already holds. An existing ppkg.json keeps every line, where composer init overwrites."
+   },
+   {
+    "title": "Report what the files say, fetching nothing",
+    "command": "ppkg zig list",
+    "output": "ppkg zig list\n\nProject\ndemo                          0.1.0\n\nToolchain\nzig                           0.17.1 \u2014 ppkg.json states no requirement\n\nPackages\nnone \u2014 `ppkg zig require <owner/repo>` adds one\n\nFiles\nppkg.json                     present\nppkg.lock                     current\nbuild.zig.zon                 present\nppkg_deps.zig                 present, but build.zig does not call it yet\n\nready",
+    "exit": 0,
+    "note": ""
+   },
+   {
+    "title": "install REFUSES a lock that does not answer ppkg.json",
+    "command": "ppkg zig install",
+    "output": "ppkg zig install\n\n\n\u25a0  ppkg stopped: MalformedLock",
+    "exit": 1,
+    "note": "The lock holds no pin for example/pkg, so install \u2014 which resolves nothing \u2014 refuses BY NAME instead of going to the network. The refusal names the way out."
+   },
+   {
+    "title": "--dry-run writes nothing",
+    "command": "ppkg zig install --dry-run",
+    "output": "ppkg zig install\n\n\n\u25a0  ppkg stopped: MalformedLock",
+    "exit": 1,
+    "note": ""
+   }
+  ]
+ }
+}
