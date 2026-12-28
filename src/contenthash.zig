@@ -66,7 +66,11 @@ pub fn of(allocator: std.mem.Allocator, composer_json: []const u8) ![]const u8 {
 /// The exact byte string Composer hashes. Exposed because when a hash
 /// disagrees, this is the thing worth diffing — the digest tells you nothing.
 pub fn relevantJson(allocator: std.mem.Allocator, composer_json: []const u8) ![]const u8 {
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, composer_json, .{}) catch
+    // `use_last`, as PHP's `json_decode` does: the hash must describe the
+    // manifest Composer would act on, repeated key and all.
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, composer_json, .{
+        .duplicate_field_behavior = .use_last,
+    }) catch
         return Error.MalformedManifest;
     if (parsed != .object) return Error.MalformedManifest;
     const root = parsed.object;

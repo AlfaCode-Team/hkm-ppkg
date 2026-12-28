@@ -79,6 +79,12 @@ pub const rootfile = @import("rootfile.zig");
 /// Composer's constraint algebra — `^`, `~`, ranges, wildcards, stability.
 pub const constraint = @import("constraint.zig");
 
+/// SPDX licence identifiers and expressions, as `composer validate` reads them.
+pub const spdx = @import("spdx.zig");
+
+/// `composer validate`'s manifest checks, in Composer's three buckets.
+pub const manifestcheck = @import("manifestcheck.zig");
+
 /// Zig projects: build.zig.zon, read and edited the way zig edits it.
 pub const zigproj = @import("zigproj.zig");
 

@@ -47,6 +47,15 @@ pub const Error = error{
     /// fetching code over an unauthenticated channel" send a reader to two
     /// completely different places.
     InsecureUrl,
+    /// `COMPOSER_DISABLE_NETWORK` is set: this request was REFUSED, not made.
+    ///
+    /// Distinct from `DownloadFailed` for the same reason `InsecureUrl` is. A
+    /// failure means the operator should look at the network; this means they
+    /// already told this tool not to use it, and what they need to know is
+    /// which request wanted it and whether a cached copy was found instead. A
+    /// caller that cannot tell the two apart ends up advising someone to check
+    /// their DNS over a variable they set on purpose.
+    NetworkDisabled,
 };
 
 pub const Result = struct {
@@ -101,6 +110,58 @@ pub var configured_cache_dir: ?[]const u8 = null;
 /// bounded by it; `compat` says so rather than leaving a project to assume a
 /// setting it configured is in force everywhere.
 pub var process_timeout: u32 = 300;
+
+/// `COMPOSER_DISABLE_NETWORK` — refuse every request instead of making it.
+///
+/// Offline mode. Not a config key: Composer reads the variable straight from
+/// the environment in `HttpDownloader::__construct`, so it is in force for
+/// every command in the process and cannot be turned off by a project's
+/// `composer.json`. Set once, from `cli.run`.
+///
+/// It is deliberately NOT "fail every read". A cached dist still installs and
+/// cached metadata still resolves, because the cache is consulted before the
+/// transport is: offline mode stops requests, not work. What it guarantees is
+/// that no byte of this run came off the wire.
+pub var network_disabled: bool = false;
+
+/// `COMPOSER_DISABLE_NETWORK=prime` — HTTP still refused, git mirrors allowed.
+///
+/// The one value Composer treats specially, and only in `Git::syncMirror`:
+///
+/// ```php
+/// if ((bool) getEnv('COMPOSER_DISABLE_NETWORK') && getEnv('COMPOSER_DISABLE_NETWORK') !== 'prime')
+/// ```
+///
+/// `(bool) 'prime'` is true, so HTTP is disabled under it like any other
+/// truthy value — this gate is narrower than the name suggests, and it does
+/// NOT reach `GitDownloader`, whose two "not in cache and network is disabled"
+/// branches test the variable's own truthiness and so still abort. MEASURED,
+/// not read: a `vcs` repository resolves under `prime` and fails under `1`.
+pub var allow_git_mirror: bool = false;
+
+/// Read `COMPOSER_DISABLE_NETWORK` the way Composer reads it.
+///
+/// `Platform::getEnv` returns the value as a STRING and the call site casts it
+/// with `(bool)`, not with `Platform::getBoolEnv` — which exists, and would
+/// have refused everything but `0` and `1`. So the rule here is PHP's string
+/// cast, and it is a trap worth naming: only `""` and the single character
+/// `"0"` are false. **`COMPOSER_DISABLE_NETWORK=false` turns offline mode ON**,
+/// as do `no`, `off`, `00` and a single space. Measured across ten spellings
+/// against Composer 2.11.4; `test/parity/offline/` carries the table.
+pub fn applyNetworkEnv(env: *EnvMap) void {
+    const value = env.get("COMPOSER_DISABLE_NETWORK") orelse "";
+    network_disabled = phpTruthyString(value);
+    allow_git_mirror = network_disabled and std.mem.eql(u8, value, "prime");
+}
+
+/// PHP's `(bool)` cast of a string: false for `""` and `"0"`, true otherwise.
+///
+/// Note `"0"` and not "any string of zeros": `(bool) "00"` is true, and so is
+/// `(bool) "0.0"`. The rule is the exact single character.
+fn phpTruthyString(value: []const u8) bool {
+    if (value.len == 0) return false;
+    return !std.mem.eql(u8, value, "0");
+}
 
 /// `config.disable-tls` — do not verify certificates.
 ///
@@ -255,6 +316,17 @@ pub var credentials: auth.Store = .{};
 /// host that has its own credential gets that one. std's parent-domain
 /// heuristic would have sent a github.com token to any `*.github.com`.
 pub fn download(allocator: std.mem.Allocator, io: Io, url: []const u8) ![]u8 {
+    // Offline mode is checked FIRST, above `secure-http`, because that is the
+    // order Composer answers in: the plain-HTTP rule lives in `CurlDownloader`
+    // and `RemoteFilesystem`, which the disabled branch of
+    // `HttpDownloader::startJob` returns before reaching. MEASURED on a
+    // `http://` repository with `secure-http` on and the network disabled:
+    // Composer says "Network disabled, request canceled", not that the URL is
+    // insecure. The order matters to a reader — told their URL is forbidden
+    // they will go and change the URL, when the thing to change is the
+    // variable.
+    if (network_disabled) return Error.NetworkDisabled;
+
     // Refused before a socket is opened, not after: the point of the check is
     // that the bytes never arrive.
     if (!allowedUrl(url)) return Error.InsecureUrl;
@@ -334,6 +406,9 @@ pub fn post(
     content_type: []const u8,
     body: []const u8,
 ) ![]u8 {
+    // Offline mode first, as on the GET path and for the same reason.
+    if (network_disabled) return Error.NetworkDisabled;
+
     // Refused before a socket is opened, as on the GET path: a POST body is the
     // project's dependency list, which is not something to put on the wire in
     // plaintext because a repository asked for it.
@@ -722,6 +797,94 @@ fn work(shared: *Shared) void {
 // ── tests ─────────────────────────────────────────────────────────────────────
 
 const testing = std.testing;
+
+test "COMPOSER_DISABLE_NETWORK follows PHP's (bool) string cast, not a sane one" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+
+    // Restored at the end: these are process-wide, and a test that leaves
+    // offline mode on would make every later test in this binary refuse.
+    const saved_disabled = network_disabled;
+    const saved_prime = allow_git_mirror;
+    defer {
+        network_disabled = saved_disabled;
+        allow_git_mirror = saved_prime;
+    }
+
+    // The call site is `(bool) Platform::getEnv(...)`, NOT
+    // `Platform::getBoolEnv(...)` — which exists in the same class and would
+    // have refused everything but `0` and `1`. So the rule is PHP's string
+    // cast, which has exactly two false values. Every row measured against
+    // Composer 2.11.4; `test/parity/offline/` carries the same table.
+    const rows = [_]struct { []const u8, bool }{
+        .{ "1", true },
+        .{ "0", false },
+        .{ "", false },
+        // The trap. Somebody who writes this means the opposite of what it does.
+        .{ "false", true },
+        .{ "no", true },
+        .{ "off", true },
+        // `(bool) "00"` is true: the false value is the single character "0",
+        // not a string of zeros.
+        .{ "00", true },
+        .{ "0.0", true },
+        .{ " ", true },
+        .{ "prime", true },
+    };
+
+    for (rows) |row| {
+        var env: EnvMap = .init(arena.allocator());
+        try env.put("COMPOSER_DISABLE_NETWORK", row[0]);
+        applyNetworkEnv(&env);
+        testing.expectEqual(row[1], network_disabled) catch |e| {
+            std.debug.print("COMPOSER_DISABLE_NETWORK='{s}'\n", .{row[0]});
+            return e;
+        };
+    }
+
+    // Unset is off, and does not inherit the previous row.
+    var empty: EnvMap = .init(arena.allocator());
+    applyNetworkEnv(&empty);
+    try testing.expect(!network_disabled);
+    try testing.expect(!allow_git_mirror);
+}
+
+test "only the exact value `prime` lets a git mirror sync" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+
+    const saved_disabled = network_disabled;
+    const saved_prime = allow_git_mirror;
+    defer {
+        network_disabled = saved_disabled;
+        allow_git_mirror = saved_prime;
+    }
+
+    var env: EnvMap = .init(arena.allocator());
+
+    try env.put("COMPOSER_DISABLE_NETWORK", "prime");
+    applyNetworkEnv(&env);
+    // Both, and that is the whole subtlety: `(bool) 'prime'` is true, so HTTP
+    // is disabled under it exactly as under `1`. The value buys a git mirror
+    // sync and nothing else.
+    try testing.expect(network_disabled);
+    try testing.expect(allow_git_mirror);
+
+    // Not a prefix, not a case-insensitive match, not "anything containing it".
+    for ([_][]const u8{ "Prime", "prime1", "1prime", "priming", "PRIME" }) |near| {
+        try env.put("COMPOSER_DISABLE_NETWORK", near);
+        applyNetworkEnv(&env);
+        try testing.expect(network_disabled);
+        try testing.expect(!allow_git_mirror);
+    }
+
+    // And `prime` with the network ON is not a mirror permit either: the flag
+    // only ever means "offline, except the mirror".
+    try env.put("COMPOSER_DISABLE_NETWORK", "0");
+    applyNetworkEnv(&env);
+    try testing.expect(!network_disabled);
+    try testing.expect(!allow_git_mirror);
+}
 
 test "an explicit cache location wins over the platform default" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

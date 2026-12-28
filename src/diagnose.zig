@@ -106,7 +106,28 @@ pub fn run(
         try checks.append(allocator, credentialCheck(allocator, io, env, root_dir, root));
     }
 
-    if (!opts.offline) try checks.append(allocator, reachabilityCheck(allocator, io));
+    // A check that was not run SAYS so. It used to be omitted outright under
+    // `--offline`, which left the screen looking as though packagist had been
+    // reached and found healthy. Composer prints the line too — `Checking http
+    // connectivity to packagist: SKIP Network is disabled by
+    // COMPOSER_DISABLE_NETWORK.` — and counts it as neither a pass nor a
+    // failure, which is why this is an `.ok` item rather than a warning: the
+    // operator asked for it, and the exit status must not change.
+    if (opts.offline) {
+        try checks.append(allocator, .{
+            .name = "packagist",
+            .level = .ok,
+            .detail = "not checked — `--offline`",
+        });
+    } else if (fetch.network_disabled) {
+        try checks.append(allocator, .{
+            .name = "packagist",
+            .level = .ok,
+            .detail = "not checked — COMPOSER_DISABLE_NETWORK is set",
+        });
+    } else {
+        try checks.append(allocator, reachabilityCheck(allocator, io));
+    }
 
     var failed: usize = 0;
     var warned: usize = 0;
@@ -451,7 +472,14 @@ fn reachabilityCheck(allocator: std.mem.Allocator, io: Io) Check {
         return .{
             .name = "packagist",
             .level = .warn,
-            .detail = "unreachable. Resolution will fail; installing from a warm cache still works.",
+            // Composer's hint, in the one place this tool can give it
+            // honestly. Composer attaches it to a TransportException whose text
+            // names a timeout or a DNS failure; `fetch.download` collapses
+            // every transport failure into one error and cannot tell a timeout
+            // from a 500, so the advice would be wrong on a repository that
+            // answered badly. Here the check has already concluded the network
+            // is the problem, so it is the right advice.
+            .detail = "unreachable. Resolution will fail; installing from a warm cache still works — set COMPOSER_DISABLE_NETWORK=1 to stop this tool reaching for the network at all.",
         };
     };
     return .{

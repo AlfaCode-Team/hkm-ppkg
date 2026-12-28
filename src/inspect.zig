@@ -26,6 +26,7 @@ const policy = @import("policy.zig");
 const settings = @import("settings.zig");
 const repo_mod = @import("repo.zig");
 const pluginrun = @import("pluginrun.zig");
+const manifestcheck = @import("manifestcheck.zig");
 
 const Io = std.Io;
 const Dir = std.Io.Dir;
@@ -3316,35 +3317,39 @@ pub const ValidateOptions = struct {
     no_check_lock: bool = false,
     /// `--strict`: warnings fail the command as well as errors.
     strict: bool = false,
-    /// `--no-check-publish`. ppkg runs no publish-level checks at all, so this
-    /// switches off nothing it does; it is accepted so the flag is not refused.
+    /// `--no-check-publish`: the publish errors are neither printed nor
+    /// counted. Composer drops them silently, which is why they vanish from the
+    /// output rather than moving to the warnings.
     no_check_publish: bool = false,
+    /// `--no-check-all`: passes 0 for the `ValidatingArrayLoader` flags, which
+    /// drops the unbound- and exact-constraint warnings. The loader's ERRORS
+    /// are not gated on it.
+    no_check_all: bool = false,
+    /// `--no-check-version`: drops the "version field is present" warning
+    /// (`ConfigValidator::CHECK_VERSION`), and nothing else.
+    no_check_version: bool = false,
+    /// Composer's `[<file>]` argument: the manifest to check, in place of the
+    /// project's. The project root is that file's directory, as
+    /// `Factory::create` takes it.
+    file: ?[]const u8 = null,
     /// `--with-dependencies` / `-A`: validate every INSTALLED package's own
     /// manifest after the root's, and take the worst exit code of the lot
     /// (ValidateCommand.php:97-113, `$exitCode = max($depCode, $exitCode)`).
     with_dependencies: bool = false,
 };
 
-/// What one manifest's checks found. Composer counts errors and warnings
-/// separately because only `--strict` promotes a warning into a failure.
-const Counts = struct {
-    errors: usize = 0,
-    warnings: usize = 0,
-};
-
 /// Check the root manifest and, when there is one, the lock against it.
 ///
-/// Exit codes follow Composer's `ValidateCommand`: 2 when there are errors, 1
-/// when `--strict` and there are warnings, 0 otherwise, 3 when the manifest is
-/// missing. A lock that does not match the manifest is an ERROR by default,
-/// because `config.lock` defaults to true and Composer's default is to check it
-/// — so a stale lock fails `validate` before it fails `install`.
+/// The manifest checks are `manifestcheck.check` — Composer's own, sentence for
+/// sentence, in its three buckets. What is left here is the part that needs the
+/// project around it: the lock, `--with-dependencies`, and the rendering.
 ///
-/// What ppkg does not check is said in the output, not left out: the rest of
-/// Composer's JSON schema, and its license, version and constraint checks, all of
-/// which can change the exit code on their own. `name` and `description`
-/// presence are checked, because Composer's strict schema requires them and a
-/// missing one is a publish error that counts toward exit 2.
+/// Exit codes are `ValidateCommand`'s: 3 when the file is missing or
+/// unreadable, 1 when Composer would THROW instead of reporting, 2 when there
+/// are errors, 1 when `--strict` and there are warnings, 0 otherwise. A lock
+/// that does not match the manifest is an ERROR by default, because
+/// `config.lock` defaults to true — so a stale lock fails `validate` before it
+/// fails `install`.
 pub fn validate(
     allocator: std.mem.Allocator,
     io: Io,
@@ -3355,42 +3360,61 @@ pub fn validate(
     prompt.intro("ppkg validate");
     const mname = rootfile.manifestName(env);
 
-    const json_path = try rootfile.manifestPath(allocator, env, root_dir);
+    // Composer prints the file as the argument or `$COMPOSER` spells it, and
+    // two of its sentences carry that spelling, so it is kept verbatim.
+    const label: []const u8 = opts.file orelse blk: {
+        const raw = env.get("COMPOSER") orelse break :blk "./composer.json";
+        const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+        break :blk if (trimmed.len == 0) "./composer.json" else trimmed;
+    };
+
+    const json_path = if (opts.file) |f|
+        try util.absPath(allocator, env, f)
+    else
+        try rootfile.manifestPath(allocator, env, root_dir);
+
     const source = Dir.cwd().readFileAlloc(io, json_path, allocator, .limited(8 * 1024 * 1024)) catch {
-        prompt.err(try std.fmt.allocPrint(allocator, "{s} not found.", .{mname}));
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} not found.", .{label}));
         return 3;
     };
 
-    const m_opt = manifest.readRoot(allocator, io, env, root_dir) catch {
-        prompt.err(try std.fmt.allocPrint(allocator, "{s} is not valid JSON.", .{mname}));
+    var notes: std.ArrayList([]const u8) = .empty;
+
+    const now_seconds: i64 = @intCast(@divFloor(std.Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s));
+
+    const outcome = try manifestcheck.check(allocator, source, label, .{
+        .check_version = !opts.no_check_version,
+        .check_all = !opts.no_check_all,
+        .now_seconds = now_seconds,
+    });
+    const r = switch (outcome) {
+        // Composer reaches no report at all: `Factory`, `RootPackageLoader` or
+        // `ArrayLoader` throws, the lists it had already built are discarded,
+        // and the command ends at 1.
+        .refused => |refusal| {
+            for (refusal) |line| prompt.err(line);
+            return 1;
+        },
+        .report => |rep| rep,
+    };
+
+    const m = manifest.parse(allocator, source) catch {
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} is not valid JSON.", .{label}));
         return 1;
     };
-    const m = m_opt orelse {
-        prompt.err(try std.fmt.allocPrint(allocator, "{s} not found.", .{mname}));
-        return 3;
-    };
-
-    var errors: usize = 0;
-    var warnings: usize = 0;
-
-    if (m.name.len > 0 and std.mem.indexOfScalar(u8, m.name, '/') == null) {
-        // Composer rejects this while reading the manifest, before any command
-        // runs: an exception, exit 1, not a validation error.
-        prompt.err("\"name\" must be vendor/package");
-        return 1;
-    }
-
-    const own = try manifestChecks(allocator, io, root_dir, source, m, opts.no_check_publish);
-    errors += own.errors;
-    warnings += own.warnings;
 
     // The lock. Whether it is checked, and so whether its problems are errors
     // or warnings, is Composer's rule: `--check-lock` forces it, `--no-check-lock`
     // stops it, and otherwise `config.lock` decides (default true).
+    try pathNotes(allocator, io, root_dir, m, &notes);
+
     const config_lock = configLockSetting(allocator, source);
     const check_lock = opts.check_lock or (!opts.no_check_lock and config_lock);
 
-    const lock_path = try rootfile.lockPath(allocator, env, root_dir);
+    const lock_path = if (opts.file) |f|
+        try rootfile.lockNameFor(allocator, try util.absPath(allocator, env, f))
+    else
+        try rootfile.lockPath(allocator, env, root_dir);
     var lock_problems: std.ArrayList([]const u8) = .empty;
     const lock_name = try rootfile.lockName(allocator, env);
     if (Dir.cwd().readFileAlloc(io, lock_path, allocator, .limited(64 * 1024 * 1024))) |lock_src| {
@@ -3425,54 +3449,117 @@ pub fn validate(
             try missingRequirements(allocator, m, lock, true, &lock_problems);
         }
     } else |_| {
-        // No lock: nothing to check it against. Reported, as this package always has.
-        warnings += 1;
-        prompt.warn(try std.fmt.allocPrint(
+        // No lock. Said as a NOTE and not a warning: Composer says nothing here,
+        // and a warning would fail `validate --strict` on a project that
+        // Composer passes — which is exactly the divergence this closes.
+        try notes.append(allocator, try std.fmt.allocPrint(
             allocator,
             "no {s} — installs will not be reproducible",
             .{lock_name},
         ));
     }
 
-    // Composer counts a lock problem as an error only when the lock is checked;
-    // otherwise it is printed as a warning that `--strict` does not count.
-    var lock_warnings: usize = 0;
-    if (lock_problems.items.len > 0) {
-        if (check_lock) {
-            errors += lock_problems.items.len;
-            prompt.err(try std.fmt.allocPrint(allocator, "{s} is valid but your {s} has some errors", .{ mname, lock_name }));
-        } else {
-            lock_warnings = lock_problems.items.len;
-            prompt.warn(try std.fmt.allocPrint(allocator, "{s} is valid but your {s} has some warnings", .{ mname, lock_name }));
-        }
-        for (lock_problems.items) |line| {
-            if (check_lock) prompt.err(line) else prompt.warn(line);
-        }
-    }
+    // Last of the notes, so that what ppkg found comes before what it did not
+    // look for.
+    try notes.append(allocator, manifestcheck.unchecked_note);
 
-    // Stated on every run, not only when a flag asks: the checks ppkg does not
-    // run are the ones that move Composer's exit code, and a silent pass here
-    // would read as "Composer also passes".
-    prompt.note("not checked by ppkg: the rest of Composer's JSON schema, its license, version and constraint checks. Any of them can change Composer's exit code.");
+    const errors = try outputResult(
+        allocator,
+        label,
+        r,
+        notes.items,
+        !opts.no_check_publish,
+        check_lock,
+        lock_problems.items,
+        lock_name,
+        true,
+    );
 
-    prompt.blank();
     var code: u8 = 0;
     if (errors > 0) {
-        prompt.err(try std.fmt.allocPrint(allocator, "{d} error(s), {d} warning(s)", .{ errors, warnings + lock_warnings }));
         code = 2;
-    } else if (opts.strict and warnings > 0) {
-        prompt.warn(try std.fmt.allocPrint(allocator, "{d} warning(s), failing because of --strict", .{warnings}));
+    } else if (opts.strict and r.warnings.len > 0) {
+        // Composer counts ONLY the validator's warnings for `--strict`; lock
+        // warnings are deliberately left out of the count so that
+        // `--strict --no-check-lock` cannot fail on them.
         code = 1;
-    } else if (warnings + lock_warnings > 0) {
-        prompt.warn(try std.fmt.allocPrint(allocator, "{d} warning(s)", .{warnings + lock_warnings}));
-    } else {
-        prompt.ok(try std.fmt.allocPrint(allocator, "{s} is valid.", .{mname}));
     }
 
     if (opts.with_dependencies) {
         code = @max(code, try validateDependencies(allocator, io, env, root_dir, opts));
     }
     return code;
+}
+
+/// `ValidateCommand::outputResult`. Returns the error count that decides exit 2
+/// — publish and lock errors folded in on exactly Composer's conditions.
+fn outputResult(
+    allocator: std.mem.Allocator,
+    name: []const u8,
+    r: manifestcheck.Report,
+    extra_notes: []const []const u8,
+    check_publish: bool,
+    check_lock: bool,
+    lock_problems: []const []const u8,
+    lock_name: []const u8,
+    print_schema_url: bool,
+) !usize {
+    var print_url = false;
+    if (r.errors.len > 0) {
+        prompt.err(try std.fmt.allocPrint(allocator, "{s} is invalid, the following errors/warnings were found:", .{name}));
+    } else if (r.publish_errors.len > 0 and check_publish) {
+        prompt.warn(try std.fmt.allocPrint(allocator, "{s} is valid for simple usage with ppkg but has", .{name}));
+        prompt.warn("strict errors that make it unable to be published as a package");
+        print_url = print_schema_url;
+    } else if (r.warnings.len > 0) {
+        prompt.warn(try std.fmt.allocPrint(allocator, "{s} is valid, but with a few warnings", .{name}));
+        print_url = print_schema_url;
+    } else if (lock_problems.len > 0) {
+        prompt.warn(try std.fmt.allocPrint(
+            allocator,
+            "{s} is valid but your {s} has some {s}",
+            .{ name, lock_name, if (check_lock) "errors" else "warnings" },
+        ));
+    } else {
+        prompt.ok(try std.fmt.allocPrint(allocator, "{s} is valid", .{name}));
+    }
+
+    if (print_url) prompt.warn("See https://getcomposer.org/doc/04-schema.md for details on the schema");
+
+    if (r.errors.len > 0) {
+        prompt.err("# General errors");
+        for (r.errors) |line| prompt.err(try std.fmt.allocPrint(allocator, "- {s}", .{line}));
+    }
+    if (r.warnings.len > 0) {
+        prompt.warn("# General warnings");
+        for (r.warnings) |line| prompt.warn(try std.fmt.allocPrint(allocator, "- {s}", .{line}));
+    }
+
+    var errors = r.errors.len;
+    if (r.publish_errors.len > 0 and check_publish) {
+        prompt.err("# Publish errors");
+        for (r.publish_errors) |line| prompt.err(try std.fmt.allocPrint(allocator, "- {s}", .{line}));
+        errors += r.publish_errors.len;
+    }
+    if (lock_problems.len > 0) {
+        if (check_lock) {
+            prompt.err("# Lock file errors");
+            for (lock_problems) |line| prompt.err(line);
+            errors += lock_problems.len;
+        } else {
+            prompt.warn("# Lock file warnings");
+            for (lock_problems) |line| prompt.warn(line);
+        }
+    }
+
+    // ppkg's own findings, last and never counted. Stated on every run, not
+    // only when a flag asks: the checks ppkg does not run are the ones that
+    // could move Composer's exit code, and a silent pass here would read as
+    // "Composer also passes".
+    for (extra_notes) |line| prompt.note(line);
+    for (r.notes) |line| prompt.note(line);
+
+    return errors;
 }
 
 /// `validate --with-dependencies` — the same manifest checks over every
@@ -3499,35 +3586,45 @@ fn validateDependencies(
     prompt.blank();
     prompt.section("Dependencies");
 
+    const now_seconds: i64 = @intCast(@divFloor(std.Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s));
+
     var worst: u8 = 0;
     var checked: usize = 0;
     for (packages) |p| {
         const dir = (try installPath(allocator, io, env, root_dir, p.name)) orelse continue;
         const file = try std.fs.path.join(allocator, &.{ dir, "composer.json" });
         const source = Dir.cwd().readFileAlloc(io, file, allocator, .limited(8 * 1024 * 1024)) catch continue;
-        const m = manifest.parse(allocator, source) catch {
-            prompt.err(try std.fmt.allocPrint(allocator, "{s} : composer.json is not valid JSON", .{p.name}));
-            worst = @max(worst, @as(u8, 2));
-            checked += 1;
-            continue;
+        checked += 1;
+
+        const outcome = try manifestcheck.check(allocator, source, p.name, .{
+            .check_version = !opts.no_check_version,
+            .check_all = !opts.no_check_all,
+            .now_seconds = now_seconds,
+        });
+        const r = switch (outcome) {
+            .refused => |refusal| {
+                for (refusal) |line| prompt.err(line);
+                worst = @max(worst, @as(u8, 1));
+                continue;
+            },
+            .report => |rep| rep,
         };
 
-        const c = try manifestChecks(allocator, io, dir, source, m, opts.no_check_publish);
-        checked += 1;
-        if (c.errors > 0) {
-            prompt.err(try std.fmt.allocPrint(
-                allocator,
-                "{s} is invalid: {d} error(s), {d} warning(s)",
-                .{ p.name, c.errors, c.warnings },
-            ));
+        const errors = try outputResult(
+            allocator,
+            p.name,
+            r,
+            &.{},
+            !opts.no_check_publish,
+            false,
+            &.{},
+            "composer.lock",
+            false,
+        );
+        if (errors > 0) {
             worst = @max(worst, @as(u8, 2));
-        } else if (c.warnings > 0) {
-            prompt.warn(try std.fmt.allocPrint(
-                allocator,
-                "{s} is valid, but with {d} warning(s)",
-                .{ p.name, c.warnings },
-            ));
-            if (opts.strict) worst = @max(worst, @as(u8, 1));
+        } else if (opts.strict and r.warnings.len > 0) {
+            worst = @max(worst, @as(u8, 1));
         }
     }
 
@@ -3537,72 +3634,42 @@ fn validateDependencies(
     return worst;
 }
 
-/// The checks that read ONE manifest and the tree beside it, with no reference
-/// to a lock or to the project root. Factored out so `--with-dependencies` runs
-/// exactly the same checks over each installed package that the root gets —
-/// Composer reuses one `ConfigValidator::validate` call for both.
-fn manifestChecks(
+/// ppkg's own autoload check: a declared path that is not there.
+///
+/// Composer says nothing about it — `ValidatingArrayLoader` never touches the
+/// filesystem — so these are NOTES. They are worth printing because the fault
+/// is silent until a class is not found at runtime, and worth keeping out of
+/// the count because moving the exit code where Composer leaves it alone is
+/// exactly the divergence that makes a parity claim false.
+fn pathNotes(
     allocator: std.mem.Allocator,
     io: Io,
     dir: []const u8,
-    source: []const u8,
     m: manifest.Manifest,
-    no_check_publish: bool,
-) !Counts {
-    var c: Counts = .{};
-
-    // Composer's strict schema requires `name` and `description` to be PRESENT.
-    // Absence is a publish error: valid for simple use, refused by Packagist, and
-    // counted in the exit code (ValidateCommand merges publish errors into its
-    // errors) unless `--no-check-publish` is given.
-    if (!no_check_publish) {
-        const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, source, .{}) catch null;
-        const obj: ?std.json.ObjectMap = if (parsed) |p| (if (p == .object) p.object else null) else null;
-        for ([_][]const u8{ "name", "description" }) |key| {
-            const present = if (obj) |o| o.get(key) != null else false;
-            if (present) continue;
-            c.errors += 1;
-            prompt.err(try std.fmt.allocPrint(allocator, "{s} : The property {s} is required (publish error)", .{ key, key }));
-        }
-    }
-
-    // An autoload path that does not exist produces no error at install time and
-    // a "class not found" much later, which is why it is checked here.
+    notes: *std.ArrayList([]const u8),
+) !void {
     for ([_]manifest.Autoload{ m.autoload, m.autoload_dev }) |block| {
         for (block.psr4) |rule| {
-            if (!std.mem.endsWith(u8, rule.prefix, "\\")) {
-                prompt.err(try std.fmt.allocPrint(
-                    allocator,
-                    "psr-4 prefix \"{s}\" must end with a backslash",
-                    .{rule.prefix},
-                ));
-                c.errors += 1;
-            }
             for (rule.paths) |p| {
                 const abs = try std.fs.path.join(allocator, &.{ dir, p });
-                if (!util.dirExists(Dir.cwd(), io, abs) and !util.fileExists(io, abs)) {
-                    prompt.warn(try std.fmt.allocPrint(
-                        allocator,
-                        "psr-4 \"{s}\" points at {s}, which does not exist",
-                        .{ rule.prefix, p },
-                    ));
-                    c.warnings += 1;
-                }
+                if (util.dirExists(Dir.cwd(), io, abs) or util.fileExists(io, abs)) continue;
+                try notes.append(allocator, try std.fmt.allocPrint(
+                    allocator,
+                    "psr-4 \"{s}\" points at {s}, which does not exist",
+                    .{ rule.prefix, p },
+                ));
             }
         }
         for (block.files) |f| {
             const abs = try std.fs.path.join(allocator, &.{ dir, f });
-            if (!util.fileExists(io, abs)) {
-                prompt.err(try std.fmt.allocPrint(
-                    allocator,
-                    "autoload files entry {s} does not exist — it is required unconditionally at boot",
-                    .{f},
-                ));
-                c.errors += 1;
-            }
+            if (util.fileExists(io, abs)) continue;
+            try notes.append(allocator, try std.fmt.allocPrint(
+                allocator,
+                "autoload files entry {s} does not exist — it is required unconditionally at boot",
+                .{f},
+            ));
         }
     }
-    return c;
 }
 
 /// Composer's `Locker::isLocked`: a lock counts only when it carries a

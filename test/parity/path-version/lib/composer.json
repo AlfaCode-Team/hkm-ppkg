@@ -1,0 +1,9 @@
+{
+    "name": "acme/lib",
+    "description": "A path package that declares NO version, so the guess is all there is.",
+    "autoload": {
+        "psr-4": {
+            "Acme\\Lib\\": "src/"
+        }
+    }
+}

@@ -1076,11 +1076,19 @@ fn place(
         // Each of these is a different problem with a different fix, and
         // "download failed" for all three sends the reader to check their
         // network when the answer is a policy flag or a corrupted mirror.
-        prompt.warn(std.fmt.allocPrint(allocator, "{s}: {s}", .{ pkg.name, switch (e) {
-            error.NoChecksum => "the lock records no checksum for this dist, and --require-checksums was given",
-            error.ChecksumMismatch => "the downloaded archive does not match the checksum in the lock",
-            else => "download failed",
-        } }) catch pkg.name);
+        prompt.warn(std.fmt.allocPrint(allocator, "{s}: {s}", .{
+            pkg.name,
+            switch (e) {
+                error.NoChecksum => "the lock records no checksum for this dist, and --require-checksums was given",
+                error.ChecksumMismatch => "the downloaded archive does not match the checksum in the lock",
+                // Composer: "Failed to download <name> from dist: Network disabled,
+                // request canceled: <url>". Named, because an operator who set the
+                // variable needs to know the cache is short of this one dist, not
+                // that their network is broken.
+                fetch.Error.NetworkDisabled => "not in the cache, and COMPOSER_DISABLE_NETWORK is set so the dist was not downloaded",
+                else => "download failed",
+            },
+        }) catch pkg.name);
         return .failed;
     };
     if (got.cached) summary.cached += 1;
@@ -1456,12 +1464,23 @@ fn placeFromSource(
 
     if (pkg.source.isHg()) return placeFromHg(allocator, io, env, cache_dir, pkg, dest);
 
-    const mirror = git.mirror(allocator, io, env, cache_dir, pkg.source.url) catch {
-        prompt.warn(std.fmt.allocPrint(
-            allocator,
-            "{s}: could not mirror {s}",
-            .{ pkg.name, pkg.source.url },
-        ) catch pkg.name);
+    const mirror = git.mirror(allocator, io, env, cache_dir, pkg.source.url) catch |err| {
+        // Composer: "The required git reference for <name> is not in cache and
+        // network is disabled, aborting". Said in its own words because "could
+        // not mirror" would send the reader to look at git, the URL and their
+        // credentials, none of which is the matter.
+        prompt.warn(if (err == git.Error.NetworkDisabled)
+            std.fmt.allocPrint(
+                allocator,
+                "{s}: the git reference this lock needs is not in the cache and COMPOSER_DISABLE_NETWORK is set, so {s} was not cloned",
+                .{ pkg.name, pkg.source.url },
+            ) catch pkg.name
+        else
+            std.fmt.allocPrint(
+                allocator,
+                "{s}: could not mirror {s}",
+                .{ pkg.name, pkg.source.url },
+            ) catch pkg.name);
         return .failed;
     };
 

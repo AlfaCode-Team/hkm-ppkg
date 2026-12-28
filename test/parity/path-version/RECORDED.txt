@@ -1,0 +1,9 @@
+on-branch                                ok  dev-master
+on-branch-tagged                         ok  dev-master
+on-branch-slashed                        ok  dev-feature/x
+detached-tag-branch-here                 ok  0.1.4
+detached-tag-no-branch                   ok  0.1.4
+detached-tag-annotated                   ok  0.1.4
+detached-no-tag-branch                   ok  dev-<sha>
+detached-no-tag-no-branch                ok  dev-<sha>
+no-git                                   ok  dev-main

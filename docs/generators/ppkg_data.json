@@ -3618,7 +3618,7 @@
    {
     "title": "Check a manifest before anything else touches it",
     "command": "ppkg validate",
-    "output": "ppkg validate\n\nnot checked by ppkg: the rest of Composer's JSON schema, its license, version and constraint checks. Any of them can change Composer's exit code.\n\n\u25b2 no composer.lock \u2014 installs will not be reproducible\n\u25b2 1 warning(s)",
+    "output": "ppkg validate\n\nno composer.lock \u2014 installs will not be reproducible\nnot checked by ppkg: the `version`, `repositories`, `php-ext`, `source`, `dist`, `archive` and `config` sub-schemas. Any of them can change Composer's exit code.\n\u25b2 ./composer.json is valid, but with a few warnings\n\u25b2 See https://getcomposer.org/doc/04-schema.md for details on the schema\n\u25b2 # General warnings\n\u25b2 - No license specified, it is recommended to do so. For closed-source software you may use \"proprietary\" as license.\n\u25b2 - The version field is present, it is recommended to leave it out if the package is published on Packagist.",
     "exit": 0,
     "note": "validate reads composer.json alone. It needs no lock, no vendor/ and no network, so it is the cheapest thing to run first."
    },
@@ -3681,7 +3681,7 @@
    {
     "title": "Regenerate the autoloader without touching the network",
     "command": "ppkg autoload -o",
-    "output": "ppkg autoload\n\npackages                      1\npsr-4 rules                   1\nclassmap                      2 classes\nfiles                         0\n\n\u2713 Autoloader regenerated.\n\n1ms  \u00b7  no network",
+    "output": "ppkg autoload\n\npackages                      1\npsr-4 rules                   1\nclassmap                      2 classes\nfiles                         0\n\n\u2713 Autoloader regenerated.\n\n0ms  \u00b7  no network",
     "exit": 0,
     "note": ""
    },

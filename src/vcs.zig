@@ -725,7 +725,14 @@ pub fn manifestAt(
         .{ repo.owner, repo.name, sha },
     ) catch return null;
 
-    const body = fetch.download(allocator, io, url) catch {
+    const body = fetch.download(allocator, io, url) catch |err| {
+        // A refused request is NOT an absence. The empty file written below is
+        // a cached "this sha has no composer.json", and recording one for a
+        // request offline mode never made would make that answer outlive the
+        // offline run — the next online resolve would read the marker and
+        // never ask. Fail soft without writing anything instead.
+        if (err == fetch.Error.NetworkDisabled) return null;
+
         if (util.parentOf(path)) |parent| Dir.cwd().createDirPath(io, parent) catch {};
         util.writeFileAtomic(io, path, "") catch {};
         return null;

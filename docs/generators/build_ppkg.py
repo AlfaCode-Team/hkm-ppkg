@@ -278,6 +278,93 @@ on the directory the script started in. Pass \Code{-d, -{}-working-dir DIR}
 when you want to be explicit; it is unambiguous and works from anywhere.
 \end{trapbox}
 
+\subsection{Working offline}
+
+Set \Code{COMPOSER\_DISABLE\_NETWORK=1} and ppkg makes no request at all. It is
+not ``fail everything'': the caches are consulted before the transport is, so a
+resolve whose metadata is cached still writes a lock, and an install whose
+archives are cached still builds \texttt{vendor/}. What the variable guarantees
+is that nothing in the run came off the wire.
+
+\begin{lstlisting}
+# on a machine that has the network: fill the caches
+ppkg update
+
+# anywhere, afterwards, with no network at all
+COMPOSER_DISABLE_NETWORK=1 ppkg install
+\end{lstlisting}
+
+The two caches are separate, and that catches people out: \texttt{ppkg update
+-{}-no-install} leaves the \emph{metadata} cached and the \emph{archives} not,
+so an \texttt{install} from that state is exactly the one that still needs the
+network. Run a full \texttt{ppkg update} --- or \texttt{ppkg install} --- once
+online before you rely on being offline.
+
+Anything with nothing cached behind it is refused by name, and the message says
+the network was switched off rather than that something could not be reached.
+\texttt{ppkg search} is refused outright: it is a live query against the package
+index and there is no cached answer to give. \texttt{ppkg diagnose} reports its
+connectivity check as not run, rather than omitting it.
+
+A resolve that fell back to a cached copy it could not re-confirm says so. The
+lock is still written --- that is the point of offline mode --- but you are told
+that the metadata behind it may be out of date.
+
+\begin{trapbox}{COMPOSER\_DISABLE\_NETWORK=false turns offline mode ON}
+The variable is read the way Composer reads it, which is PHP's \texttt{(bool)}
+cast of a string. That has exactly two false values: the empty string, and the
+single character \texttt{0}. \emph{Every} other spelling is true ---
+\texttt{false}, \texttt{no}, \texttt{off}, \texttt{00} and even a single space
+all switch the network off. To turn offline mode off, set it to \texttt{0} or
+unset it.
+
+The one value with a meaning of its own is \texttt{prime}: HTTP is still
+refused, but a git mirror may still be synced, so a cache can be primed on a
+machine that is meant to make no HTTP request.
+\end{trapbox}
+
+\subsection{Checking a manifest}
+
+\Code{ppkg validate} runs the same checks \texttt{composer validate} runs, and
+prints the same sentences. It answers in three groups, because each moves the
+exit status differently:
+
+\begin{itemize}
+  \item \textbf{General errors} --- the manifest is wrong. Exit 2.
+  \item \textbf{Publish errors} --- the manifest works, but Packagist would
+        refuse it. Exit 2, unless you pass \Code{-{}-no-check-publish}.
+  \item \textbf{General warnings} --- worth fixing, exit 0. Pass
+        \Code{-{}-strict} to make them fail.
+\end{itemize}
+
+\begin{lstlisting}
+ppkg validate                     # the project in the current directory
+ppkg validate --strict            # warnings fail too
+ppkg validate --no-check-publish  # ignore what only Packagist cares about
+ppkg validate -A                  # every installed dependency's manifest too
+ppkg validate path/to/composer.json
+\end{lstlisting}
+
+A fourth answer is not a group, and it surprises people: some faults make
+Composer \emph{throw} instead of reporting, so the command ends at \textbf{exit
+1} with no list at all. A malformed \texttt{homepage}, a \texttt{description}
+that is not a string, an unparseable version constraint, a package requiring
+itself and a malformed key under \texttt{require} are all in that set. ppkg
+answers them the same way and names the property at fault.
+
+\begin{trapbox}{Only three things are publish errors}
+A missing \texttt{name}, a missing \texttt{description}, and a top-level key
+that is not in the schema. Everything else the schema has an opinion about ends
+the command at exit 1 as above --- so a CI step reading exit 2 as ``not
+publishable'' and exit 1 as ``the tool crashed'' has it backwards.
+\end{trapbox}
+
+ppkg also reports a few things Composer does not: a \texttt{psr-4} prefix
+pointing at a directory that is not there, an \texttt{autoload.files} entry that
+does not exist, and a project with no lock file. Those are printed as notes and
+counted in neither group, so they never change the exit status --- a script
+written against \texttt{composer validate} keeps working.
+
 \subsection{Options every command takes}
 
 These are accepted by every command in the tool, and are not repeated in each

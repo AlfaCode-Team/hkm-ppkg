@@ -92,6 +92,14 @@ fn warnUnreachable(allocator: std.mem.Allocator, labels: []const []const u8, hea
     if (labels.len == 0) return;
     prompt.warn(header);
     for (labels) |label| prompt.muted(try std.fmt.allocPrint(allocator, "  - {s}", .{label}));
+    // "Unreachable" is the wrong word for a source nobody tried to reach, and
+    // the difference decides what the reader does next: wait for a network to
+    // come back, or accept that this run's advisory cover is partial on
+    // purpose. `policy.ignore-unreachable` makes this a warning rather than a
+    // refusal, so the sentence is all the reader gets.
+    if (fetch.network_disabled) {
+        prompt.muted("  Not a network fault: COMPOSER_DISABLE_NETWORK is set, so none of these was asked.");
+    }
 }
 
 const ProjectPool = struct {
@@ -106,6 +114,15 @@ const ProjectPool = struct {
     /// the SAME commit as the project's — the monorepo case, where the path
     /// entries are directories of the repository being built.
     root_version_env: ?[]const u8 = null,
+    /// The process environment, ONLY for the detached-HEAD tag lookup in
+    /// `pathVersion`.
+    ///
+    /// Resolution is otherwise process-free, and stays that way: this is read
+    /// only when a path package's HEAD is detached AND its tag could not be
+    /// peeled from the ref files, which is the packed-annotated-tag case. Null
+    /// in the test harness, where there is no environment to spawn into; the
+    /// ref-file path still answers every unpacked shape.
+    env: ?*EnvMap = null,
     /// `package`, `artifact`, `vcs`, `hg` and `svn` entries, read up front and
     /// kept PER DECLARED ENTRY.
     ///
@@ -860,6 +877,7 @@ const ProjectPool = struct {
     fn reasonText(e: anyerror) []const u8 {
         return switch (e) {
             packagist.Error.RepositoryUnavailable => "could not be reached, or answered with something other than an authoritative 404",
+            packagist.Error.NetworkDisabled => "was NOT ASKED: COMPOSER_DISABLE_NETWORK is set and nothing is cached for this package. Unset it, or prime the cache from a machine that has the network",
             packagist.Error.MalformedMetadata => "served a metadata document that could not be parsed",
             packagist.Error.MetadataUnavailable => "published this package in its own available-packages list and then failed to serve it",
             error.InsecureUrl => "would have been fetched over plain HTTP, which `config.secure-http` forbids",
@@ -992,7 +1010,7 @@ const ProjectPool = struct {
 
         const version = pinned orelse declared orelse
             (try self.rootVersionForPath(allocator, local.dir)) orelse
-            try branchVersion(allocator, self.io, local.dir);
+            try self.pathVersion(allocator, local.dir);
 
         try obj.put(allocator, "version", .{ .string = version });
 
@@ -1079,24 +1097,47 @@ const ProjectPool = struct {
         return one;
     }
 
-    /// The branch a path package is checked out on, as `dev-<branch>`.
+    /// The version Composer's `VersionGuesser` gives a path package that
+    /// declares none.
     ///
-    /// `.git` is a FILE, not a directory, in a submodule and in any worktree —
-    /// it holds `gitdir: <path>` pointing at the real repository. Every module
-    /// in this kernel is a submodule, so reading `<dir>/.git/HEAD` directly
-    /// finds nothing and silently falls back to `dev-master`, which then
-    /// disagrees with the lock for every one of them.
-    fn branchVersion(allocator: std.mem.Allocator, io: Io, dir: []const u8) ![]const u8 {
+    /// MEASURED against Composer 2.11.4 on eight git shapes
+    /// (`test/parity/path-version/`). The order below is Composer's, and four
+    /// of those rows used to differ here — each one a DIFFERENT VERSION STRING
+    /// in composer.lock for identical inputs, which is the one class of bug
+    /// this package exists to not have:
+    ///
+    ///   | shape                                  | composer        | was        |
+    ///   |----------------------------------------|-----------------|------------|
+    ///   | on branch `master`, tagged or not       | `dev-master`    | same       |
+    ///   | DETACHED at tag, a branch also there    | `0.1.4`         | dev-master |
+    ///   | DETACHED at tag, no branch there        | `0.1.4`         | dev-<sha>  |
+    ///   | DETACHED, no tag, a branch there        | `dev-<sha>`     | dev-master |
+    ///   | DETACHED, no tag, no branch             | `dev-<sha>`     | same       |
+    ///   | no `.git` at all                        | `dev-main`      | same       |
+    ///   | on branch `feature/x`                   | `dev-feature/x` | dev-x      |
+    ///
+    /// Two things that look sensible and are NOT what Composer does, both of
+    /// which this used to do:
+    ///
+    ///   * **A branch sitting on the detached commit is not used.** Composer
+    ///     reads the branch from `git branch`'s CURRENT-branch marker, and a
+    ///     detached HEAD has none — it does not then go looking for a branch
+    ///     that happens to point at the same commit. Preferring `master` here
+    ///     was a guess, and it is why `phpshots/bind-it` resolved as
+    ///     `dev-master` against a lock Composer had written as `0.1.4`.
+    ///   * **`basename` is wrong for a branch name.** `refs/heads/feature/x` is
+    ///     the branch `feature/x`, not `x`; Composer locks `dev-feature/x`.
+    fn pathVersion(self: *ProjectPool, allocator: std.mem.Allocator, dir: []const u8) ![]const u8 {
         // The repository the package BELONGS to, not one it must itself be:
         // Composer guesses by running git inside the directory, and git walks
         // up. A `packages/x` with no `.git` of its own in a monorepo is named
         // after the branch the monorepo is on — measured, `test/parity/
         // path-options/` row `enclosing`, where Composer says `dev-topic`
         // and stopping at the directory said `dev-main`.
-        const git_dir = (try discoverGitDir(allocator, io, dir)) orelse return "dev-main";
+        const git_dir = (try discoverGitDir(allocator, self.io, dir)) orelse return "dev-main";
         const head_path = try std.fs.path.join(allocator, &.{ git_dir, "HEAD" });
 
-        const head = Dir.cwd().readFileAlloc(io, head_path, allocator, .limited(4096)) catch {
+        const head = Dir.cwd().readFileAlloc(self.io, head_path, allocator, .limited(4096)) catch {
             // No VCS at all. `PathRepository::initialize` ends with
             // `$package['version'] = 'dev-main'` when `guessVersion` has
             // nothing to say, so a path package in a plain directory locks as
@@ -1107,53 +1148,136 @@ const ProjectPool = struct {
         const trimmed = std.mem.trim(u8, head, " \n\r\t");
 
         if (std.mem.startsWith(u8, trimmed, "ref: ")) {
-            return std.fmt.allocPrint(allocator, "dev-{s}", .{std.fs.path.basename(trimmed[5..])});
+            const ref = std.mem.trim(u8, trimmed["ref: ".len..], " \n\r\t");
+            // The WHOLE name under refs/heads/, slashes included.
+            const name = if (std.mem.startsWith(u8, ref, "refs/heads/"))
+                ref["refs/heads/".len..]
+            else
+                std.fs.path.basename(ref);
+            return std.fmt.allocPrint(allocator, "dev-{s}", .{name});
         }
 
         // Detached HEAD — the normal state of a submodule pinned to a commit.
-        // Composer does not stop at `dev-<sha>` here: its VersionGuesser looks
-        // for a local branch sitting on that same commit and uses its name, and
-        // that is what makes `phpshots/bind-it` resolve as `dev-master` rather
-        // than as a sha nothing declares a constraint against.
-        if (try branchAtCommit(allocator, io, git_dir, trimmed)) |branch| {
-            return std.fmt.allocPrint(allocator, "dev-{s}", .{branch});
-        }
+        // Composer's guesser asks `git describe --exact-match --tags` here and
+        // uses the TAG when HEAD sits exactly on one. That is the whole of the
+        // special case: no tag means `dev-<sha>`.
+        if (try self.exactTag(allocator, dir, git_dir, trimmed)) |tag| return tag;
         return std.fmt.allocPrint(allocator, "dev-{s}", .{trimmed});
     }
 
-    /// A local branch whose tip is `sha`, preferring the conventional names.
+    /// The tag whose target is exactly `sha`, or null.
     ///
-    /// Reads the ref files directly rather than spawning git: this runs inside a
-    /// resolution that is otherwise process-free, and `git` may not be on PATH
-    /// in a deployed tree at all.
-    fn branchAtCommit(
+    /// Ref FILES first, because resolution is otherwise process-free and they
+    /// answer every shape but one: a lightweight tag names the commit directly,
+    /// and `packed-refs` carries a `^{}` peel line for an annotated tag it
+    /// holds. The exception is an annotated tag whose OBJECT lives in a
+    /// packfile — exactly `phpshots/bind-it` — where the loose ref names the
+    /// tag object and peeling it would mean reading the pack index and its
+    /// delta chains. For that one case git is asked, if it is there; Composer
+    /// requires git for this guess at all, so needing it is no new dependency.
+    /// With no git and no peel line the answer is null, and the caller falls
+    /// back to `dev-<sha>` rather than inventing a version.
+    fn exactTag(
+        self: *ProjectPool,
+        allocator: std.mem.Allocator,
+        dir: []const u8,
+        git_dir: []const u8,
+        sha: []const u8,
+    ) !?[]const u8 {
+        if (try looseTagAt(allocator, self.io, git_dir, sha)) |t| return t;
+        if (try packedTagAt(allocator, self.io, git_dir, sha)) |t| return t;
+
+        const env = self.env orelse return null;
+        if (!git.available(allocator, self.io, env)) return null;
+        const out = git.run(allocator, self.io, env, &.{
+            "git", "-C", dir, "describe", "--exact-match", "--tags", sha,
+        }) catch return null;
+        const name = std.mem.trim(u8, out, " \n\r\t");
+        if (name.len == 0) return null;
+        return try allocator.dupe(u8, name);
+    }
+
+    /// A loose `refs/tags/**` whose file content is `sha` — a LIGHTWEIGHT tag.
+    ///
+    /// Walked recursively: `refs/tags/v1/1.0` is a legal tag name.
+    fn looseTagAt(
         allocator: std.mem.Allocator,
         io: Io,
         git_dir: []const u8,
         sha: []const u8,
     ) !?[]const u8 {
-        const heads = try std.fs.path.join(allocator, &.{ git_dir, "refs", "heads" });
+        const root = try std.fs.path.join(allocator, &.{ git_dir, "refs", "tags" });
+        return walkTags(allocator, io, root, "", sha);
+    }
 
-        var best: ?[]const u8 = null;
-        var d = Dir.cwd().openDir(io, heads, .{ .iterate = true }) catch return null;
+    fn walkTags(
+        allocator: std.mem.Allocator,
+        io: Io,
+        base: []const u8,
+        prefix: []const u8,
+        sha: []const u8,
+    ) !?[]const u8 {
+        var d = Dir.cwd().openDir(io, base, .{ .iterate = true }) catch return null;
         defer d.close(io);
 
         var it = d.iterate();
         while (try it.next(io)) |entry| {
+            const name = if (prefix.len == 0)
+                try allocator.dupe(u8, entry.name)
+            else
+                try std.fmt.allocPrint(allocator, "{s}/{s}", .{ prefix, entry.name });
+
+            if (entry.kind == .directory) {
+                const sub = try std.fs.path.join(allocator, &.{ base, entry.name });
+                if (try walkTags(allocator, io, sub, name, sha)) |t| return t;
+                continue;
+            }
             if (entry.kind != .file) continue;
 
-            const ref_path = try std.fs.path.join(allocator, &.{ heads, entry.name });
+            const ref_path = try std.fs.path.join(allocator, &.{ base, entry.name });
             const body = Dir.cwd().readFileAlloc(io, ref_path, allocator, .limited(256)) catch continue;
-            if (!std.mem.eql(u8, std.mem.trim(u8, body, " \n\r\t"), sha)) continue;
-
-            // Several branches can sit on one commit; prefer the one a
-            // branch-alias is most likely to be declared for.
-            if (std.mem.eql(u8, entry.name, "master") or std.mem.eql(u8, entry.name, "main")) {
-                return try allocator.dupe(u8, entry.name);
-            }
-            if (best == null) best = try allocator.dupe(u8, entry.name);
+            if (std.mem.eql(u8, std.mem.trim(u8, body, " \n\r\t"), sha)) return name;
         }
-        return best;
+        return null;
+    }
+
+    /// `packed-refs`, where an annotated tag git has packed carries its peeled
+    /// commit on the following `^<sha>` line.
+    fn packedTagAt(
+        allocator: std.mem.Allocator,
+        io: Io,
+        git_dir: []const u8,
+        sha: []const u8,
+    ) !?[]const u8 {
+        const path = try std.fs.path.join(allocator, &.{ git_dir, "packed-refs" });
+        const body = Dir.cwd().readFileAlloc(io, path, allocator, .limited(4 * 1024 * 1024)) catch return null;
+
+        var last_tag: ?[]const u8 = null;
+        var lines = std.mem.splitScalar(u8, body, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \r\t");
+            if (line.len == 0 or line[0] == '#') continue;
+
+            // `^<sha>` peels the ref on the line ABOVE it.
+            if (line[0] == '^') {
+                if (last_tag) |t| {
+                    if (std.mem.eql(u8, line[1..], sha)) return t;
+                }
+                continue;
+            }
+
+            last_tag = null;
+            const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
+            const ref_sha = line[0..space];
+            const ref_name = std.mem.trim(u8, line[space + 1 ..], " \t");
+            if (!std.mem.startsWith(u8, ref_name, "refs/tags/")) continue;
+
+            const tag = ref_name["refs/tags/".len..];
+            // A lightweight tag in packed-refs names the commit outright.
+            if (std.mem.eql(u8, ref_sha, sha)) return tag;
+            last_tag = tag;
+        }
+        return null;
     }
 
     /// `<dir>/.git`, following the `gitdir:` indirection when it is a file.
@@ -1691,6 +1815,7 @@ pub fn command(
         .cache_dir = try fetch.cacheRoot(allocator, env, root_dir),
         .locals = locals.items,
         .root_version_env = try manifest.rootVersionFromEnv(allocator, env.get("COMPOSER_ROOT_VERSION")),
+        .env = env,
         .meta = .{ .dev = need_dev },
     };
 
@@ -1831,6 +1956,15 @@ pub fn command(
                     "{d} vcs repositor{s} could not be read; anything only they publish will not resolve.",
                     .{ failed, if (failed == 1) @as([]const u8, "y") else "ies" },
                 ));
+                // Offline mode, which is a FOURTH thing, and not a fault:
+                // `git.mirror` refused to clone rather than trying and
+                // failing. Composer says it per repository — "Aborting git
+                // mirror sync of <url> as network is disabled" — and a reader
+                // who is told only "could not be read" goes looking for a
+                // repository that is working exactly as instructed.
+                if (fetch.network_disabled) {
+                    prompt.muted("  COMPOSER_DISABLE_NETWORK is set: a repository with no mirror in the cache was not cloned.");
+                }
                 // Three different things to go and fix, so three different
                 // sentences. "Could not be read" is where the previous message
                 // stopped, and it is the one claim none of these three is.
@@ -1992,6 +2126,21 @@ pub fn command(
                 "{d} packages in {d} parallel wave{s}, {d}ms",
                 .{ warmed.fetched, warmed.waves, if (warmed.waves == 1) @as([]const u8, "") else "s", ms },
             ));
+        }
+
+        // A resolution made against a cached copy the repository could not
+        // confirm. Composer says so, in as many words — "<url> could not be
+        // fully loaded (<reason>), package information was loaded from the
+        // local cache and may be out of date" — and this did not, which made
+        // the most consequential thing a resolve can do invisible: the lock
+        // that comes out of an offline run, or out of a run while a repository
+        // is down, is indistinguishable in the output from one resolved
+        // against the live index.
+        if (packagist.served_stale.load(.monotonic)) {
+            prompt.warn("Some package metadata could not be re-read and was served from the local cache instead — it may be out of date, and so may the lock written from it.");
+            if (fetch.network_disabled) {
+                prompt.muted("  COMPOSER_DISABLE_NETWORK is set, so nothing was re-read on purpose.");
+            }
         }
     }
 

@@ -699,7 +699,13 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8) !Manifest {
     const trimmed = std.mem.trim(u8, source, " \t\r\n\u{FEFF}");
     if (trimmed.len == 0) return .{};
 
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, trimmed, .{}) catch {
+    // `use_last`: PHP's `json_decode` keeps the LAST of a repeated key, so a
+    // manifest with one is a manifest Composer reads and acts on — refusing it
+    // outright would diverge on every command, not only `validate` (which
+    // reports the repetition separately, as a warning).
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, trimmed, .{
+        .duplicate_field_behavior = .use_last,
+    }) catch {
         return error.MalformedManifest;
     };
     if (parsed != .object) return error.MalformedManifest;

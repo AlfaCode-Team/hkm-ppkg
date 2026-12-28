@@ -1478,6 +1478,109 @@ Three cross-cutting patterns account for most of the table:
 | `scripts-descriptions` | ❌ | cosmetic, `run-script --list` |
 | `_comment` | 🟢 | |
 
+
+#### `validate` — the manifest checks themselves, implemented 2026-12-29
+
+Until this landed, `ppkg validate` checked five things (the name shape, `name` and
+`description` presence, the psr-4 trailing backslash, autoload paths, and the lock)
+and said so in a standing note. `composer validate` checks about sixty. The gap was
+found by the kernel's Composer-removal work, which is the only reason it is written
+down here rather than discovered by a user whose CI passed.
+
+**Ground truth first.** 48 manifests were run through `composer validate
+--no-check-lock` (Composer 2.11.4, 2026-12-28) and the exit status and output of each
+recorded before a line of Zig was written. The structure that fell out of it is the
+thing to know, because it is not the structure the command's documentation implies:
+
+```
+exit 0   a report with warnings, or no report at all
+exit 1   Composer THREW — no report was printed
+exit 2   a report with errors, publish errors, or both
+exit 3   the file is missing or unreadable
+```
+
+Exit 1 is not "one error". It is `Factory`, `RootPackageLoader` or `ArrayLoader`
+raising a `RuntimeException` out of `createComposerInstance`, which `ValidateCommand`
+calls **after** the validator has already built its three lists — so those lists are
+discarded unprinted and what reaches the terminal is a Symfony error box. A bad
+`homepage`, an unparseable constraint, a self-require and a malformed link key all end
+there.
+
+The rule that decides which answer a fault gets is in `JsonFile::validateSchema`: the
+strict schema is the lax one plus `additionalProperties: false` and
+`required: [name, description]`, and `Factory` validates against the **lax** one.
+
+```
+violates the LAX schema    → Factory throws later   → exit 1, no report
+violates only the STRICT   → publish error          → exit 2
+```
+
+So exactly three faults are publish errors — a missing `name`, a missing
+`description`, and an unknown top-level key — and everything else the schema has an
+opinion about is an exit-1 refusal.
+
+**What ppkg now checks.** `src/manifestcheck.zig` returns Composer's three buckets with
+Composer's sentences, and `inspect.outputResult` is `ValidateCommand::outputResult`,
+including its rule that `--strict` counts only the validator's warnings and never the
+lock's.
+
+| Group | Checks |
+|---|---|
+| licence | absent; deprecated SPDX in all three message forms (`GPL-3.0` → `-only`/`-or-later`, `GPL-2.0+` → `-or-later`, anything else → the SPDX URL); not a valid identifier; extra spaces; `proprietary` stripped before validation; the eight-day `time` gate that switches the validity check off for an older release |
+| schema, strict delta | `name` required, `description` required, unknown top-level key |
+| schema, lax | `name` and `type` patterns; string/array/object/boolean types across 30 keys; `minimum-stability`'s enumeration; `uri` and `email` formats on `homepage`, `support.*`, `funding[].url`, `authors[].email`, `authors[].homepage`; `authors[]`' closed property set |
+| links | self-require; a link key with a naming error (malformed, reserved, `.json`-suffixed, uppercase); an unparseable constraint |
+| loader errors | `autoload` section name; psr-4 namespace separator; conflict-with-replaced; `target-dir` with psr-4; `..` in a `bin` entry; a non-string `suggest` value |
+| loader warnings | unbound, exact and impossible constraints, with `require`-only and platform-package gating; `extra.branch-alias` targets not ending `-dev` |
+| ConfigValidator's rest | `version` present; `composer-installer` type; require ∩ require-dev (with Composer's plural); provide/replace satisfying a requirement; a commit-ref constraint; orphan `scripts-descriptions` and `scripts-aliases`; empty psr-0/psr-4 prefixes; a duplicate JSON key, with its line |
+
+The SPDX layer is new too: `tools/gen-spdx.py` generates `src/spdx_data.zig` from
+`composer/spdx-licenses`' own `res/*.json` (727 identifiers, 32 of them deprecated,
+plus the exceptions list), and `src/spdx.zig` is a recursive-descent transcription of
+`SpdxLicenses::isValidLicenseString`'s PCRE, so `(MIT OR Apache-2.0)` and
+`GPL-3.0-only WITH Classpath-exception-2.0` validate as expressions rather than as
+unknown identifiers. Two details there are not optional: an identifier match must take
+the **longest** alternative, because PHP `rsort()`s the alternation and a first-hit
+matcher eats `GPL-3.0` out of `GPL-3.0-or-later`; and `licenseRef` is tried before a
+bare identifier, because Zig cannot backtrack where PCRE can.
+
+**Two closed divergences.** `validate --strict` on a project with no lock exited 1
+here and 0 in Composer, because ppkg counted its own "no composer.lock" line as a
+warning; it is now a NOTE, printed and not counted. And `ppkg validate composer.json`
+refused a file argument with exit 2; it now takes Composer's `[<file>]`, with the
+project root read from that file's directory as `Factory::create` reads it, and takes
+a DIRECTORY there as well, which Composer does not. Both rows of
+`test/parity/readonly/RECORDED.txt` now read `ok`.
+
+**One behaviour changed outside `validate`.** A manifest with a repeated key is now
+read the way PHP reads it — `use_last` — in `manifest.parse` and in
+`contenthash.of`, where Zig's default had been to refuse the document. Composer acts
+on such a manifest and reports the repetition as a warning; refusing it outright
+diverged on every command, not only this one.
+
+**What is still not checked, and is still said on every run.** The note narrowed from
+"the rest of Composer's JSON schema, its license, version and constraint checks" to
+the sub-schemas: `version`'s pattern, `repositories`, `php-ext`, `source`, `dist`,
+`archive` and `config`. Each can still move Composer's exit code on its own.
+
+**Two approximations, both erring the same way.** The `uri` and `email` format checks
+are not Composer's regexes. `UriValidator::isValid` is a 20-line RFC 3986 pattern with
+a double-dot rule, a port range and a path-character blacklist; `email` is PHP's
+`FILTER_VALIDATE_EMAIL`. Transcribing either exactly would be a second parser to keep
+in step, so both are approximated **in the direction that cannot produce a wrong
+refusal**: ppkg accepts a few URLs and addresses Composer rejects, and rejects none
+that Composer accepts. A false positive here is a manifest refused for no reason,
+which is worse than a fault reported one command later.
+
+Pinned by `test/parity/validate/run.sh`, 78 rows. Rows of two kinds, because Composer
+has two shapes of answer: a `report` row compares the exit status **and the set of
+problem sentences**, verbatim; a `refuse` row compares the exit status and that both
+refusals name the offending property, because Symfony's box wraps its text to the
+terminal width and byte equality there is not a claim anyone can make. One row,
+`constraint-not-string`, claims the exit status alone — Composer's answer is a PHP
+`TypeError` naming `ConfigValidator.php` line 179 and nothing about the manifest,
+where ppkg names `require.psr/log`.
+
 ### 2.3 `config` — all 60 keys
 
 Composer's defaults are in `Config::$defaultConfig`; reproduce them exactly, including
@@ -1656,6 +1759,48 @@ directory: measured on a project repository checked out at `topic`, Composer sai
 for every path package in a monorepo not on `main`. Fixed; row `enclosing`. A submodule
 or worktree is unaffected either way, because `.git` there is a file holding a
 `gitdir:` pointer that was already followed.
+
+**The guess read the wrong git file — fixed 2026-12-28, suite
+`test/parity/path-version/`.** `VersionGuesser::guessVersion` asks git three
+questions in order and this package was answering a fourth. Measured on nine
+shapes of one fixture, five of the nine disagreed:
+
+| HEAD | Composer | this, before |
+|---|---|---|
+| on branch `master` | `dev-master` | `dev-master` |
+| on branch `master`, HEAD also tagged `0.1.4` | `dev-master` | `dev-master` |
+| on branch `feature/x` | `dev-feature/x` | **`dev-x`** |
+| detached at `0.1.4`, `master` also on that commit | `0.1.4` | **`dev-master`** |
+| detached at `0.1.4`, no branch on it | `0.1.4` | **`dev-<sha>`** |
+| detached at an ANNOTATED, PACKED `0.1.4` | `0.1.4` | **`dev-master`** |
+| detached, no tag, `master` on that commit | `dev-<sha>` | **`dev-master`** |
+| detached, no tag, no branch | `dev-<sha>` | `dev-<sha>` |
+| no `.git` | `dev-main` | `dev-main` |
+
+Three rules, and the old code had each of them slightly wrong:
+
+* **`dev-<name>` comes from the current-branch MARKER**, which is `.git/HEAD`
+  holding `ref: refs/heads/<name>`. A detached HEAD has no such marker, so
+  Composer never names it after a branch that merely points at the same commit.
+  The old code searched the refs for one — right answer, wrong question, and
+  the two coincide on exactly the shape everybody tests.
+* **The name is the whole ref** after `refs/heads/`. `basename` turns
+  `feature/x` into `x`, and a monorepo on a slashed branch then locks a version
+  that names a branch nobody has.
+* **A tag wins only while HEAD is detached.** `on-branch-tagged` is the
+  negative control for that: a release tag sitting on a checked-out branch does
+  NOT make the package `0.1.4`.
+
+`detached-tag-annotated` is why this mattered here and not only in theory: it is
+the shape every submodule of the hkm kernel is in. `git tag -a` writes a tag
+OBJECT, `refs/tags/0.1.4` names that object rather than the commit, and once the
+objects are packed nothing in the ref files peels it — `packed-refs` carries a
+`^{}` line only for refs it packed itself. The kernel's committed
+`composer.lock` holds `0.1.4` for `phpshots/bind-it`; this tool derived
+`dev-master`, so the lock Composer wrote could not be reproduced by ppkg at all.
+`exactTag` now reads loose `refs/tags/**` recursively, then `packed-refs`
+including its peel lines, and falls back to `git -C <dir> describe
+--exact-match --tags <sha>` only when neither answers and git is on PATH.
 
 Three further divergences fell out of the same work, each recorded in
 `test/parity/path-options/`:
@@ -1860,8 +2005,17 @@ covers and what it refuses.
 
 **Honoured:** `COMPOSER` `COMPOSER_HOME` `COMPOSER_AUTH` `COMPOSER_VENDOR_DIR` `COMPOSER_BIN_DIR`
 `COMPOSER_CACHE_DIR` `COMPOSER_DISCARD_CHANGES` `COMPOSER_HTACCESS_PROTECT`
-`COMPOSER_IGNORE_PLATFORM_REQ(S)` + the `COMPOSER_*` ⇄ config mapping table at
+`COMPOSER_IGNORE_PLATFORM_REQ(S)` `COMPOSER_ROOT_VERSION` `COMPOSER_MIRROR_PATH_REPOS`
+`COMPOSER_DISABLE_NETWORK` + the `COMPOSER_*` ⇄ config mapping table at
 `settings.zig:394`. Plus ppkg's own `HKM_PHP` `HKM_PKG_CACHE` `HKM_PKG_JOBS`.
+
+Three of those moved up out of the list below rather than being added to this one
+by hand, and the correction is worth recording: `COMPOSER_ROOT_VERSION` has been
+read since the path-options work (`test/parity/path-options/`, rows `rootversion`
+and `rootversion-sep`) and `COMPOSER_MIRROR_PATH_REPOS` since the tree work
+(`test/parity/tree/`), and both were still printed here as missing. A parity
+document that under-claims is a smaller problem than one that over-claims, but it
+is the same kind of problem.
 
 **Injected into scripts:** `COMPOSER_DEV_MODE` `COMPOSER_BINARY` and `bin-dir` on
 `PATH` (`:`-joined — [R5](#r5--byte-identity-is-a-claim-per-platform-never-a-claim-in-general)).
@@ -1870,13 +2024,94 @@ covers and what it refuses.
 
 | Variable | Band | Why |
 |---|---|---|
-| `COMPOSER_ROOT_VERSION` | 3 | the root package's own version when VCS cannot supply it; changes what `self.version` resolves to |
-| `COMPOSER_MIRROR_PATH_REPOS` | 2 | mirror instead of symlink — changes the tree |
-| `COMPOSER_DISABLE_NETWORK` | 3 | offline mode |
 | `COMPOSER_PREFER_STABLE` `COMPOSER_PREFER_LOWEST` `COMPOSER_MINIMAL_CHANGES` `COMPOSER_WITH_DEPENDENCIES` `COMPOSER_WITH_ALL_DEPENDENCIES` `COMPOSER_NO_DEV` | 3 | CI sets these instead of flags |
 | `COMPOSER_POLICY*` (7) `COMPOSER_NO_AUDIT` `COMPOSER_AUDIT_ABANDONED` `COMPOSER_NO_BLOCKING` `COMPOSER_NO_SECURITY_BLOCKING` | 3 | [2.13](#213-the-policy-subsystem--new-in-211) |
 | `COMPOSER_MAX_PARALLEL_HTTP` `COMPOSER_MAX_PARALLEL_PROCESSES` `COMPOSER_HTTP_STALL_TIMEOUT` `COMPOSER_IPRESOLVE` | 5 | `HKM_PKG_JOBS` covers one of four |
 | `COMPOSER_ALLOW_SUPERUSER` `COMPOSER_NO_INTERACTION` `COMPOSER_FUND` `COMPOSER_DEFAULT_*` `COMPOSER_RUNTIME_ENV` `COMPOSER_SKIP_SCRIPTS` | 5 | |
+
+#### `COMPOSER_DISABLE_NETWORK` — offline mode, implemented 2026-12-28
+
+Suite: `test/parity/offline/`, 21 rows, all agreeing with Composer 2.11.4. The
+fixture repository is served by `php -S` and **stays up for every row**, so a
+refusal cannot be a reachability failure: whatever a row refuses, it refuses
+because of the variable.
+
+**The truthiness rule is PHP's, and it is a trap.** The call site is
+`(bool) Platform::getEnv('COMPOSER_DISABLE_NETWORK')` — not the
+`Platform::getBoolEnv()` in the same class, which would have refused anything but
+`0` and `1`. So the false values are exactly `""` and the single character `"0"`,
+and **every** other spelling turns offline mode ON:
+
+| value | offline? | | value | offline? |
+|---|---|---|---|---|
+| `1` | yes | | `false` | **yes** |
+| `0` | no | | `no` | **yes** |
+| *(empty)* | no | | `off` | **yes** |
+| `prime` | yes | | `00` | **yes** |
+| `yes` | yes | | `0.0` | **yes** |
+| `" "` | yes | | | |
+
+Measured on all eleven, both tools. `COMPOSER_DISABLE_NETWORK=false` meaning
+"offline" is not a defect to be fixed here — it is Composer's behaviour, and a
+tool that read it the sensible way would disagree with Composer about a CI job's
+whole network posture.
+
+**Offline mode stops requests, not work.** Both tools resolve, lock and install
+from a warm cache with the network off, and the two halves are separate rows
+because they are separate caches: `update --no-install` leaves the metadata warm
+and the dist cold, which is exactly the state that then fails an `install`.
+
+The two tools reach that by different mechanisms, which the `AGED metadata cache`
+row exists to pin. Composer re-requests every document with `If-Modified-Since`,
+and the disabled branch of `HttpDownloader::startJob` answers a **synthetic 304**
+to a conditional request while cancelling everything else — that single branch is
+why an offline `composer update` resolves at all. ppkg's metadata cache is a TTL;
+an expired entry goes to the transport, is refused, and falls back to the stale
+copy. Outcome identical, and now reported: a resolve that was served stale says
+so, which it did not before, so a lock written from last week's metadata was
+indistinguishable in the output from one written from today's.
+
+**Offline outranks `secure-http`.** Composer's disabled branch returns before
+`CurlDownloader` applies the plain-HTTP rule, so a `http://` repository with
+`secure-http` on is refused for being offline and not for being insecure. The
+order is the row: told the URL is forbidden, a reader goes and changes the URL,
+which is fine. (This is the DOWNLOADER's rule. `Config::prohibitUrlByConfig` is
+the stricter second one, it gates repository URLs, it has no loopback exemption,
+and it fires FIRST — which is why every fixture project in that suite sets
+`secure-http: false` and the one row about `secure-http` does not.)
+
+**A refused request is never recorded as an absence.** Both tools cache "this
+repository has no such document" as a marker with a hit's lifetime, so a refusal
+written as a miss would answer "no such package" for the next hour — to runs made
+with the network back on. ppkg had two places that would have: `metadataBody`,
+whose `NotFound` branch now sits below the refusal check, and the `vcs` driver's
+`composer.json`-at-a-sha cache, which wrote an empty marker on any download
+failure. The row refuses offline and then resolves online against the same cache
+directory with no wait.
+
+**`prime` is the one special value, and only in `Git::syncMirror`:**
+
+```php
+if ((bool) getEnv('COMPOSER_DISABLE_NETWORK') && getEnv('COMPOSER_DISABLE_NETWORK') !== 'prime')
+```
+
+`(bool) 'prime'` is true, so HTTP is disabled under it exactly as under `1`; it
+buys a git mirror sync and nothing else, and it does NOT reach `GitDownloader`,
+whose two "not in cache and network is disabled" branches test the variable's own
+truthiness and still abort. Reading that condition is not the same as knowing it
+fires, so three rows run a `git://` repository off a local `git daemon`: unset
+locks `v1.0.0`, `1` exits 1 having printed `Aborting git mirror sync … as network
+is disabled`, and `prime` locks `v1.0.0` exactly as unset does. They are SKIPPED
+and printed, never silently dropped, where no daemon can be started.
+
+**Not implemented, and declared:** Composer's hint —
+`If you intend to run Composer without connecting to the internet, run the command
+again prefixed with COMPOSER_DISABLE_NETWORK=1` — is attached to a
+`TransportException` whose text names a curl timeout, a resolve timeout or a DNS
+failure. `fetch.download` collapses every transport failure into one error and
+cannot tell a timeout from a 500, so giving that advice on every failure would
+give it on a repository that answered badly. `ppkg diagnose` carries it instead,
+in the one place that has already concluded the network is the problem.
 
 ### 2.8 Platform
 
@@ -2553,6 +2788,9 @@ at the point of use ([R14](#r14--divergence-is-declared-in-the-readme-before-it-
 | **The audit summary names `composer audit`** | Not chosen so much as inherited, and recorded here 2026-12-23 because `install --audit` now reaches it. `advisory.zig` prints Composer's line verbatim — `Run "composer audit" for a full list of advisories.` — and `test/parity/audit/run.sh` asserts `plain` and `summary` stdout are **byte-identical** to Composer's, so the tool name is load-bearing. It also tells a ppkg user to run a tool they may not have, and the resolver's own report says `Run \`ppkg audit\`` instead, so the two paths contradict each other. Byte-identity and useful guidance cannot both hold; the choice is the maintainer's, and nothing was changed |
 | **A usage error exits 2, where Symfony exits 1** | Repo-wide, and recorded here 2026-12-24 because `check-platform-reqs` made it visible: an unknown option, a missing value or a bad subcommand exits 2 from every ppkg command, while Composer's Symfony console exits 1. The two codes carry more information than one, and a wrapper that distinguishes "you typed it wrong" from "the answer is no" wants them. The cost is a collision wherever Composer gives 2 its own meaning inside a command — `check-platform-reqs` returns 2 for an ABSENT requirement, so a 2 from it is now ambiguous. Composer's meaning wins inside the command; the usage code was left alone, because changing it would be a breaking change to every script that reads it. The choice is the maintainer's |
 | **The dependency tree is always drawn undecorated** | Recorded 2026-12-24 with the walker. Composer draws `├──`, `└──` and `│` when its output is a terminal and substitutes `|--`, `` `-- `` and `|` when it is not (`ShowCommand::writeTreeLine`). ppkg always emits the substituted form, because `report.zig` is a sink facade that deliberately cannot ask whether the host's stdout is a tty ([R12](#r12--the-library-prints-nothing)) — the host decides that, and a library that queried it would have an opinion about where its output goes. So a ppkg tree piped to a file matches Composer's byte for byte, and one on a terminal is the same drawing in ASCII |
+| **`validate`'s publish-error header names `ppkg`, not `Composer`** | Recorded 2026-12-29 with the manifest checks. Composer writes `./composer.json is valid for simple usage with Composer but has`; ppkg writes `with ppkg`. It is the same sentence about the same manifest, and the claim it makes is about the tool reading it — a reader told their manifest is fine for Composer by a tool that is not Composer has been told something nobody measured. The PROBLEM sentences under it are byte-identical, and `test/parity/validate/run.sh` compares those; the frame line is this row |
+| **`validate`'s `uri` and `email` checks under-report** | Recorded 2026-12-29. Composer's are `JsonSchema\Tool\Validator\UriValidator` (a 20-line RFC 3986 pattern with a double-dot rule, a port range and a path-character blacklist) and PHP's `FILTER_VALIDATE_EMAIL`. ppkg approximates both, deliberately in the direction that cannot produce a WRONG REFUSAL: it accepts a few URLs and addresses Composer rejects and rejects none that Composer accepts. A second regex to keep in step with a vendored library is a maintenance cost paid forever for a check whose false positive is a manifest refused for no reason |
+| **`validate` reports a missing autoload path, where Composer says nothing** | Recorded 2026-12-29, and the reason it is a NOTE rather than a warning. `ValidatingArrayLoader` never touches the filesystem, so a psr-4 prefix pointing at a directory that is not there, or an `autoload.files` entry that does not exist, passes `composer validate` and fails at the first class load. ppkg says so — and counts it in neither bucket, because a finding that moved the exit code where Composer leaves it alone would make every parity claim about this command false. Same rule for the "no composer.lock" line |
 | **`why` and `prohibits` name `ppkg`, not `composer`** | `Package "acme/c" 1.0.0 is already installed! To find out why, run \`ppkg why acme/c\`` and the closing `Try calling \`ppkg require …\`` hint. The sentence is Composer's; the command word is ppkg's own, and `report.setProgram` respells it again for a host that embeds ppkg as a subcommand. It contradicts the audit summary row above, which keeps `composer audit` for byte-identity — the two were decided at different times and the inconsistency is real. `test/parity/deptree/run.sh` substitutes the word for the one row it appears in, and compares the rest of the line byte for byte |
 | **An empty `description` reads as an absent one** | `show --tree` is the only place Composer tells them apart: an ABSENT description ends the text line after the version and writes `"description": null`, where `"description": ""` ends the line in a space and writes `""`. ppkg's installed-package reader folds both to the empty string — every other report treats them alike — so the tree reads `""` as absent. The cost is two bytes on a package that declares an empty description and means it |
 | **`prohibits` has no remote lookup for the asked-for version** | Composer's `BaseDependencyCommand` falls back to the default repositories when the needle is not installed at the version asked about, and adds whatever it finds to the walk — which is how `composer prohibits psr/log 2.0` grows a node for 2.0's own unmet platform requirements. ppkg answers from the installed tree alone, so that node is absent. It is a smaller answer to the same question, never a different one, and it costs no network call on a command that is otherwise local |
