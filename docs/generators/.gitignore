@@ -1,0 +1,8 @@
+# Everything lualatex and build_ppkg.py produce. The manual that ships is the
+# copy at docs/PPKG-Manual.pdf; these are rebuilt from probe_ppkg.py's JSON.
+PPKG_MANUAL.tex
+PPKG_MANUAL.pdf
+PPKG_MANUAL.aux
+PPKG_MANUAL.log
+PPKG_MANUAL.out
+PPKG_MANUAL.toc
