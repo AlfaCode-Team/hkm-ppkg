@@ -369,8 +369,23 @@ Yes, in both directions, and it is checked rather than asserted:
   with `--no-dev` and with no `require-dev` in the manifest, exits 1 and on a
   fresh tree installs nothing — so it is reported as the missing section rather
   than as every dev package being absent one by one.
-  `test/parity/install-lock/run.sh` is the side-by-side, 29 rows and no declared
-  divergence among them; with the check removed it fails on 12.
+  The other half is whether the TREE answers the lock, which `install` did not ask
+  either until 2026-12-30: it judged a package current from its own record in the
+  cache and never read `vendor/composer/installed.json`, the file Composer
+  compares a lock against. A tree something else had put back at an older version
+  was reported `already current`, left alone, and then had its `installed.json`
+  rewritten from the lock — so the metadata named a version the files were not,
+  and `audit`, which reads the tree, called it fixed.
+  `--download-only` belongs to the same question and was wrong in the same way
+  until 2026-12-30: it ran the placement loop and stopped after it, leaving every
+  package unpacked in `vendor/` with no `installed.json` to describe it, no
+  autoloader to load it and no record that it was there. Composer downloads and
+  stops before executing a single operation, and dispatches `post-install-cmd`
+  anyway — both measured, both matched now.
+  `test/parity/install-lock/run.sh` is the side-by-side, 67 rows and no declared
+  divergence among them; with the lock-against-manifest check removed it fails on
+  12, with the `installed.json` clause removed on 4 more, and with
+  `--download-only` placing files again on 4 others.
 
 ## What it does not do
 

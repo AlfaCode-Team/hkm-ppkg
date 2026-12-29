@@ -249,6 +249,22 @@ pub fn cacheRoot(allocator: std.mem.Allocator, env: *EnvMap, fallback: []const u
 ///
 /// `key` must identify the CONTENT — a commit sha or a checksum — not the name,
 /// or a cache entry could outlive the bytes it claims to hold.
+/// Where one cache key's archive lives.
+///
+/// Two levels of fan-out: a flat directory of several thousand entries is slow
+/// to stat on some filesystems and unreadable in an `ls`. Stated once and
+/// shared, because a caller that wants to know whether a dist is cached — as
+/// `install --download-only` does, since the cache is the whole product of that
+/// run — must not re-derive the layout and be wrong about it later.
+pub fn cachedPath(allocator: std.mem.Allocator, cache_dir: []const u8, key: []const u8) ![]const u8 {
+    const shard = if (key.len >= 2) key[0..2] else "00";
+    return std.fs.path.join(allocator, &.{
+        cache_dir,
+        shard,
+        try std.fmt.allocPrint(allocator, "{s}.zip", .{key}),
+    });
+}
+
 pub fn intoCache(
     allocator: std.mem.Allocator,
     io: Io,
@@ -257,13 +273,8 @@ pub fn intoCache(
     key: []const u8,
     expected_sha1: []const u8,
 ) !Result {
-    // Two levels of fan-out: a flat directory of several thousand entries is
-    // slow to stat on some filesystems and unreadable in an `ls`.
-    const shard = if (key.len >= 2) key[0..2] else "00";
-    const dir = try std.fs.path.join(allocator, &.{ cache_dir, shard });
-    Dir.cwd().createDirPath(io, dir) catch {};
-
-    const path = try std.fs.path.join(allocator, &.{ dir, try std.fmt.allocPrint(allocator, "{s}.zip", .{key}) });
+    const path = try cachedPath(allocator, cache_dir, key);
+    if (util.parentOf(path)) |dir| Dir.cwd().createDirPath(io, dir) catch {};
 
     if (!bypass_cache and util.fileExists(io, path)) {
         const size = fileSize(io, path) orelse 0;

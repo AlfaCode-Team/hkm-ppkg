@@ -1,9 +1,24 @@
-//! Which reference each installed package directory is holding.
+//! Which reference each installed package directory is holding, as far as THIS
+//! tool's last install of it knows.
 //!
-//! `install` skips a package whose directory already holds the locked
-//! reference. Answering that needs a record of what was put there, because the
-//! directory itself does not say: a tree from a different lock is present and
-//! wrong, which is exactly the case a `dirExists` check gets backwards.
+//! `install` skips a package only when this record and
+//! `vendor/composer/installed.json` BOTH say the directory holds the locked
+//! reference. The second half is not optional and this file is not the
+//! authority: `installed.json` is the record Composer compares a lock against
+//! (`Transaction::calculateOperations`) and the one every other tool reads,
+//! and the two can disagree — this one is written by ppkg installs, that one by
+//! whichever tool installed last. Deciding from this one alone is what let a
+//! tree another install had put back at an older version be reported
+//! `already current`; see `install.alreadyInstalled`.
+//!
+//! What it still adds, and why it is an AND rather than a replacement: this
+//! record is the NARROWER of the two. `installed.json` says what the tree is
+//! declared to hold; this says what ppkg itself last put in the directory, so
+//! requiring both can only ever re-place MORE than either alone — no package
+//! that was re-placed before this check was added stops being re-placed.
+//! Answering what was put there needs a record at all, because the directory
+//! itself does not say: a tree from a different lock is present and wrong,
+//! which is exactly the case a `dirExists` check gets backwards.
 //!
 //! ## Why this is not a file inside the package
 //!

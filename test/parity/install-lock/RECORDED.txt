@@ -27,3 +27,46 @@ a manifest edit that moves no requirement: the sentences ok
 both warn, and both install anyway                     ok
 --dry-run over a lock that cannot answer: exit         ok
 --dry-run over a lock that cannot answer: the sentences ok
+the state both tools are asked about: the files        ok
+the state both tools are asked about: installed.json   ok
+dry run over a stale tree: exit                        ok
+dry run over a stale tree: packages forecast           ok
+and the files are untouched on both sides              ok
+the files are still the version they were              ok
+ppkg's dry run does not call the tree up to date       ok
+and counts in the future tense, not the past           ok
+status over a stale tree: exit                         ok
+status names the drift, with both versions             ok
+and does not report the tree as matching the lock      ok
+composer status, for the record, answers a different question ok
+install over a stale tree: exit                        ok
+install over a stale tree: packages placed             ok
+and the files are the lock's version afterwards        ok
+and installed.json names the same version on both      ok
+the version on disk is the one the lock names          ok
+and installed.json describes the files that are there  ok
+ppkg's real install DOES call the tree up to date      ok
+status after the install: exit                         ok
+and now reports the tree as matching the lock          ok
+a second install over a current tree: exit             ok
+a second install over a current tree: packages placed  ok
+and neither placed anything                            ok
+--download-only: exit                                  ok
+--download-only: what it left in the tree              ok
+--download-only placed nothing at all                  ok
+--download-only: both script hooks                     ok
+--download-only ran the post hook as well as the pre one ok
+--download-only put the archive in composer's cache    ok
+--download-only put the archive in ppkg's cache        ok
+--dry-run --download-only: exit                        ok
+--dry-run --download-only: packages forecast           ok
+the forecast is not zero                               ok
+--dry-run --download-only: what it left in the tree    ok
+and both flags together still wrote nothing            ok
+the server really is down                              ok
+install from the warmed cache, server down: exit       ok
+install from the warmed cache: what it left in the tree ok
+the tree is complete, built from the cache alone       ok
+an unreachable dist: neither reports success           ok
+and ppkg names the package it could not fetch          ok
+neither left a tree behind                             ok

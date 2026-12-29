@@ -2247,8 +2247,30 @@ fn installCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []con
         return if (summary.exit_code != 0) summary.exit_code else 1;
     }
 
-    report.item("installed", try std.fmt.allocPrint(allocator, "{d}", .{summary.installed}));
-    if (summary.linked > 0) report.item("linked", try std.fmt.allocPrint(allocator, "{d}  (path repositories)", .{summary.linked}));
+    // In a dry run every count below is a FORECAST, and the past tense is the
+    // defect: the run printed `installed 102` over a tree it had not touched,
+    // and then `vendor/ is up to date`. Composer states the same forecast as
+    // `Package operations: N installs, M updates, 0 removals` and writes no
+    // `vendor/` at all (MEASURED, 2.11.4).
+    // `--dry-run` wins over `--download-only` here as it does in the installer,
+    // and the two must agree: with the order the other way round the pair
+    // printed `archives 0` above a closing line that forecast the whole tree.
+    if (opts.download_only and !opts.dry_run) {
+        // The cache IS the product of this run, so it is what the count is
+        // about. `installed 0` would be true and would read as a failure.
+        report.item("archives", try std.fmt.allocPrint(
+            allocator,
+            "{d}  (in the cache; nothing installed)",
+            .{summary.archives},
+        ));
+    } else report.item(
+        if (opts.dry_run) "would install" else "installed",
+        try std.fmt.allocPrint(allocator, "{d}", .{summary.installed}),
+    );
+    if (summary.linked > 0) report.item(
+        if (opts.dry_run) "would link" else "linked",
+        try std.fmt.allocPrint(allocator, "{d}  (path repositories)", .{summary.linked}),
+    );
     if (summary.reused > 0) report.item("already current", try std.fmt.allocPrint(allocator, "{d}", .{summary.reused}));
     if (summary.cached > 0) report.item("from cache", try std.fmt.allocPrint(allocator, "{d}", .{summary.cached}));
     if (summary.downloaded_bytes > 0) {
@@ -2286,9 +2308,51 @@ fn installCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args_in: []con
         report.warn(try std.fmt.allocPrint(allocator, "{d} package(s) could not be installed.", .{summary.failed}));
         return 1;
     }
-    report.ok(try std.fmt.allocPrint(allocator, "{s}/ is up to date.", .{summary.vendor_label}));
+    report.ok(try installClosing(allocator, opts, summary));
     report.outro(try std.fmt.allocPrint(allocator, "{d}ms", .{elapsed_ms}));
     return 0;
+}
+
+/// What the run left behind, in one sentence.
+///
+/// `vendor/ is up to date` is true of a run that WROTE the tree, and it used to
+/// be printed unconditionally — so `--dry-run`, which writes nothing, closed
+/// with it, directly under its own forecast of the 102 packages it would have
+/// installed. That is the sentence a reader takes away, and it was the opposite
+/// of what had happened.
+///
+/// MEASURED against Composer 2.11.4: a dry run prints its operation counts, or
+/// `Nothing to install, update or remove` when there are none, and leaves no
+/// `vendor/` behind at all. `--download-only` writes nothing into `vendor/`
+/// either, which ppkg matches as of 2026-12-30, so its sentence reports the
+/// CACHE — the whole product of that run.
+fn installClosing(
+    allocator: std.mem.Allocator,
+    opts: ppkg.install.Options,
+    summary: ppkg.install.Summary,
+) ![]const u8 {
+    const changes = summary.installed + summary.linked;
+    // Checked before `--download-only`, which is the precedence Composer has:
+    // a dry run clears `executeOperations`, so the download-only path is never
+    // reached and the pair behaves as an ordinary dry run (measured).
+    if (opts.dry_run) {
+        if (changes == 0) return std.fmt.allocPrint(
+            allocator,
+            "Nothing to install: {s}/ already matches the lock. Nothing was written.",
+            .{summary.vendor_label},
+        );
+        return std.fmt.allocPrint(
+            allocator,
+            "{d} package(s) would be installed. Nothing was written.",
+            .{changes},
+        );
+    }
+    if (opts.download_only) return std.fmt.allocPrint(
+        allocator,
+        "{d} archive(s) in the cache. Nothing was installed and {s}/ was not changed.",
+        .{ summary.archives, summary.vendor_label },
+    );
+    return std.fmt.allocPrint(allocator, "{s}/ is up to date.", .{summary.vendor_label});
 }
 
 /// Compare generated output against the files currently on disk.
