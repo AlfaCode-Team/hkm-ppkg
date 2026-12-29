@@ -1,0 +1,21 @@
+truthy: COMPOSER_DISABLE_NETWORK='1'           ok  refused
+truthy: COMPOSER_DISABLE_NETWORK='0'           ok  ok
+truthy: COMPOSER_DISABLE_NETWORK='EMPTY'       ok  ok
+truthy: COMPOSER_DISABLE_NETWORK='false'       ok  refused
+truthy: COMPOSER_DISABLE_NETWORK='no'          ok  refused
+truthy: COMPOSER_DISABLE_NETWORK='off'         ok  refused
+truthy: COMPOSER_DISABLE_NETWORK='00'          ok  refused
+truthy: COMPOSER_DISABLE_NETWORK='0.0'         ok  refused
+truthy: COMPOSER_DISABLE_NETWORK='SPACE'       ok  refused
+truthy: COMPOSER_DISABLE_NETWORK='prime'       ok  refused
+truthy: COMPOSER_DISABLE_NETWORK='yes'         ok  refused
+update, cold cache, offline                    ok  refused/offline
+update, warm metadata, offline                 ok  ok/1.0.0
+update, AGED metadata cache, offline           ok  ok/1.0.0
+install, warm dist cache, offline              ok  ok/placed=yes
+install, cold dist cache, offline              ok  refused/placed=no/offline
+plain HTTP + secure-http on, offline           ok  refused/offline
+a refused request is not cached as absent      ok  offline=refused/then-online=ok/1.0.0
+git mirror: COMPOSER_DISABLE_NETWORK=UNSET     ok  ok/v1.0.0
+git mirror: COMPOSER_DISABLE_NETWORK=1         ok  refused/(no lock)
+git mirror: COMPOSER_DISABLE_NETWORK=prime     ok  ok/v1.0.0

@@ -189,7 +189,7 @@ pub fn audit(
         // which `installRepos` carried over from the manifest entry: audit must
         // honour it for the same reason install does.
         const rp = policy.repoPolicy(allocator, io, cache_dir, r.url, policy.document_ttl_seconds, r.user_filter) catch |e| {
-            if (try unreachableOr(allocator, ignore_unreachable, &unreach, r.url, @errorName(e))) return unreachable_exit;
+            if (try unreachableOr(allocator, ignore_unreachable, &unreach, r.url, e)) return unreachable_exit;
             // Composer reads the same root document for its filter lists, and when
             // any filter list is audited it lists the repository a second time
             // (`FilterListProviderSet` rethrows the constructor's exception into
@@ -214,7 +214,7 @@ pub fn audit(
         const found = policy.advisoriesFor(allocator, io, cache_dir, r.url, rp, names, MetaCtx{
             .template = rp.metadata_url,
         }) catch |e| {
-            if (try unreachableOr(allocator, ignore_unreachable, &unreach, r.url, @errorName(e))) return unreachable_exit;
+            if (try unreachableOr(allocator, ignore_unreachable, &unreach, r.url, e)) return unreachable_exit;
             continue;
         };
 
@@ -527,6 +527,7 @@ fn filterReadReason(e: anyerror) []const u8 {
         error.UnverifiedFilterApi => "its filter data is served from an api-url, which this tool does not query",
         error.MalformedFilterSummary => "its malware summary is not a document this tool reads",
         fetch.Error.InsecureUrl => "its URL is plain HTTP and config.secure-http is on",
+        fetch.Error.NetworkDisabled => "COMPOSER_DISABLE_NETWORK is set, so it was not asked",
         else => "it could not be read",
     };
 }
@@ -553,7 +554,7 @@ fn repoFilters(
     // The root document was read a moment ago by `repoPolicy`: a failure here is
     // the same failure, and is reported the same way.
     const body = policy.cachedDocument(allocator, io, cache_dir, base, "packages.json", policy.document_ttl_seconds) catch |e| {
-        return if (try unreachableOr(allocator, ignore_unreachable, unreach, r.url, @errorName(e))) .stop else .go_on;
+        return if (try unreachableOr(allocator, ignore_unreachable, unreach, r.url, e)) .stop else .go_on;
     };
     const doc = policy.filterDocOf(allocator, body, r) catch |e| {
         try acc.unevaluated.append(allocator, try std.fmt.allocPrint(allocator, "{s}'s malware list cannot be read ({s}).", .{ r.label, filterReadReason(e) }));
@@ -567,7 +568,7 @@ fn repoFilters(
     if (doc.summary_url.len > 0) {
         const summary = policy.filterSummary(allocator, io, cache_dir, base, doc.summary_url, policy.document_ttl_seconds) catch |e| {
             if (isTransport(e)) {
-                return if (try unreachableOr(allocator, ignore_unreachable, unreach, r.url, @errorName(e))) .stop else .go_on;
+                return if (try unreachableOr(allocator, ignore_unreachable, unreach, r.url, e)) .stop else .go_on;
             }
             try acc.unevaluated.append(allocator, try std.fmt.allocPrint(allocator, "{s}'s malware summary cannot be read ({s}).", .{ r.label, filterReadReason(e) }));
             return .go_on;
@@ -599,7 +600,7 @@ fn repoFilters(
                 continue;
             }
             if (isTransport(e)) {
-                return if (try unreachableOr(allocator, ignore_unreachable, unreach, r.url, @errorName(e))) .stop else .go_on;
+                return if (try unreachableOr(allocator, ignore_unreachable, unreach, r.url, e)) .stop else .go_on;
             }
             try acc.unevaluated.append(allocator, try std.fmt.allocPrint(allocator, "{s}'s package document for {s} cannot be fetched or read ({s}).", .{ r.label, name, filterReadReason(e) }));
             continue;
@@ -695,14 +696,25 @@ const unreachable_exit: u8 = 100;
 
 /// Records a source that could not be read. Returns true when the run must stop
 /// (the flag is absent), after naming the source.
+///
+/// It takes the ERROR and not a string, because every call site used to pass
+/// `@errorName(e)` and so printed a Zig declaration at an operator: `The
+/// advisory source https://repo.packagist.org could not be read
+/// (NetworkDisabled)`. `filterReadReason` already had the sentences; this now
+/// uses them, so the one message a failed `audit` prints says what to go and
+/// fix rather than which branch of the enum was taken.
 fn unreachableOr(
     allocator: std.mem.Allocator,
     ignore: bool,
     unreach: *std.ArrayList([]const u8),
     url: []const u8,
-    why: []const u8,
+    err: anyerror,
 ) !bool {
-    const msg = try std.fmt.allocPrint(allocator, "The advisory source {s} could not be read ({s})", .{ url, why });
+    const msg = try std.fmt.allocPrint(
+        allocator,
+        "The advisory source {s} could not be read — {s}",
+        .{ url, filterReadReason(err) },
+    );
     if (!ignore) {
         prompt.err(msg);
         return true;
@@ -1140,8 +1152,11 @@ pub fn search(
     }
     try url.print(allocator, "&per_page={d}", .{opts.limit});
 
-    const body = fetch.download(allocator, io, url.items) catch {
-        prompt.err("Could not reach the package index.");
+    const body = fetch.download(allocator, io, url.items) catch |err| {
+        prompt.err(if (err == fetch.Error.NetworkDisabled)
+            "COMPOSER_DISABLE_NETWORK is set, and search has nothing to read offline: it is a live query against the package index, never a cached one."
+        else
+            "Could not reach the package index.");
         return 1;
     };
 

@@ -87,6 +87,14 @@ pub fn run(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const []c
     host = options;
     report.setProgram(options.program);
 
+    // `COMPOSER_DISABLE_NETWORK`, read once for the process, before any command
+    // runs. Composer reads it in `HttpDownloader::__construct`, which every
+    // command builds, so it is in force for all of them — including the ones
+    // that load no project and no config. Putting it in `Settings` instead
+    // would have made offline mode a property of a `composer.json`, which is
+    // the opposite of what it is: an operator's statement about this machine.
+    ppkg.fetch.applyNetworkEnv(env);
+
     if (args.len > 0 and eq(args[0], "global")) {
         if (args.len == 1) {
             report.err("Which command? `ppkg global <subcommand> …`.");
@@ -1455,9 +1463,10 @@ fn validateCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const
                 opts.strict = true;
             } else if (eq(a, "--no-check-publish")) {
                 opts.no_check_publish = true;
-            } else if (eq(a, "--no-check-all") or eq(a, "--no-check-version")) {
-                // Switch off checks that ppkg does not run in the first place;
-                // the output says so on every run, so nothing is hidden here.
+            } else if (eq(a, "--no-check-all")) {
+                opts.no_check_all = true;
+            } else if (eq(a, "--no-check-version")) {
+                opts.no_check_version = true;
             } else if (eq(a, "-A") or eq(a, "--with-dependencies")) {
                 opts.with_dependencies = true;
             } else {
@@ -1466,17 +1475,23 @@ fn validateCmd(allocator: std.mem.Allocator, io: Io, env: *EnvMap, args: []const
             }
             continue;
         }
-        // A file argument is Composer's `[<file>]`. ppkg validates a project
-        // directory, so a file is refused rather than the directory beside it
-        // being checked in its place.
+        // Composer's `[<file>]`: the manifest to check, in place of the
+        // project's. ppkg also accepts a DIRECTORY there, which Composer does
+        // not — a project is what the rest of its commands take.
         if (util.fileExists(io, a) and !util.dirExists(std.Io.Dir.cwd(), io, a)) {
-            report.err(try std.fmt.allocPrint(allocator, "validate takes a project directory, not a file: '{s}'.", .{a}));
-            return 2;
+            opts.file = a;
+            continue;
         }
         target = a;
     }
 
-    const root_dir = try util.absPath(allocator, env, target);
+    // With a file argument the project root is that file's directory, which is
+    // where `Factory::create` puts it, so the lock and `vendor/` beside the
+    // file are the ones checked.
+    const root_dir = if (opts.file) |f|
+        try util.absPath(allocator, env, std.fs.path.dirname(f) orelse ".")
+    else
+        try util.absPath(allocator, env, target);
     return inspect.validate(allocator, io, env, root_dir, opts);
 }
 

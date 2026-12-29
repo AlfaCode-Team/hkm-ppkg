@@ -14,6 +14,58 @@ because that is the change that matters to a consumer.
 
 ### Added
 
+- **`validate` now runs Composer's manifest checks, not five of them.** It
+  checked the name shape, `name`/`description` presence, the psr-4 trailing
+  backslash, autoload paths and the lock, and said in a standing note that the
+  rest was unchecked. It now carries the SPDX licence checks (absent, deprecated
+  in all three of Composer's message forms, not a valid identifier, extra
+  spaces), the strict schema's three publish errors, the lax schema's type,
+  pattern, enumeration, URL and email checks over 30 keys, the link checks
+  (self-require, a malformed or reserved or uppercase link key, an unparseable
+  constraint), `ValidatingArrayLoader`'s errors (`autoload` section name, psr-4
+  separator, conflict-with-replaced, `target-dir` with psr-4, `..` in a `bin`
+  entry) and warnings (unbound, exact and impossible constraints,
+  `extra.branch-alias`), and the rest of `ConfigValidator` (`version` present,
+  `composer-installer`, require ∩ require-dev, provide/replace satisfying a
+  requirement, commit-refs, orphan script descriptions and aliases, empty
+  autoload prefixes, a duplicate JSON key with its line). Each sentence is
+  Composer's, word for word.
+  The exit codes are Composer's three-bucket rule, including the part that is
+  not obvious: a fault the LAX schema refuses ends the command at **1** with a
+  thrown exception and no report at all, because `ValidateCommand` builds the
+  validator's lists and only then constructs the Composer instance that throws.
+  Only three faults are publish errors — a missing `name`, a missing
+  `description`, an unknown top-level key — and they exit 2.
+  New: `src/spdx.zig` and a generated `src/spdx_data.zig` (727 SPDX
+  identifiers, 32 deprecated, plus the exceptions), so a licence EXPRESSION like
+  `(MIT OR Apache-2.0)` or `GPL-3.0-only WITH Classpath-exception-2.0` validates
+  as one.
+  Pinned by the new `test/parity/validate/` suite, 78 rows, each comparing the
+  exit status and the set of problem sentences. Nine of them are negative
+  controls that must draw no sentence at all. With the checks taken back out,
+  58 rows fail.
+
+- **`COMPOSER_DISABLE_NETWORK` — offline mode.** Every request is refused rather
+  than made, and the refusal says so: `update`, `install`, `audit`, `search`, the
+  `vcs` drivers and the dist downloader each name the variable instead of
+  reporting that something could not be reached. A machine that was told not to
+  use the network should not send its operator to look at DNS.
+  Offline mode stops REQUESTS, not work: both tools resolve, lock and install
+  from a warm cache with it set. The two halves of that are separate caches and
+  separate rows — `update --no-install` leaves the metadata warm and the dist
+  cold, which is exactly the state that then fails an `install`.
+  The truthiness rule is PHP's `(bool)` cast of a string, because that is what
+  Composer's call site is, and it is worth stating plainly: only `""` and the
+  single character `"0"` are false, so **`COMPOSER_DISABLE_NETWORK=false` turns
+  offline mode ON**, as do `no`, `off`, `00` and a single space. Measured on
+  eleven spellings against Composer 2.11.4.
+  `prime` is honoured too — the one value that still permits a git mirror sync,
+  and only there, measured against a local `git daemon` rather than read off the
+  condition.
+  Pinned by the new `test/parity/offline/` suite, 21 rows, whose fixture
+  repository stays up throughout so that a refusal cannot be a reachability
+  failure. With the feature taken back out, 14 rows fail.
+
 - **Every flag Composer documents is now accepted and honoured.** A sweep of all
   247 non-global flags across 23 commands, run against Composer 2.11.4 and
   re-measured after each change, went from 171 working to 247. The ones that
@@ -228,6 +280,85 @@ because that is the change that matters to a consumer.
   and exits 2 on what remains.
 
 ### Fixed
+
+- **`validate --strict` failed a project with no lock, where Composer passes.**
+  ppkg counted its own "no composer.lock — installs will not be reproducible"
+  line as a warning, and `--strict` turns a warning into exit 1. It is a NOTE
+  now: printed, and counted in neither bucket. The same rule is applied to the
+  autoload-path findings, which Composer's validator — never touching the
+  filesystem — does not have at all. A finding that moves the exit code where
+  Composer leaves it alone makes every parity claim about the command false.
+  This was a declared divergence in `test/parity/readonly/RECORDED.txt`; it now
+  reads `ok`.
+
+- **`ppkg validate composer.json` refused the file argument Composer takes.**
+  Composer's `[<file>]` names the manifest to check; ppkg exited 2 with "takes a
+  project directory, not a file". It takes the argument now, and reads the
+  project root from that file's directory as `Factory::create` does, so the lock
+  and `vendor/` beside the named file are the ones checked. A DIRECTORY is still
+  accepted there, which Composer does not accept. The second declared divergence
+  of `readonly/RECORDED.txt`, also now `ok`.
+
+- **A manifest with a repeated key was refused outright.** Zig's JSON parser
+  rejects a duplicate field by default; PHP's `json_decode` keeps the LAST one,
+  and Composer validates and acts on the manifest it got. `manifest.parse` and
+  `contenthash.of` now read such a file the way PHP does, so the repetition
+  changes one command's output — `validate` reports `Key require is a duplicate
+  in ./composer.json at line 6`, as a warning — instead of making every command
+  refuse the project.
+
+- **A failed `audit` printed a Zig declaration at the operator.** `The advisory
+  source https://repo.packagist.org could not be read (NetworkDisabled)` — all
+  five call sites passed `@errorName(e)`, so the one message a refused audit
+  prints named the branch of the enum rather than the thing to go and fix. The
+  sentences already existed in `filterReadReason`; the reporter takes the error
+  now and uses them.
+
+- **A resolve served from a stale cache said nothing.** When a repository could
+  not be re-read, this fell back to the cached copy — correctly, and silently.
+  Composer says so in as many words (`"<url> could not be fully loaded (<reason>),
+  package information was loaded from the local cache and may be out of date"`),
+  and the silence made the most consequential thing a resolve can do invisible: a
+  lock written from last week's metadata was indistinguishable, in the output,
+  from one written from today's. It now warns, and names offline mode as the
+  cause when that is the cause. A FLAG and not a count, deliberately — one
+  document is read more than once per run, so the first cut said "2 metadata
+  documents" for a project with exactly one.
+- **A refused request could be cached as an absence.** Both the metadata reader
+  and the `vcs` driver's `composer.json`-at-a-sha cache record "there is no such
+  document" as an empty file with the same lifetime as a hit. On any transport
+  failure that is already guarded in the metadata reader, which records a miss
+  only for an authoritative 404 — but the `vcs` driver wrote the marker for ANY
+  failure, so a run that could not reach `raw.githubusercontent.com` taught the
+  cache that a commit has no manifest, and the next run believed it. Neither
+  records anything now for a request that was refused rather than answered.
+- **`diagnose --offline` left the screen looking as though packagist had been
+  reached and found healthy.** The check was omitted outright rather than
+  reported as skipped. Composer prints the line — `Checking http connectivity to
+  packagist: SKIP Network is disabled by COMPOSER_DISABLE_NETWORK.` — and counts
+  it as neither a pass nor a failure; so does this now, under both `--offline`
+  and the variable.
+
+- **A `path` package with no `version` of its own was given the wrong one in five
+  of nine git shapes**, which means a different `composer.lock` — and then a
+  different `vendor/` — than Composer writes from identical inputs. The guess was
+  reading the refs for a branch that points at HEAD's commit, where Composer
+  reads the current-branch MARKER in `.git/HEAD`; it was taking `basename` of the
+  ref, so `feature/x` locked as `dev-x`; and it never looked for a tag, which
+  Composer prefers while HEAD is detached. All four git answers now match
+  Composer's on all nine shapes: `dev-<full branch name>` while a branch is
+  checked out, the tag verbatim when detached on one, `dev-<sha>` when detached
+  on none, `dev-main` with no git at all.
+  The shape that found it is the one every submodule of the hkm kernel is in — a
+  detached HEAD on an ANNOTATED tag whose objects have been packed, where
+  `refs/tags/<tag>` names the tag object rather than the commit and no `^{}` peel
+  line exists. The kernel's committed lock holds `0.1.4` for `phpshots/bind-it`;
+  this tool derived `dev-master`, so that lock could not be regenerated by ppkg
+  alone. Tag lookup now reads loose `refs/tags/**` recursively, then `packed-refs`
+  with its peel lines, and falls back to `git describe --exact-match --tags` only
+  when neither file answers. Pinned by the new `test/parity/path-version/` suite,
+  nine shapes side by side with real Composer; with the fix taken back out, five
+  rows fail.
 
 - **`list`, `about` and the bare screen no longer drop what follows them.**
   `ppkg list --no-such-flag` exited 0: the branch printed its screen and never

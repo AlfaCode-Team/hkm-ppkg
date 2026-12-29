@@ -1,0 +1,78 @@
+clean                                    ok  exit=0  0 sentence(s)
+no-license                               ok  exit=0  1 sentence(s)
+license-empty-string                     ok  exit=0  2 sentence(s)
+license-empty-array                      ok  exit=0  1 sentence(s)
+license-proprietary                      ok  exit=0  0 sentence(s)
+license-deprecated-gpl                   ok  exit=0  1 sentence(s)
+license-deprecated-lgpl                  ok  exit=0  1 sentence(s)
+license-deprecated-plus                  ok  exit=0  1 sentence(s)
+license-deprecated-other                 ok  exit=0  1 sentence(s)
+license-unknown                          ok  exit=0  1 sentence(s)
+license-array                            ok  exit=0  1 sentence(s)
+license-expression                       ok  exit=0  0 sentence(s)
+license-expression-bad                   ok  exit=0  1 sentence(s)
+license-with-exception                   ok  exit=0  0 sentence(s)
+license-spaces                           ok  exit=0  1 sentence(s)
+license-old-release                      ok  exit=0  0 sentence(s)
+version-present                          ok  exit=0  1 sentence(s)
+type-composer-installer                  ok  exit=0  1 sentence(s)
+require-overlap                          ok  exit=0  1 sentence(s)
+require-overlap-2                        ok  exit=0  1 sentence(s)
+provide-overlap                          ok  exit=0  1 sentence(s)
+replace-overlap                          ok  exit=0  1 sentence(s)
+commit-ref                               ok  exit=0  1 sentence(s)
+scripts-desc-orphan                      ok  exit=0  1 sentence(s)
+scripts-desc-present                     ok  exit=0  0 sentence(s)
+scripts-alias-orphan                     ok  exit=0  1 sentence(s)
+psr0-empty                               ok  exit=0  1 sentence(s)
+psr4-empty                               ok  exit=0  1 sentence(s)
+no-name                                  ok  exit=2  1 sentence(s)
+no-description                           ok  exit=2  1 sentence(s)
+no-name-no-description                   ok  exit=2  2 sentence(s)
+unknown-top-key                          ok  exit=2  1 sentence(s)
+psr4-no-separator                        ok  exit=2  1 sentence(s)
+autoload-unknown-type                    ok  exit=2  1 sentence(s)
+conflict-replaced                        ok  exit=2  1 sentence(s)
+target-dir-psr4                          ok  exit=2  1 sentence(s)
+bin-dotdot                               ok  exit=2  1 sentence(s)
+bin-dotdot-string                        ok  exit=2  1 sentence(s)
+bin-clean                                ok  exit=0  0 sentence(s)
+constraint-caret                         ok  exit=0  0 sentence(s)
+constraint-tilde                         ok  exit=0  0 sentence(s)
+unbound-constraint                       ok  exit=0  1 sentence(s)
+unbound-star                             ok  exit=0  1 sentence(s)
+unbound-platform                         ok  exit=0  0 sentence(s)
+unbound-in-require-dev                   ok  exit=0  0 sentence(s)
+exact-constraint                         ok  exit=0  1 sentence(s)
+exact-constraint-eq                      ok  exit=0  1 sentence(s)
+exact-constraint-zero                    ok  exit=0  0 sentence(s)
+exact-constraint-dev                     ok  exit=0  0 sentence(s)
+impossible-constraint                    ok  exit=0  1 sentence(s)
+self-version                             ok  exit=0  1 sentence(s)
+branch-alias-bad                         ok  exit=0  1 sentence(s)
+branch-alias-good                        ok  exit=0  0 sentence(s)
+suggest-ok                               ok  exit=0  0 sentence(s)
+name-uppercase                           ok  refused 1, both name 'name'
+name-no-slash                            ok  refused 1, both name 'name'
+type-uppercase                           ok  refused 1, both name 'type'
+bad-constraint                           ok  refused 1, both name 'psr/log'
+constraint-not-string                    ok  refused 1 (exit status only)
+bad-link-key                             ok  refused 1, both name 'require'
+link-key-uppercase                       ok  refused 1, both name 'require'
+self-require                             ok  refused 1, both name 'acme/app'
+bad-min-stability                        ok  refused 1, both name 'minimum-stability'
+suggest-not-string                       ok  refused 1, both name 'suggest'
+homepage-bad                             ok  refused 1, both name 'homepage'
+author-bad-email                         ok  refused 1, both name 'email'
+author-unknown-key                       ok  refused 1, both name 'authors'
+support-bad-email                        ok  refused 1, both name 'support.email'
+support-bad-url                          ok  refused 1, both name 'support.issues'
+funding-bad-url                          ok  refused 1, both name 'url'
+keywords-not-string                      ok  refused 1, both name 'keywords'
+description-not-string                   ok  refused 1, both name 'description'
+type-not-string                          ok  refused 1, both name 'type'
+prefer-stable-not-bool                   ok  refused 1, both name 'prefer-stable'
+duplicate-key                            ok  exit=0  1 sentence(s)
+duplicate-key-nested                     ok  exit=0  1 sentence(s)
+repeated-across-objects                  ok  exit=0  1 sentence(s)
+not-json                                 ok  refused 1, both name 'composer.json'

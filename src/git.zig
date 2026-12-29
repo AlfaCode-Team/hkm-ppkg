@@ -42,6 +42,7 @@
 const std = @import("std");
 const util = @import("util.zig");
 const auth = @import("auth.zig");
+const fetch = @import("fetch.zig");
 
 const Io = std.Io;
 const Dir = std.Io.Dir;
@@ -60,6 +61,11 @@ pub const Error = error{
     /// for that host — so "private" and "does not exist" are the same answer.
     /// GitHub deliberately replies this way; see `failureFor`.
     NotFoundUnauthenticated,
+    /// No mirror on disk and `COMPOSER_DISABLE_NETWORK` is set, so the clone
+    /// was not attempted. Composer's wording for the same state is "The
+    /// required git reference for <name> is not in cache and network is
+    /// disabled, aborting".
+    NetworkDisabled,
 };
 
 /// How long a mirror is trusted before it is re-fetched, in seconds.
@@ -185,9 +191,27 @@ pub fn mirror(
     const path = try mirrorPath(allocator, cache_dir, url);
     const remote = credentials.gitUrl(allocator, url) orelse url;
 
+    // `Git::syncMirror`'s gate, and it is NARROWER than offline mode: the one
+    // value `prime` still lets a mirror sync, which is how a cache is primed on
+    // a machine that has git but is meant to make no HTTP request. Composer
+    // writes the test out long-hand for the same reason:
+    //
+    //     if ((bool) getEnv('COMPOSER_DISABLE_NETWORK')
+    //         && getEnv('COMPOSER_DISABLE_NETWORK') !== 'prime')
+    const offline = fetch.network_disabled and !fetch.allow_git_mirror;
+
     const head = try std.fs.path.join(allocator, &.{ path, "HEAD" });
     if (util.fileExists(io, head)) {
         if (!refresh and fresh(io, head)) return path;
+
+        // A mirror that is on disk but stale is used AS IT IS rather than
+        // re-fetched. Returning here instead of letting the `remote update`
+        // below fail is not only tidier: `git remote update` against an
+        // unreachable host blocks for the connect timeout, once per
+        // repository, which on a project with a dozen `vcs` entries is the
+        // difference between an offline resolve that takes a second and one
+        // that looks hung.
+        if (offline) return path;
 
         // `remote update` rather than `fetch`, so that deleted upstream refs
         // disappear here too. A tag that was force-moved is the case that
@@ -204,6 +228,12 @@ pub fn mirror(
         touch(io, head);
         return path;
     }
+
+    // Nothing mirrored, and nothing is allowed to be fetched. Refused here, as
+    // its own error: the caller's message has to say the network is off rather
+    // than that the clone failed, or the reader goes looking for a git problem
+    // that does not exist.
+    if (offline) return Error.NetworkDisabled;
 
     if (util.parentOf(path)) |parent| Dir.cwd().createDirPath(io, parent) catch {};
     Dir.cwd().deleteTree(io, path) catch {};

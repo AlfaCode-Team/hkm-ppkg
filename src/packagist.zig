@@ -43,6 +43,15 @@ pub const Error = error{
     /// `exclude`, or an `available-packages` list that does not contain it.
     /// Again not "no such version": the repository was deliberately not asked.
     NotInRepository,
+    /// The repository was not asked because `COMPOSER_DISABLE_NETWORK` is set,
+    /// and nothing is cached for it.
+    ///
+    /// A narrower `RepositoryUnavailable`, and worth the extra variant for the
+    /// message alone: "could not be reached" sends an operator to look at DNS
+    /// and firewalls over a variable they set themselves. It behaves exactly
+    /// like `RepositoryUnavailable` everywhere a decision is made — the search
+    /// STOPS here rather than letting another repository answer for this name.
+    NetworkDisabled,
 };
 
 /// One candidate version of a package, fully expanded.
@@ -467,13 +476,17 @@ fn rootBody(
     else
         try std.fmt.allocPrint(allocator, "{s}/packages.json", .{base});
 
-    const body = fetch.download(allocator, io, url) catch {
+    const body = fetch.download(allocator, io, url) catch |err| {
         // Yesterday's copy of the layout is still the right layout. A MISS is
         // never recorded for this file: an empty root document would mean "this
         // repository serves nothing", which is the wrong answer for an hour.
         if (Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024 * 1024)) catch null) |stale| {
-            if (stale.len > 0) return stale;
+            if (stale.len > 0) {
+                served_stale.store(true, .monotonic);
+                return stale;
+            }
         }
+        if (err == fetch.Error.NetworkDisabled) return Error.NetworkDisabled;
         return Error.RepositoryUnavailable;
     };
 
@@ -672,7 +685,7 @@ fn collectInto(
         // The repository itself could not be asked. Propagate: the caller has
         // to stop the search for this name rather than let a lower-priority
         // repository answer it.
-        Error.RepositoryUnavailable => return err,
+        Error.RepositoryUnavailable, Error.NetworkDisabled => return err,
         // Anything else means this document is not there. For `~dev.json` that
         // is the ordinary case — most packages publish no dev branches — and
         // for the tagged document it means the repository was asked and has no
@@ -802,8 +815,19 @@ fn metadataBody(
         // resolution against yesterday's metadata is far more useful than a
         // failure.
         if (Dir.cwd().readFileAlloc(io, path, allocator, .limited(32 * 1024 * 1024)) catch null) |stale| {
-            if (stale.len > 0) return stale;
+            if (stale.len > 0) {
+                served_stale.store(true, .monotonic);
+                return stale;
+            }
         }
+
+        // Offline mode, with nothing cached. Before the `NotFound` branch
+        // below, and that order is the whole point: a refused request must
+        // NEVER be recorded as an absence. The miss is written as an empty
+        // file under the same TTL, so one refusal would answer "no such
+        // package" for the next hour of runs — including runs made with the
+        // network back on.
+        if (err == fetch.Error.NetworkDisabled) return Error.NetworkDisabled;
 
         // Nothing cached, and the repository did not say "no such document" —
         // it said nothing we can interpret. FAIL CLOSED: report that this
@@ -844,6 +868,27 @@ fn flatten(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
     };
     return out;
 }
+
+/// Did this process serve any metadata from a STALE cached copy?
+///
+/// Composer says when it does — `"<url> could not be fully loaded (<reason>),
+/// package information was loaded from the local cache and may be out of
+/// date"` — and this did not, which made the most consequential thing a
+/// resolve can do silent: a lock written from last week's metadata is
+/// indistinguishable, in the output, from one written from today's. A flag
+/// rather than a message here because this module prints nothing; `resolve`
+/// reports it.
+///
+/// A FLAG and not a count, deliberately. One document is read more than once
+/// per run — the warm pass fetches it and the solver reads it again — so a
+/// counter said "2 metadata documents" for a project with exactly one, which
+/// is a false sentence in the place where the output is meant to be trusted.
+/// Counting distinct documents would need a shared set behind a mutex, for a
+/// number that changes nothing the reader does.
+///
+/// Atomic because `prefetch` fetches metadata on a worker pool, so the stale
+/// branch is reached from several threads at once.
+pub var served_stale: std.atomic.Value(bool) = .init(false);
 
 fn fresh(io: Io, path: []const u8, ttl_seconds: i64) bool {
     if (ttl_seconds <= 0) return false;

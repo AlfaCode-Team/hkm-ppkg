@@ -155,11 +155,15 @@ printf '{"name":"acme/app","license":"MIT","type":"project","require":{}}\n' > "
 rm -f "$d/composer.lock"
 validate_matrix "no description" "$d"
 
+# A project with no lock at all. ppkg says so, but as a NOTE rather than a
+# warning: Composer says nothing here, and counting it would fail `--strict` on
+# a project Composer passes. This row was a declared divergence until
+# 2026-12-28.
 d=$(scenario nolock)
 rm -f "$d/composer.lock"
 ( cd "$d" && composer validate --strict >/dev/null 2>&1 ); c_rc=$?
 ( cd "$d" && "$ppkg" validate --strict >/dev/null 2>&1 ); p_rc=$?
-row "validate --strict with no lock" 0 1 "$c_rc" "$p_rc"
+check "validate --strict with no lock" "$c_rc" "$p_rc"
 
 d=$(scenario missing)
 rm -f "$d/composer.json"
@@ -167,10 +171,19 @@ rm -f "$d/composer.json"
 ( cd "$d" && "$ppkg" validate >/dev/null 2>&1 ); p_rc=$?
 check "validate: no manifest" "$c_rc" "$p_rc"
 
+# Composer's `[<file>]` argument. ppkg takes it too, and also takes a
+# DIRECTORY there, which Composer does not. A declared divergence until
+# 2026-12-28, when it was a refusal.
 d=$(scenario fileargs)
 ( cd "$d" && composer validate composer.json >/dev/null 2>&1 ); c_rc=$?
 ( cd "$d" && "$ppkg" validate composer.json >/dev/null 2>&1 ); p_rc=$?
-row "validate composer.json (a file argument)" 0 2 "$c_rc" "$p_rc"
+check "validate composer.json (a file argument)" "$c_rc" "$p_rc"
+
+# The same manifest named through a path, so that the project root is taken
+# from the file's directory and not from the working directory.
+( cd "$d/.." && composer validate "$(basename "$d")/composer.json" >/dev/null 2>&1 ); c_rc=$?
+( cd "$d/.." && "$ppkg" validate "$(basename "$d")/composer.json" >/dev/null 2>&1 ); p_rc=$?
+check "validate <dir>/composer.json (a path argument)" "$c_rc" "$p_rc"
 
 # ── --locked and --no-dev ─────────────────────────────────────────────────────
 d=$(scenario locked)

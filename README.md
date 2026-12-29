@@ -210,10 +210,55 @@ property a package manager can be shipped with:
   shares the project's git HEAD, the branch of the repository the package
   merely SITS IN when it has none of its own, and `dev-main` when there is no
   git at all. Eight shapes in `test/parity/path-options/`, each tool writing
-  its own lock and then installing it. `dist.reference` is
+  its own lock and then installing it. The GUESS itself — what `VersionGuesser`
+  makes of a git checkout — is nine more shapes in `test/parity/path-version/`:
+  `dev-<full branch name>` while a branch is checked out (the whole ref, so
+  `feature/x` is `dev-feature/x`), the tag verbatim when HEAD is detached on
+  one, `dev-<sha>` when it is detached on none, and `dev-main` with no git.
+  That suite exists because five of its nine disagreed: the detached cases are
+  the ones every git submodule is in, and the kernel's own
+  `phpshots/bind-it 0.1.4` is an annotated tag whose objects are packed, which
+  made that project's committed lock impossible for this tool to reproduce.
+  `dist.reference` is
   `sha1($json . serialize($options))`, so every option key is in it whether the
   installer reads that key or not — which is why PHP's `serialize()` had to be
   reproduced, numeric-string array keys included.
+
+- **Offline mode means the same thing.** `COMPOSER_DISABLE_NETWORK` refuses
+  every request rather than making it, and — exactly as in Composer — that
+  stops requests, not work: a resolve whose metadata is cached still writes a
+  lock and an install whose archives are cached still builds `vendor/`.
+  Twenty-one rows in `test/parity/offline/`, whose fixture repository stays up
+  for all of them, so a refusal there cannot be a reachability failure. Eleven
+  are the truthiness table, because Composer's call site is `(bool)
+  Platform::getEnv(...)` and not the `getBoolEnv()` beside it: `""` and the
+  single character `"0"` are the only false values, so
+  **`COMPOSER_DISABLE_NETWORK=false` turns offline mode ON**, as do `no`,
+  `off`, `00` and a single space. `prime` is honoured as the one value that
+  still permits a git mirror sync, measured against a local `git daemon`
+  rather than read off the condition.
+
+- **`validate` reports what `composer validate` reports, sentence for
+  sentence.** Not a subset of it: the SPDX licence checks (including expressions
+  such as `(MIT OR Apache-2.0)`, and all three forms of Composer's deprecation
+  advice), the schema's type, pattern, enumeration, URL and email checks, the
+  link checks, `ValidatingArrayLoader`'s errors and its unbound- and
+  exact-constraint warnings, and `ConfigValidator`'s own set down to a duplicate
+  JSON key and the line it is on. Seventy-eight rows in
+  `test/parity/validate/`, each comparing the exit status and the SET of problem
+  sentences, nine of them negative controls that must report nothing.
+  Two things are worth knowing about the exit codes, because neither is in the
+  documentation: a fault the lax schema refuses — a bad `homepage`, a
+  non-string `description`, an unparseable constraint — ends `composer validate`
+  at **1** with a thrown exception and no report at all, and only three faults
+  are publish errors (a missing `name`, a missing `description`, an unknown
+  top-level key). ppkg answers both the same way.
+  Two deliberate differences: ppkg's URL and email checks are approximations
+  that can accept what Composer refuses and never the reverse, so they cannot
+  refuse a manifest Composer accepts; and findings Composer does not have at all
+  — a psr-4 prefix pointing nowhere, an `autoload.files` entry that is missing,
+  a project with no lock — are printed as NOTES and counted in neither bucket,
+  so they never move the exit code.
 
 - **`extra.installer-paths` places packages exactly where Composer's
   `composer/installers` places them.** Same tree under `web/app/`, same

@@ -1,4 +1,4 @@
-Recorded side-by-side: composer 2.11.4 vs ppkg, 2026-12-24.
+Recorded side-by-side: composer 2.11.4 vs ppkg, 2026-12-29.
 Regenerate with ./run.sh --record.
 
 The fixture is built by Composer (path repositories), and both tools read that tree.
@@ -33,9 +33,10 @@ validate no description [--no-check-lock]      ok
 validate no description [--check-lock --strict] ok
 validate no description [--no-check-lock --strict] ok
 validate no description [--no-check-publish]   ok
-validate --strict with no lock                 diverges as recorded: composer=0 ppkg=1
+validate --strict with no lock                 ok
 validate: no manifest                          ok
-validate composer.json (a file argument)       diverges as recorded: composer=0 ppkg=2
+validate composer.json (a file argument)       ok
+validate <dir>/composer.json (a path argument) ok
 show --locked: package names                   ok
 show --locked --no-dev: package names          ok
 show --no-dev (installed): package names       ok
