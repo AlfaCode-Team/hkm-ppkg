@@ -281,6 +281,110 @@ because that is the change that matters to a consumer.
 
 ### Fixed
 
+- **`install` left a package whose installed version differed from the lock's.**
+  It judged "already current" from its own record in the cache
+  (`src/stamps.zig`) and never opened `vendor/composer/installed.json` — the
+  file Composer compares a lock against, and the only one it consults
+  (`Transaction::calculateOperations`, 2.11.4). The two records can disagree,
+  and in an ordinary two-tool project they do: ppkg installs a lock, a
+  `composer install` of an older lock then puts the earlier version back, and
+  the newer lock returns. ppkg reported `already current`, placed nothing, and
+  then rewrote `installed.json` from the lock — so the metadata named a version
+  the files on disk were not, and `audit`, which reads the tree rather than the
+  lock, went on reporting the advisories the lock had already fixed. Reported
+  against a kernel whose `vendor/` held symfony/mime v8.1.10 under a lock naming
+  v8.1.15, 2026-12-29.
+  A package is reused now only when `installed.json` agrees with the lock on
+  Composer's own four clauses — version, dist reference, source reference, and
+  the abandoned/replacement pair, any one of which is an `UpdateOperation` for
+  Composer — **and** the stamp table still holds the reference. The version is
+  compared the way `ArrayLoader` loads it, normalised: a lock Composer writes
+  for an inline `package` entry carries no `version_normalized` and the
+  `installed.json` written from it adds one, so comparing the strings as found
+  makes `1.1.0` differ from `1.1.0.0` and re-places every package on every run.
+  The reader is new — `src/localrepo.zig`, exposed as `ppkg.localrepo` — because
+  `status` had the same blind spot and now shares it.
+  Twenty-four rows in `test/parity/install-lock/`, over a state the two tools
+  build themselves with nothing hand-edited; four of them fail with the
+  `installed.json` clause taken back out, and two others fail if the check is
+  short-circuited the other way.
+
+- **`install --dry-run` closed with `vendor/ is up to date` over a tree it had
+  not touched.** The line was printed on every successful run, so a dry run
+  forecasting 102 packages to install signed off with the opposite of what it
+  had just said, and the counts above it were in the past tense as well
+  (`installed 102`). A dry run now counts in the future (`would install`) and
+  closes with `N package(s) would be installed. Nothing was written.`, or
+  `Nothing to install: vendor/ already matches the lock.` when there is nothing
+  to do. A real install is unchanged. MEASURED against Composer 2.11.4, which
+  prints its operation counts or `Nothing to install, update or remove` and
+  leaves no `vendor/` behind either way.
+  `--download-only` reports the cache instead — `archives N (in the cache;
+  nothing installed)` and `N archive(s) in the cache. Nothing was installed and
+  vendor/ was not changed.` — because the cache is the whole product of that
+  run, and `installed 0` is true and reads as a failure.
+
+- **`install --download-only` unpacked every package into `vendor/`.** It ran
+  the placement loop and stopped after it, leaving a tree with packages in it
+  that no `installed.json` described, no autoloader could load and nothing had
+  recorded — so the next install redid all of it. `ppkg help install` has
+  described the flag as "fill the cache and stop; write no vendor tree" the
+  whole time, which is what it does now. Composer downloads every
+  operation's package and then returns *before* executing a single install or
+  update (`InstallationManager::downloadAndExecuteBatch`, and `execute()`
+  returns before `$repo->write()`, with `dumpAutoloader` already cleared in
+  `Installer::run`); measured on a fresh tree, it leaves no package directory,
+  no `vendor/autoload.php` and no `installed.json`. ppkg stops at the same
+  point now — after the prefetch, with the cache warm and nothing placed.
+  Two things came with it. **`post-install-cmd` runs**: `--download-only` does
+  not clear `runScripts`, only `--dry-run` does, so Composer dispatches both
+  halves of the pair — ppkg fired the pre hook and skipped the post one, which
+  breaks the build stage the flag exists for. And **a failed download fails
+  again**: the prefetch swallows one on purpose because the placement pass
+  reports it by name, and `--download-only` no longer reaches that pass, so
+  without a guard a dead network would have printed the cache line and exited 0.
+  `prefetchAll` stats each archive against the new `fetch.cachedPath` once the
+  workers finish and returns the packages still missing; the run names them and
+  exits 1.
+  `--dry-run` wins when both flags are given, which is Composer's precedence —
+  a dry run clears `executeOperations`, so the download-only path is never
+  reached and the pair prints an ordinary dry run's `Package operations: 1
+  install` and `- Installing …`, measured. The first cut of this change had the
+  precedence the other way in both the installer and the report, and reported
+  `Nothing to install` over a `vendor/` that needed all 107 packages; it was
+  found by running the two flags together on a real tree.
+  Twenty rows in `test/parity/install-lock/`, over a dist served by a
+  local `php -S` so the cache has something to warm — including the one that
+  keeps the rest honest: with the server then stopped, a plain `install` must
+  still build a complete tree from the cache alone. With the stop moved back
+  after the placement loop 4 rows fail; with the missing-archive guard removed,
+  2; with the two flags' precedence reversed, 2; and with `--download-only` made
+  a no-op entirely, 8.
+
+- **`ppkg status` reported a stale tree as green.** It read ppkg's cache-side
+  stamp table and nothing else, and a package with no stamp — one any
+  `composer install` placed, or any tree whose cache has been cleared — was
+  counted as "not checked" and then included in the `N package(s) match the
+  lock` headline, which made the headline a count of packages it had NOT
+  checked. MEASURED on a tree holding acme/lib 1.0.0 under a lock naming 1.1.0:
+  `✓ 1 package(s) match the lock`, exit 0. It reads
+  `vendor/composer/installed.json` as well now, reports the drift as
+  `installed as 1.0.0, lock says 1.1.0`, exits 1, and counts only the packages
+  something could actually speak for — the rest are named and reported as
+  `N not checked`. Path repositories are excluded explicitly rather than by
+  having no stamp: a symlink into the user's own source tree is modified by
+  design and its metadata says nothing about its contents.
+  The line names whichever thing actually moved. A branch constraint keeps one
+  version string across every commit on it, so a package at `8.1.x-dev` under a
+  lock naming `8.1.x-dev` and a different commit used to be reported as
+  `installed as 8.1.x-dev, lock says 8.1.x-dev` — a real drift described by a
+  line that repeated itself. It now reads
+  `8.1.x-dev installed at 77aaed12, lock says 89ea0aac`. Measured on this
+  repository's own tree, where symfony/cache is in exactly that state.
+  This is not `composer status`, which asks whether a source-installed package
+  has local modifications and answers `No local changes` on that same tree
+  (measured). Both answers are now pinned as rows.
+
 - **`validate --strict` failed a project with no lock, where Composer passes.**
   ppkg counted its own "no composer.lock — installs will not be reproducible"
   line as a warning, and `--strict` turns a warning into exit 1. It is a NOTE

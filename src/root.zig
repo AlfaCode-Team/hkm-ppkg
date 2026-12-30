@@ -140,6 +140,8 @@ pub const archive = @import("archive.zig");
 pub const install = @import("install.zig");
 /// What each installed directory holds — kept in the cache, not in vendor/.
 pub const stamps = @import("stamps.zig");
+/// What `vendor/composer/installed.json` says the tree holds.
+pub const localrepo = @import("localrepo.zig");
 /// `vendor/bin/*` launcher proxies.
 pub const bin = @import("bin.zig");
 /// Composer's loader — generated, with its MIT source embedded.

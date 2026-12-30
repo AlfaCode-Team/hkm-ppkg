@@ -1,0 +1,34 @@
+{
+    "name": "probe/stale",
+    "version": "1.0.0",
+    "description": "a second project for the rows where the TREE, not the lock, is behind — a zip dist, because a path package is a symlink and is never judged current",
+    "repositories": [
+        { "packagist.org": false },
+        {
+            "type": "package",
+            "package": [
+                {
+                    "name": "probe/moving",
+                    "version": "1.0.0",
+                    "dist": {
+                        "type": "zip",
+                        "url": "file://__DISTS__/moving-1.0.0.zip",
+                        "reference": "aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000"
+                    }
+                },
+                {
+                    "name": "probe/moving",
+                    "version": "1.1.0",
+                    "dist": {
+                        "type": "zip",
+                        "url": "file://__DISTS__/moving-1.1.0.zip",
+                        "reference": "bbbb1111bbbb1111bbbb1111bbbb1111bbbb1111"
+                    }
+                }
+            ]
+        }
+    ],
+    "require": {
+        "probe/moving": "__REQ__"
+    }
+}

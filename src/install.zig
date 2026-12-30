@@ -28,6 +28,7 @@ const platformcheck = @import("platformcheck.zig");
 const platform = @import("platform.zig");
 const settings = @import("settings.zig");
 const stamps = @import("stamps.zig");
+const localrepo = @import("localrepo.zig");
 const scripts_mod = @import("scripts.zig");
 const lockwrite = @import("lockwrite.zig");
 const resolve_mod = @import("resolve.zig");
@@ -146,6 +147,11 @@ pub const Summary = struct {
     reused: usize = 0,
     cached: usize = 0,
     downloaded_bytes: usize = 0,
+    /// Dist archives this lock needs in the cache, as the prefetch counted
+    /// them. Reported by `--download-only`, whose whole product is the cache.
+    archives: usize = 0,
+    /// Of those, the ones still not cached when the prefetch finished.
+    missing: []const []const u8 = &.{},
     failed: usize = 0,
     binaries: usize = 0,
     /// Archives downloaded with no checksum in the lock to check them against.
@@ -285,11 +291,71 @@ pub fn run(
     // into a package directory to answer this.
     const table = stamps.read(allocator, io, cache_dir, vendor_dir);
 
+    // And what the TREE's own record says it holds. Composer compares the lock
+    // against this file and nothing else; read here, before the first package
+    // is placed, because the run rewrites it at the end.
+    const local = localrepo.read(allocator, io, vendor_dir);
+
     // Warm the cache concurrently before touching the filesystem. Placement
     // below then finds every archive already local and runs at disk speed.
     if (!opts.dry_run) {
-        summary.downloaded_bytes = try prefetchAll(allocator, io, env, cache_dir, packages);
+        const got = try prefetchAll(allocator, io, env, cache_dir, packages);
+        summary.downloaded_bytes = got.bytes;
+        summary.archives = got.archives;
+        summary.missing = got.missing;
         summary.unverified = fetch.last_unverified;
+    }
+
+    // `--download-only` stops HERE, with every archive in the cache and nothing
+    // placed. It used to stop after the placement loop, which unpacked every
+    // package into `vendor/` and then returned before the launchers, the
+    // metadata and the autoloader — a tree with packages in it that no
+    // `installed.json` described and no autoloader could load, and one the next
+    // install had to redo because nothing had recorded it.
+    //
+    // Composer stops in the same place, and the code says so exactly:
+    // `InstallationManager::downloadAndExecuteBatch` calls `$installer->download`
+    // for every operation, waits on the promises, and then
+    // `if ($downloadOnly) { $this->runCleanup(...); return; }` — before any
+    // install or update is executed; `execute()` returns before `$repo->write()`
+    // and `Installer::run` has already set `dumpAutoloader = false` (2.11.4).
+    // MEASURED on a fresh tree: no package directory, no `vendor/autoload.php`,
+    // no `installed.json`, one archive in the cache, exit 0.
+    //
+    // `post-install-cmd` still runs. `--download-only` does not clear
+    // `runScripts` — only `--dry-run` does — so Composer dispatches both halves
+    // of the pair, measured. This used to skip it, which made a build stage that
+    // warms a layer fire its pre-hook and never its post-hook.
+    //
+    // `--dry-run` wins when both are given: it sets `executeOperations = false`
+    // in Composer, so `InstallationManager::execute` is never reached and the
+    // flag has nothing to act on — measured, `install --dry-run --download-only`
+    // prints an ordinary dry run's `Package operations: 1 install` and
+    // `- Installing …` (not `- Downloading …`), exit 0, nothing written. Without
+    // this guard the stop below fires first and the run reports nothing to
+    // install, which is a forecast of zero over a tree that needs everything.
+    if (opts.download_only and !opts.dry_run) {
+        if (summary.missing.len > 0) {
+            prompt.blank();
+            prompt.err(try std.fmt.allocPrint(
+                allocator,
+                "{d} of {d} archive(s) could not be downloaded, so the cache is not warm for this lock.",
+                .{ summary.missing.len, summary.archives },
+            ));
+            for (summary.missing) |name| prompt.muted(try std.fmt.allocPrint(allocator, "    {s}", .{name}));
+            summary.exit_code = 1;
+            return summary;
+        }
+        const post = try scripts_mod.run(
+            allocator,
+            io,
+            env,
+            lay,
+            if (opts.update) .post_update_cmd else .post_install_cmd,
+            opts.scripts,
+        );
+        if (summary.exit_code == 0) summary.exit_code = post;
+        return summary;
     }
 
     for (packages, 0..) |pkg, index| {
@@ -306,7 +372,7 @@ pub fn run(
             ));
         }
 
-        switch (place(allocator, io, env, root_dir, vendor_dir, cache_dir, pkg, dest, opts, table, &summary)) {
+        switch (place(allocator, io, env, root_dir, vendor_dir, cache_dir, pkg, dest, opts, table, local, &summary)) {
             .installed => {
                 summary.installed += 1;
                 try notifiable.append(allocator, pkg);
@@ -325,11 +391,6 @@ pub fn run(
     }
 
     if (opts.dry_run) return summary;
-
-    // `--download-only` stops here, with every archive in the cache and
-    // nothing wired up. A build stage that warms a layer it will not run from
-    // wants exactly this and nothing after it.
-    if (opts.download_only) return summary;
 
     // Launchers come after placement, so every target script is on disk, and
     // before the autoloader is generated, because a launcher requires it.
@@ -983,6 +1044,7 @@ fn place(
     dest: []const u8,
     opts: Options,
     table: stamps.Table,
+    tree: localrepo.Tree,
     summary: *Summary,
 ) Placement {
     // A path repository is a link to a directory in this project, not a
@@ -1028,7 +1090,7 @@ fn place(
         (opts.prefer == null and opts.preference(pkg.name) == .source);
 
     if (want_source and pkg.source.installable() and pkg.dist.kind != .path) {
-        if (!opts.force and alreadyInstalled(io, table, dest, pkg)) return .reused;
+        if (!opts.force and alreadyInstalled(allocator, io, table, tree, dest, pkg)) return .reused;
         if (opts.dry_run) return .installed;
         return placeFromSource(allocator, io, env, cache_dir, pkg, dest, true);
     }
@@ -1040,7 +1102,7 @@ fn place(
     // no `.git` lands in vendor and the bytes go through the same extractor —
     // and the same traversal checks — as a downloaded one.
     if (pkg.dist.kind == .none and pkg.source.installable()) {
-        if (!opts.force and alreadyInstalled(io, table, dest, pkg)) return .reused;
+        if (!opts.force and alreadyInstalled(allocator, io, table, tree, dest, pkg)) return .reused;
         if (opts.dry_run) return .installed;
         return placeFromSource(allocator, io, env, cache_dir, pkg, dest, false);
     }
@@ -1054,7 +1116,7 @@ fn place(
         return .failed;
     }
 
-    if (!opts.force and alreadyInstalled(io, table, dest, pkg)) return .reused;
+    if (!opts.force and alreadyInstalled(allocator, io, table, tree, dest, pkg)) return .reused;
     if (opts.dry_run) return .installed;
 
     // A local file — an `artifact` repository's zip, or one a `package`
@@ -1523,14 +1585,33 @@ fn placeFromSource(
 /// Returns the number of bytes actually transferred. Packages already unpacked
 /// at the locked reference are excluded, so a re-run of a current tree makes no
 /// requests at all.
+/// What a prefetch delivered: the bytes it moved, and how many archives this
+/// lock needs cached. `--download-only` reports the second, because the cache is
+/// the only thing that run produces.
+const Prefetched = struct {
+    bytes: usize = 0,
+    archives: usize = 0,
+    /// Packages whose dist is still not in the cache after the prefetch ran.
+    ///
+    /// `fetch.prefetch` swallows a failed download on purpose — the placement
+    /// pass reports it, and that pass knows the package name. `--download-only`
+    /// does not reach the placement pass, so without this a dead network would
+    /// make it print its cache line and exit 0 having fetched nothing.
+    missing: []const []const u8 = &.{},
+};
+
 fn prefetchAll(
     allocator: std.mem.Allocator,
     io: Io,
     env: *EnvMap,
     cache_dir: []const u8,
     packages: []const lockfile.Package,
-) !usize {
+) !Prefetched {
     var wants: std.ArrayList(fetch.Want) = .empty;
+    // The package each want belongs to, kept in step with it: `fetch.Want`
+    // carries no name, and a report that cannot name the package is a report
+    // nobody can act on.
+    var named: std.ArrayList([]const u8) = .empty;
     for (packages) |pkg| {
         if (pkg.dist.kind != .zip and pkg.dist.kind != .tar) continue;
         if (pkg.dist.url.len == 0) continue;
@@ -1538,6 +1619,7 @@ fn prefetchAll(
         // placed without a request; queueing them would spend a worker slot on
         // a download that cannot happen.
         if (localDist(pkg.dist.url) != null) continue;
+        try named.append(allocator, pkg.name);
         try wants.append(allocator, .{
             .url = pkg.dist.url,
             // The same key `place` will look for, or the prefetch fills an
@@ -1546,9 +1628,20 @@ fn prefetchAll(
             .sha1 = pkg.dist.shasum,
         });
     }
-    if (wants.items.len == 0) return 0;
+    if (wants.items.len == 0) return .{};
 
-    return fetch.prefetch(allocator, io, cache_dir, wants.items, fetch.workerCount(env), reportFetch);
+    const bytes = fetch.prefetch(allocator, io, cache_dir, wants.items, fetch.workerCount(env), reportFetch);
+
+    // One stat per archive, against the layout `fetch.cachedPath` owns. Cheap,
+    // and the only way a caller that stops here can tell a warm cache from a
+    // silent failure.
+    var missing: std.ArrayList([]const u8) = .empty;
+    for (wants.items, named.items) |want, name| {
+        const path = fetch.cachedPath(allocator, cache_dir, want.key) catch continue;
+        if (!util.fileExists(io, path)) try missing.append(allocator, name);
+    }
+
+    return .{ .bytes = bytes, .archives = wants.items.len, .missing = missing.items };
 }
 
 /// Progress from a worker thread.
@@ -1566,11 +1659,33 @@ fn reportFetch(done: usize, total: usize, url: []const u8) void {
 
 /// Is the right version already in place?
 ///
-/// Judged on the reference recorded in the PREVIOUS install, not on the
-/// directory merely existing: a package left over from a different lock is
-/// present and wrong, which is the case a bare `dirExists` check gets backwards.
-fn alreadyInstalled(io: Io, table: stamps.Table, dest: []const u8, pkg: lockfile.Package) bool {
+/// Two records have to agree, and a package is reused only when BOTH do:
+///
+///   * `installed.json` — Composer's own answer, and the one every other tool
+///     reads. A row that differs from the lock on version or reference is an
+///     `UpdateOperation` for Composer, so it is a re-place here;
+///   * the stamp table — what a PREVIOUS ppkg install of this tree actually put
+///     in the directory (`stamps.zig`). The narrower of the two, so the AND can
+///     only ever re-place MORE than installed.json alone would: no package that
+///     was re-placed before this check gained its first clause stops being
+///     re-placed by it. Narrower because `writeInstalled` records every locked
+///     package the run kept, placed or merely reused, while this records only
+///     the ones it put there.
+///
+/// Not on the directory merely existing: a package left over from a different
+/// lock is present and wrong, which is the case a bare `dirExists` check gets
+/// backwards.
+fn alreadyInstalled(
+    allocator: std.mem.Allocator,
+    io: Io,
+    table: stamps.Table,
+    local: localrepo.Tree,
+    dest: []const u8,
+    pkg: lockfile.Package,
+) bool {
     if (!util.dirExists(Dir.cwd(), io, dest)) return false;
+    const present = local.get(pkg.name) orelse return false;
+    if (!present.same(localrepo.Present.fromObject(allocator, pkg.raw))) return false;
     return table.holds(pkg.name, effectiveReference(pkg));
 }
 

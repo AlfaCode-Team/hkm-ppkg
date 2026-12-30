@@ -27,6 +27,7 @@ const bumper = @import("bumper.zig");
 const contenthash = @import("contenthash.zig");
 const fetch = @import("fetch.zig");
 const stamps = @import("stamps.zig");
+const localrepo = @import("localrepo.zig");
 const util = @import("util.zig");
 const prompt = @import("report.zig");
 const scripts = @import("scripts.zig");
@@ -37,13 +38,28 @@ const EnvMap = std.process.Environ.Map;
 
 // ── status ────────────────────────────────────────────────────────────────────
 
-/// `hkm ppkg status` — which installed packages are not what was installed.
+/// `hkm ppkg status` — which installed packages are not what the lock asks for.
 ///
-/// Every package this tool placed is recorded, in the cache, with the
-/// reference its directory was given (see `stamps.zig`). A package whose
-/// recorded reference differs from the lock's is not what the lock asks for,
-/// and an install that silently overwrote it would throw away whatever put it
-/// there.
+/// Two records are read, and a package is reported as matching only when
+/// neither contradicts the lock:
+///
+///   * `vendor/composer/installed.json` — what the TREE declares it holds,
+///     written by whichever tool installed last, so it is the only one of the
+///     two that says anything about a package ppkg did not place;
+///   * the cache-side stamp table (`stamps.zig`) — the reference ppkg's own
+///     last install gave the directory.
+///
+/// It read the stamp table alone until 2026-12-30, and that made the headline
+/// false in the ordinary case: a package with no stamp was counted as "not
+/// checked" and then included in the `N package(s) match the lock` total, so a
+/// tree a `composer install` had put back at an older version was reported
+/// green. MEASURED on a tree holding acme/lib 1.0.0 under a lock naming 1.1.0
+/// with no stamp for it: `✓ 1 package(s) match the lock`, exit 0.
+///
+/// This is NOT `composer status`, which asks a different question — whether a
+/// source-installed package has local modifications — and answers `No local
+/// changes` on exactly the tree above (measured, 2.11.4). The divergence is
+/// declared in `docs/COMPOSER-PARITY.md`.
 pub fn status(
     allocator: std.mem.Allocator,
     io: Io,
@@ -98,13 +114,16 @@ fn statusBody(
 
     var changed: usize = 0;
     var missing: usize = 0;
-    var linked: usize = 0;
+    var unchecked: usize = 0;
+    var matched: usize = 0;
 
-    // What the last install recorded. Held in the cache rather than in the
-    // vendor tree — see stamps.zig. A cleared cache means no record, and this
-    // command says so rather than reporting every package as unverifiable.
+    // What the tree declares it holds, and what ppkg's own last install put
+    // there. Both, because neither covers the other: the first is the only one
+    // that speaks for a package this tool did not place, and the second the
+    // only one that speaks for the FILES rather than the metadata.
     const cache_dir = try fetch.cacheRoot(allocator, env, root_dir);
     const table = stamps.read(allocator, io, cache_dir, lay.vendor);
+    const tree = localrepo.read(allocator, io, lay.vendor);
 
     for (packages) |pkg| {
         const dir = try std.fs.path.join(allocator, &.{ lay.vendor, pkg.name });
@@ -114,39 +133,159 @@ fn statusBody(
             continue;
         }
 
-        const want = table.get(pkg.name) orelse {
-            // Either a path repository — a symlink into the user's own source
-            // tree, permanently "modified" by design — or a package this tool
-            // did not place. Reporting either as a problem every time trains
-            // people to ignore this command.
-            linked += 1;
+        // A path repository is a SYMLINK into the user's own source tree, which
+        // they edit; it is permanently "modified" by design and its metadata
+        // says nothing about its contents. Named as unchecked rather than
+        // counted as matching, which is the difference this command owes the
+        // reader.
+        if (pkg.dist.kind == .path) {
+            unchecked += 1;
             continue;
-        };
-        if (!std.mem.eql(u8, want, pkg.dist.reference)) {
-            changed += 1;
-            prompt.item(pkg.name, try std.fmt.allocPrint(
-                allocator,
-                "installed at {s}, lock says {s}",
-                .{ shortRef(want), shortRef(pkg.dist.reference) },
-            ));
+        }
+
+        // The tree's own record first, because it is the one Composer compares
+        // a lock against and the one every other tool reads.
+        if (tree.get(pkg.name)) |present| {
+            const locked = localrepo.Present.fromObject(allocator, pkg.raw);
+            if (!present.same(locked)) {
+                changed += 1;
+                prompt.item(pkg.name, try driftLine(allocator, present, locked));
+                continue;
+            }
+        }
+
+        // Then ppkg's own, which can disagree with a metadata row that agrees:
+        // it records what was PLACED. No entry is no evidence either way — a
+        // cleared cache, or a package another tool installed — so the verdict
+        // falls to installed.json, and when that had no row either the package
+        // is unchecked and said to be.
+        if (table.get(pkg.name)) |want| {
+            if (!std.mem.eql(u8, want, pkg.dist.reference)) {
+                changed += 1;
+                prompt.item(pkg.name, try std.fmt.allocPrint(
+                    allocator,
+                    "placed at {s}, lock says {s}",
+                    .{ shortRef(want), shortRef(pkg.dist.reference) },
+                ));
+                continue;
+            }
+            matched += 1;
+            continue;
+        }
+        if (tree.get(pkg.name) != null) {
+            matched += 1;
+        } else {
+            unchecked += 1;
+            prompt.item(pkg.name, "installed, but neither installed.json nor this tool's cache says what is there");
         }
     }
 
     prompt.blank();
     if (changed == 0 and missing == 0) {
+        // `matched` and not `packages.len`: a package nothing could speak for
+        // was folded into that total before, so a tree holding the wrong
+        // version was reported as matching the lock.
         prompt.ok(try std.fmt.allocPrint(
             allocator,
             "{d} package(s) match the lock{s}.",
-            .{ packages.len, if (linked > 0) " (path repositories and packages placed elsewhere not checked)" else "" },
+            .{
+                matched,
+                if (unchecked > 0)
+                    try std.fmt.allocPrint(allocator, ", {d} not checked", .{unchecked})
+                else
+                    "",
+            },
         ));
         return 0;
     }
+    // "at a different version" was wrong for the branch case, where the version
+    // string is identical and the commit is not — see `driftLine`. The phrase
+    // "match the lock" is deliberately absent: it belongs to the green headline
+    // alone, and a suite row greps for it to prove this command does not claim
+    // a stale tree is current.
     prompt.warn(try std.fmt.allocPrint(
         allocator,
-        "{d} at a different reference, {d} not installed. Run `ppkg install`.",
+        "{d} are not what the lock asks for, {d} not installed. Run `ppkg install`.",
         .{ changed, missing },
     ));
     return 1;
+}
+
+/// Which difference to NAME, for a package the tree and the lock disagree about.
+///
+/// The version where the versions differ, and the reference where they do not —
+/// because a branch constraint keeps one version string across every commit on
+/// it, and `installed as 8.1.x-dev, lock says 8.1.x-dev` tells the reader
+/// nothing at all. MEASURED on this repository's own tree, where symfony/cache
+/// sits at `8.1.x-dev` under a lock naming `8.1.x-dev` and a different commit:
+/// a real drift Composer re-places too, reported by a line that repeated itself.
+///
+/// The versions printed are the PRETTY ones. `8.1.9999999.9999999-dev` is what
+/// the comparison reads and is not a version any reader of this command has seen
+/// written anywhere.
+fn driftLine(
+    allocator: std.mem.Allocator,
+    present: localrepo.Present,
+    locked: localrepo.Present,
+) ![]const u8 {
+    const have = if (present.pretty.len > 0) present.pretty else present.version;
+    const want = if (locked.pretty.len > 0) locked.pretty else locked.version;
+    if (!std.mem.eql(u8, have, want)) {
+        return std.fmt.allocPrint(allocator, "installed as {s}, lock says {s}", .{ have, want });
+    }
+    return std.fmt.allocPrint(allocator, "{s} installed at {s}, lock says {s}", .{
+        have,
+        shortRef(refOf(present)),
+        shortRef(refOf(locked)),
+    });
+}
+
+/// The reference that identifies what a row holds: the dist's, or the source's
+/// when there is no dist. The same precedence `install` records.
+fn refOf(p: localrepo.Present) []const u8 {
+    if (p.dist_reference.len > 0) return p.dist_reference;
+    return p.source_reference;
+}
+
+test "status names the version when versions differ, and the reference when they do not" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const present: localrepo.Present = .{
+        .version = "8.1.0.0",
+        .pretty = "v8.1.10",
+        .dist_reference = "77aaed12441eff519d7028cb851f893d7969f768",
+    };
+    const locked: localrepo.Present = .{
+        .version = "8.1.0.0",
+        .pretty = "v8.1.15",
+        .dist_reference = "89ea0aace7cb0187ad0e1977a4f7ab0473a82063",
+    };
+    try std.testing.expectEqualStrings(
+        "installed as v8.1.10, lock says v8.1.15",
+        try driftLine(a, present, locked),
+    );
+
+    // The branch case: one version string, two commits. Naming the version here
+    // prints it twice and says nothing.
+    var branch_present = present;
+    var branch_locked = locked;
+    branch_present.pretty = "8.1.x-dev";
+    branch_locked.pretty = "8.1.x-dev";
+    try std.testing.expectEqualStrings(
+        "8.1.x-dev installed at 77aaed12, lock says 89ea0aac",
+        try driftLine(a, branch_present, branch_locked),
+    );
+
+    // No dist at all — a source-only package — falls back to the source
+    // reference rather than printing two empty strings.
+    const src_present: localrepo.Present = .{ .pretty = "dev-main", .source_reference = "1111111aaaa" };
+    const src_locked: localrepo.Present = .{ .pretty = "dev-main", .source_reference = "2222222bbbb" };
+    try std.testing.expectEqualStrings(
+        "dev-main installed at 1111111a, lock says 2222222b",
+        try driftLine(a, src_present, src_locked),
+    );
 }
 
 fn shortRef(ref: []const u8) []const u8 {
